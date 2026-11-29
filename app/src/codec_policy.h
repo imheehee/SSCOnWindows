@@ -104,11 +104,12 @@ inline constexpr uint8_t SSC_UHQ = 0x02;
 
 inline uint32_t ssc_capture_rate(uint8_t capability, uint32_t requested) {
     const bool has_44100 = (capability & SSC_RATE_44100) != 0;
-    if (requested == 44100 || requested == 48000)
-        return requested == 44100 ? (has_44100 ? 44100 : 0)
-                                  : ((capability & SSC_RATE_MASK) && !(capability & SSC_RATE_48000) ? 0 : 48000);
-    if (has_44100 && !(capability & SSC_RATE_48000)) return 44100;
-    return 48000;
+    const bool has_48000 = (capability & (SSC_RATE_48000 | SSC_HIFI)) != 0 ||
+                           (capability & SSC_RATE_MASK) == 0;
+    if (requested == 44100) return has_44100 ? 44100 : 0;
+    if (requested == 48000) return has_48000 ? 48000 : 0;
+    return has_48000 ? 48000 : has_44100 ? 44100
+                                         : 0;
 }
 
 inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, bool prefer_explicit = true) {
@@ -119,7 +120,7 @@ inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, bool prefer_
     if (rate == 44100)
         return capability & SSC_RATE_44100 ? SSC_RATE_44100 | SSC_LIMITED : 0;
     if (rate != 48000) return 0;
-    if ((capability & SSC_RATE_MASK) && !(capability & SSC_RATE_48000)) return 0;
+    if (!ssc_capture_rate(capability, 48000)) return 0;
     // Prefer the explicit 48 kHz bit when the peer advertises limited mode
     // at that rate. The rate-less HiFi form remains for HiFi-only endpoints.
     if (prefer_explicit && (capability & (SSC_RATE_48000 | SSC_LIMITED)) == (SSC_RATE_48000 | SSC_LIMITED))
@@ -140,6 +141,30 @@ inline uint32_t ssc_wire_rate(uint8_t configuration) {
     default:
         return 0;
     }
+}
+
+struct SscFrameHeader {
+    uint32_t bitrate_kbps = 0;
+    uint32_t expected_bytes = 0;
+    uint8_t sequence = 0;
+};
+
+// The baseband format is shared by 44.1 and 48 kHz. Its four-byte header
+// identifies bitrate and sequence, while the sink gets the Hz from AVDTP.
+// Reference: WillyBilly06/samsung-ssc-decoder docs/bitstream.md.
+inline SscFrameHeader ssc_frame_header(const uint8_t *data, size_t size, uint32_t rate) {
+    if (size < 4 || data[0] != 0xff || (rate != 44100 && rate != 48000 && rate != 96000)) return {};
+    constexpr uint32_t basic[]{88, 96, 128, 192, 229, 328, 256};
+    constexpr uint32_t high[]{291, 308, 442, 584, 886, 250, 152};
+    const auto code = data[3] & 0x1f;
+    const bool f_family = code >= 0x10 && code <= 0x16 && data[1] == 0xee;
+    const bool e_family = code <= 6 && (data[1] & 0xf0) == 0xe0;
+    if (!f_family && !e_family) return {};
+    const uint32_t bitrate = f_family ? basic[code - 0x10] : high[code];
+    uint32_t base = bitrate * 1000 * 864 / ((rate == 96000 ? 96000 : 44100) * 8);
+    if (f_family && code <= 0x14) base += (base * 3) >> 7;
+    const auto sequence = e_family ? ((data[1] & 0x0f) << 4) | (data[2] >> 4) : data[2] >> 4;
+    return {bitrate, (base | 1) + 3, static_cast<uint8_t>(sequence)};
 }
 
 inline bool ssc_legacy_mode(uint8_t configuration) {

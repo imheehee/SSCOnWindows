@@ -15,6 +15,7 @@
 #include "audio_encoder.h"
 
 #include "doctest/doctest.h"
+#include <initializer_list>
 
 namespace {
 
@@ -112,4 +113,19 @@ TEST_CASE("SSC selects an advertised legacy sample rate and one wire rate bit") 
     CHECK(codec_policy::ssc_configuration(0x38, 96000) == 0);
     CHECK(codec_policy::ssc_legacy_mode(0x28));
     CHECK_FALSE(codec_policy::ssc_legacy_mode(0x0c));
+}
+
+TEST_CASE("44.1 and 48 SSC share the F3 header and frame size") {
+    const uint8_t standard_frame[]{0xff, 0xee, 0x1d, 0xf3};  // 192k.golden
+    for (uint32_t rate : {44100u, 48000u}) {
+        const auto header = codec_policy::ssc_frame_header(standard_frame, sizeof(standard_frame), rate);
+        CHECK(header.bitrate_kbps == 192);
+        CHECK(header.expected_bytes == 484);
+        CHECK(header.sequence == 1);
+    }
+    const uint8_t uhq_frame[]{0xff, 0xe0, 0x11, 0xe3};  // 584k.golden
+    CHECK(codec_policy::ssc_frame_header(uhq_frame, sizeof(uhq_frame), 96000).expected_bytes == 660);
+    CHECK(codec_policy::ssc_frame_header(standard_frame, 3, 48000).expected_bytes == 0);
+    CHECK(codec_policy::ssc_capture_rate(0x2c, 48000) == 48000);
+    CHECK(codec_policy::ssc_configuration(0x2c, 48000) == 0x0c);
 }

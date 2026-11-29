@@ -1668,8 +1668,12 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         snprintf(hex, sizeof(hex), "%02X ", static_cast<unsigned>(pkt.data[i]));
                         prefix += hex;
                     }
-                    log_negotiation("SSC media: rate=%u Hz RTP=%u bytes=%u prefix=%s\n",
-                                    negotiated_rate_.load(), pkt.timestamp, pkt.size, prefix.c_str());
+                    const auto rate = negotiated_rate_.load();
+                    const auto header = codec_policy::ssc_frame_header(pkt.data, pkt.size, rate);
+                    log_negotiation("SSC media: AVDTP=%u Hz RTP=%u bytes=%u header=%s bitrate=%u kbps expected_bytes=%u seq=%u prefix=%s\n",
+                                    rate, pkt.timestamp, pkt.size,
+                                    header.expected_bytes == pkt.size ? "matches" : "unexpected",
+                                    header.bitrate_kbps, header.expected_bytes, header.sequence, prefix.c_str());
                 }
                 int max_payload = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
                 if (max_payload > 0 && pkt.size <= (uint32_t)max_payload) {
