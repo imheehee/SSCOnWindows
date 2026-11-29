@@ -49,6 +49,15 @@ public:
     void stop();
 
     /* Get capture format info */
+    uint32_t get_mix_container_bits() const {
+        return capture_container_bits_;
+    }
+    uint32_t get_mix_valid_bits() const {
+        return mix_valid_bits_;
+    }
+    bool mix_is_integer_pcm() const {
+        return integer_pcm_;
+    }
     uint32_t get_mix_sample_rate() const {
         return mix_sample_rate_;
     }
@@ -73,6 +82,7 @@ private:
 
     uint32_t mix_sample_rate_ = 0;
     uint32_t capture_container_bits_ = 0;
+    uint32_t mix_valid_bits_ = 0;
     bool integer_pcm_ = false;
     uint32_t sample_rate_ = 0;
     uint32_t channels_ = 0;

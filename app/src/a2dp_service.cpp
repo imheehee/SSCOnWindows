@@ -1456,7 +1456,11 @@ void A2dpService::streaming_thread_func_inner() {
                         wasapi_capture.get_bits_per_sample(),
                         p.sample_rate,
                         wasapi_capture.get_mix_sample_rate(),
-                        transport->negotiated_rate()});
+                        transport->negotiated_rate(),
+                        wasapi_capture.get_mix_container_bits(),
+                        wasapi_capture.get_mix_valid_bits(),
+                        wasapi_capture.mix_is_integer_pcm(),
+                        encoder->get_pcm_frames_per_encode()});
 
     /* Save device for future use */
     {

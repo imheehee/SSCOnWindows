@@ -494,8 +494,16 @@ namespace winrt::A2DPWBWinUI::implementation
                 captured->SampleRateText().Text(UiText(L"Negotiated: ", L"협상: ") + AToW(hz(info.negotiated_rate)));
                 const auto rates = std::string(UiText("Requested / Windows mix / capture / encoder: ", "설정 / Windows 믹스 / 캡처 / 인코더: ")) +
                     hz(info.requested_rate) + " / " + hz(info.mix_rate) + " / " + hz(info.source_sample_rate) + " / " + hz(info.sample_rate);
-                captured->RateDetailsText().Text(AToW(rates));
-                captured->AppendLog(LogTag::Data, rates + UiText(" | negotiated ", " | 협상 ") + hz(info.negotiated_rate));
+                char format[256];
+                snprintf(format, sizeof(format), UiText(
+                    "Windows mix %s %u valid bits / %u-bit container | capture/mix %.6f | %u samples/channel per encode",
+                    "Windows 믹스 %s 유효 %u비트 / 컨테이너 %u비트 | 캡처/믹스 %.6f | 인코딩 호출당 채널별 %u샘플"),
+                    info.mix_integer_pcm ? "PCM" : "Float",
+                    info.mix_valid_bits, info.mix_container_bits,
+                    info.mix_rate ? static_cast<double>(info.source_sample_rate) / info.mix_rate : 0.0,
+                    info.encoder_frame_samples);
+                captured->RateDetailsText().Text(AToW(rates + "\n" + format));
+                captured->AppendLog(LogTag::Data, rates + UiText(" | negotiated ", " | 협상 ") + hz(info.negotiated_rate) + "\n" + format);
                 captured->activeRequestRate_ = info.requested_rate;
                 if (captured->SelectedSampleRate() != info.requested_rate) captured->MarkAudioSettingsChanged();
                 captured->ChannelsText().Text(UiText(L"Channels: ", L"채널: ") + AToW(std::to_string(info.channels)));

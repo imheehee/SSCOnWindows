@@ -160,9 +160,6 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     mix_sample_rate_ = mix_format->nSamplesPerSec;
     channels_ = mix_format->nChannels;
 
-    /* Use container size (wBitsPerSample) for buffer calculations and callback.
-     * The audio callback dispatches on 32 (float) vs 16 (int) — using valid bits
-     * instead of container bits would cause 24-in-32 formats to be dropped. */
     capture_container_bits_ = mix_format->wBitsPerSample;
     const bool extensible = mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
                             mix_format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
@@ -182,9 +179,10 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
         return false;
     }
     bits_per_sample_ = capture_container_bits_ == 24 ? 32 : capture_container_bits_;
+    mix_valid_bits_ = capture_container_bits_;
     if (extensible) {
-        WAVEFORMATEXTENSIBLE *ext = reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mix_format);
-        uint32_t valid_bits = ext->Samples.wValidBitsPerSample;
+        const auto valid_bits = extensible_format->Samples.wValidBitsPerSample;
+        if (valid_bits > 0 && valid_bits <= capture_container_bits_) mix_valid_bits_ = valid_bits;
         if (valid_bits != 0 && valid_bits != bits_per_sample_) {
             fprintf(stderr, "WasapiCapture: Note: valid bits (%u) != container bits (%u)\n",
                     valid_bits, bits_per_sample_);
@@ -224,8 +222,8 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     fprintf(stderr, "WasapiCapture: Format: %u Hz, %u ch, %u bit (container: %u bit) tag=0x%04x\n",
             sample_rate_, channels_, bits_per_sample_, init_format->wBitsPerSample,
             mix_format->wFormatTag);
-    if (mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-        WAVEFORMATEXTENSIBLE *ext = reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mix_format);
+    if (extensible) {
+        const auto *ext = extensible_format;
         fprintf(stderr, "WasapiCapture: Extensible subtype=%08x-... valid_bits=%u\n",
                 ext->SubFormat.Data1, ext->Samples.wValidBitsPerSample);
     }
