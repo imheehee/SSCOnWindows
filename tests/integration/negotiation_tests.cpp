@@ -99,6 +99,8 @@ TEST_CASE("SSC selects an advertised legacy sample rate and one wire rate bit") 
     CHECK(codec_policy::ssc_capture_rate(0x28, 48000) == 0);
     CHECK(codec_policy::ssc_capture_rate(0x18, 44100) == 0);
     CHECK(codec_policy::ssc_configuration(0x38, 44100) == 0x28);
+    CHECK(codec_policy::ssc_configuration(0x20, 44100) == 0x20);
+    CHECK(codec_policy::ssc_wire_rate(0x20) == 44100);
     CHECK(codec_policy::ssc_configuration(0x38, 48000) == 0x18);
     CHECK(codec_policy::ssc_configuration(0x18, 44100) == 0);
     CHECK(codec_policy::ssc_configuration(0x28, 48000) == 0);

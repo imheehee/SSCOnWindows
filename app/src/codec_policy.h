@@ -119,7 +119,7 @@ inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, Ssc48Mode mo
                    ? SSC_LIMITED | SSC_HIFI | SSC_UHQ
                    : 0;
     if (rate == 44100)
-        return capability & SSC_RATE_44100 ? SSC_RATE_44100 | SSC_LIMITED : 0;
+        return capability & SSC_RATE_44100 ? SSC_RATE_44100 | (capability & SSC_LIMITED) : 0;
     if (rate != 48000) return 0;
     if (!ssc_capture_rate(capability, 48000)) return 0;
     const uint8_t optional_bitrate = capability & SSC_LIMITED;
@@ -132,6 +132,7 @@ inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, Ssc48Mode mo
 
 inline uint32_t ssc_wire_rate(uint8_t configuration) {
     switch (configuration) {
+    case SSC_RATE_44100:
     case SSC_RATE_44100 | SSC_LIMITED:
         return 44100;
     case SSC_RATE_48000:
