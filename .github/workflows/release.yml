@@ -122,14 +122,14 @@ jobs:
           # Use an empty roaming directory to detect accidental installed-mode writes.
           $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC isolated roaming'
           New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
-          $process = Start-Process "$extract\SSCOnWindows.exe" -ArgumentList '--portable-check' -PassThru
+          $process = Start-Process "$extract\SSCOnWindows.exe" -ArgumentList '--portable-check' -WorkingDirectory $extract -PassThru
           if (!$process.WaitForExit(45000)) {
             Stop-Process -Id $process.Id -Force
             throw 'Portable WinUI startup timed out'
           }
           if ($process.ExitCode -ne 0 -or
               (Get-Content "$extract\Data\portable-check.txt" -Raw).Trim() -ne 'PORTABLE_NATIVE_OK') {
-            throw 'Portable native self-test failed'
+            throw "Portable native self-test failed (exit $($process.ExitCode))"
           }
           $settings = Get-Content "$extract\Data\settings.json" -Raw | ConvertFrom-Json
           if (!$settings.ssc_experimental_native -or !$settings.a760_auto_init -or

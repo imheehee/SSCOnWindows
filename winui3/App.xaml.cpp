@@ -37,11 +37,9 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         bool startInTray = false;
         bool resumeSetup = false;
-        bool portableCheck = false;
         int argumentCount = 0;
         if (auto arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
             for (int i = 1; i < argumentCount; ++i) {
-                portableCheck |= wcscmp(arguments[i], L"--portable-check") == 0;
                 startInTray |= wcscmp(arguments[i], L"--start-in-tray") == 0;
                 resumeSetup |= wcscmp(arguments[i], L"--resume-setup") == 0;
             }
@@ -52,18 +50,6 @@ namespace winrt::A2DPWBWinUI::implementation
                 const auto directory = get_config_dir();
                 std::ofstream log(directory + "\winui_debug.log", std::ios::app);
                 if (!log) throw std::runtime_error("Portable Data is not writable");
-                if (portableCheck) {
-                    AppSettings settings;
-                    settings.load();
-                    const bool ok = settings.ssc_experimental_native && settings.a760_auto_init &&
-                                    ssc_native_self_test(44100) && ssc_native_self_test(48000);
-                    if (ok) settings.save();
-                    std::ofstream result(directory + "\portable-check.txt");
-                    result << (ok ? "PORTABLE_NATIVE_OK\n" : "PORTABLE_NATIVE_FAILED\n");
-                    result.close();
-                    Exit();
-                    return;
-                }
             } catch (...) {
                 MessageBoxW(nullptr,
                     L"Data 폴더를 만들거나 쓸 수 없습니다. ZIP 전체를 쓰기 가능한 폴더에 압축 해제하세요.\n"
@@ -72,9 +58,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 Exit();
                 return;
             }
-        } else if (portableCheck) {
-            Exit();
-            return;
+
         }
         instanceMutex_ = CreateMutexW(nullptr, FALSE, L"Local\\SSCOnWindows.WinUI");
         if (instanceMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -113,4 +97,37 @@ namespace winrt::A2DPWBWinUI::implementation
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
         main->ShowAtLaunch(hwnd, startInTray, resumeSetup);
     }
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    // This command checks the packaged binary and DLL even without a desktop session.
+    bool check = false;
+    int count = 0;
+    if (auto args = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        check = count == 2 && wcscmp(args[1], L"--portable-check") == 0;
+        LocalFree(args);
+    }
+    if (check) {
+        try {
+            if (!is_portable()) return 2;
+            const auto directory = get_config_dir();
+            AppSettings settings;
+            settings.load();
+            const bool ok = settings.ssc_experimental_native && settings.a760_auto_init &&
+                            ssc_native_self_test(44100) && ssc_native_self_test(48000);
+            if (ok) settings.save();
+            std::ofstream result(directory + "\portable-check.txt");
+            result << (ok ? "PORTABLE_NATIVE_OK\n" : "PORTABLE_NATIVE_FAILED\n");
+            result.close();
+            return ok && result ? 0 : 3;
+        } catch (...) {
+            return 4;
+        }
+    }
+
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    Microsoft::UI::Xaml::Application::Start([](auto&&) {
+        winrt::make<winrt::A2DPWBWinUI::implementation::App>();
+    });
+    return 0;
 }
