@@ -220,6 +220,9 @@ inline SscBitrateChoice choose_ssc_bitrate(uint32_t rate, uint32_t payload_mtu, 
     SscBitrateChoice result{};
     for (size_t i = 0; i < count; ++i) {
         const auto preset = presets[i] / 1000;
+        const bool compatibility_preset = uhq ? (preset == 152 || preset == 291)
+                                              : (preset == 88 || preset == 128 || preset == 192);
+        if (!compatibility_preset && (!allow_experimental || legacy || limited || preset <= ceiling)) continue;
         if (ssc_frame_bytes(preset, rate) > payload_mtu) continue;
         if (preset <= goal && preset > result.kbps) result.kbps = preset;
         if (preset <= ceiling && preset > result.safe_kbps) result.safe_kbps = preset;

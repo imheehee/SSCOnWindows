@@ -173,5 +173,7 @@ TEST_CASE("SSC bitrate selection honors negotiated payload MTU and legacy ceilin
     CHECK(choose_ssc_bitrate(48000, 700, false, true, SscBitrateMode::Quality, 0, true).kbps == 128);
     CHECK(choose_ssc_bitrate(96000, 330, false, false, SscBitrateMode::Automatic, 0, false).kbps == 291);
     CHECK(choose_ssc_bitrate(96000, 174, false, false, SscBitrateMode::Stability, 0, false).kbps == 152);
+    CHECK(choose_ssc_bitrate(44100, 244, true, false, SscBitrateMode::Automatic, 0, false).kbps == 88);
+    CHECK(choose_ssc_bitrate(96000, 300, false, false, SscBitrateMode::Automatic, 0, false).kbps == 152);
     CHECK(choose_ssc_bitrate(44100, 0, false, false, SscBitrateMode::Automatic, 0, false).kbps == 0);
 }
