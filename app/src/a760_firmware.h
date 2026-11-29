@@ -9,7 +9,7 @@
 class A760Firmware {
 public:
     static A760Firmware prepare(const std::filesystem::path &directory, std::string &report);
-    static A760Firmware prepare_startup(bool allow_patch, std::string &report);
+    static A760Firmware prepare_startup(bool allow_patch, std::string &report, bool download_missing = false);
     const std::string &device_path() const {
         return device_path_;
     }
@@ -19,7 +19,7 @@ public:
 
 private:
     static A760Firmware prepare_impl(const std::filesystem::path &directory, bool startup,
-                                     bool allow_patch, std::string &report);
+                                     bool allow_patch, bool download_missing, std::string &report);
     std::string device_path_;
     std::vector<uint8_t> payload_;
 };

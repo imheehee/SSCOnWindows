@@ -18,6 +18,10 @@ std::string AppSettings::get_settings_path() const {
 }
 
 void AppSettings::load() {
+    if (is_portable()) {
+        ssc_experimental_native = true;
+        a760_auto_init = true;
+    }
     std::ifstream ifs(get_settings_path());
     if (!ifs.is_open())
         return;

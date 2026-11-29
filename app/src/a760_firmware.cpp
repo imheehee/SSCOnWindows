@@ -141,21 +141,21 @@ std::vector<uint8_t> checked_file(const FirmwareFile &file, const std::filesyste
 } // namespace
 
 A760Firmware A760Firmware::prepare(const std::filesystem::path &directory, std::string &report) {
-    return prepare_impl(directory, false, true, report);
+    return prepare_impl(directory, false, true, true, report);
 }
 
-A760Firmware A760Firmware::prepare_startup(bool allow_patch, std::string &report) {
-    return prepare_impl({}, true, allow_patch, report);
+A760Firmware A760Firmware::prepare_startup(bool allow_patch, std::string &report, bool download_missing) {
+    return prepare_impl({}, true, allow_patch, download_missing, report);
 }
 
 A760Firmware A760Firmware::prepare_impl(const std::filesystem::path &directory, bool startup,
-                                        bool allow_patch, std::string &report) {
+                                        bool allow_patch, bool download_missing, std::string &report) {
     A760Firmware result;
     const auto adapters = BtAdapterEnumerator::enumerate(true);
     if (adapters.size() != 1)
         throw std::runtime_error("expected exactly one WinUSB A760 Bluetooth interface");
     result.device_path_ = adapters.front().device_path;
-    const auto state = probe_a760_firmware(result.device_path_, report, !startup);
+    const auto state = probe_a760_firmware(result.device_path_, report, !startup || download_missing);
     if (state == a760::FirmwareState::Unknown)
         throw std::runtime_error("A760 firmware identification or ROM verification failed; no firmware sent");
     if (state == a760::FirmwareState::Patched) return result;
@@ -165,15 +165,15 @@ A760Firmware A760Firmware::prepare_impl(const std::filesystem::path &directory, 
     }
     const auto cache = std::filesystem::path(get_config_dir()) / "a760-firmware";
     report += "linux-firmware a2dcb924f0897368b0b4f305cbf9808cdda90ce0\nrtl8761bu_fw.bin: ";
-    const auto fw = checked_file(firmware, directory, cache, startup, report);
+    const auto fw = checked_file(firmware, directory, cache, !download_missing, report);
     report += "rtl8761bu_config.bin: ";
-    const auto cfg = checked_file(config, directory, cache, startup, report);
+    const auto cfg = checked_file(config, directory, cache, !download_missing, report);
     result.payload_ = a760::build_payload(fw, cfg);
     if (result.payload_.size() != 30210)
         throw std::runtime_error("epatch version/project/chip, payload length or config mismatch");
     report += "Realtech epatch | project=14 | ROM=1 required | chip=2 | config records=0\n";
     report += "RAM payload: 30210 bytes, expected HCI firmware 0xDFC6D922\n";
-    if (!startup) {
+    if (download_missing) {
         try {
             save_cache(cache, firmware, fw);
             save_cache(cache, config, cfg);

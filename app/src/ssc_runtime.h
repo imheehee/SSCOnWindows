@@ -11,3 +11,4 @@ std::wstring ssc_quote(const std::wstring &value);
 std::wstring ssc_wsl_command();
 std::string ssc_diagnose(bool native);
 std::string ssc_self_test(bool native, uint32_t rate);
+bool ssc_native_self_test(uint32_t rate);

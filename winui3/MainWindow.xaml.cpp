@@ -4,6 +4,7 @@
 #include "MainWindow.g.cpp"
 #endif
 #include "driver_mode.h"
+#include "config_path.h"
 #include "a760_diagnostics.h"
 #include "ssc_runtime.h"
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
@@ -639,6 +640,14 @@ namespace winrt::A2DPWBWinUI::implementation
             dispatcher_.TryEnqueue([weak = get_weak()] {
                 if (auto self = weak.get()) self->InitializeA760(true);
             });
+        } else if (is_portable()) {
+            const auto driver = detect_dongle_driver(A760_VID, A760_PID);
+            const auto message = driver.mode == DongleDriverMode::NotPresent
+                ? UiText("Connect the ipTIME BT60XR A760 and reopen the app.", "ipTIME BT60XR A760을 연결한 후 앱을 다시 여세요.")
+                : UiText("A760 driver service: ", "A760 드라이버 서비스: ") + driver.service +
+                  UiText(". For WinUSB setup, see Troubleshooting and select only USB\\VID_0BDA&PID_A760&REV_0200.",
+                         ". 문제 해결의 WinUSB 안내를 열고 Zadig에서 USB\\VID_0BDA&PID_A760&REV_0200 장치만 선택하세요.");
+            ShowA760Result(message);
         } else if (settings_.auto_connect_on_start && !settings_.last_device_mac.empty()) {
             if (!adapter_ready) {
                 AppendLog(LogTag::Warn, "Auto-connect skipped: dongle is not in WinUSB (Streaming) mode. "
@@ -678,14 +687,15 @@ namespace winrt::A2DPWBWinUI::implementation
         } else trayHwnd_ = nullptr;
         wchar_t runValue[32768]{};
         DWORD valueBytes = sizeof(runValue);
-        settings_.start_with_windows = RegGetValueW(HKEY_CURRENT_USER,
+        settings_.start_with_windows = !is_portable() && RegGetValueW(HKEY_CURRENT_USER,
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"SSCOnWindows", RRF_RT_REG_SZ,
             nullptr, runValue, &valueBytes) == ERROR_SUCCESS && *runValue;
         uiReady_ = false;
         StartWithWindowsCheck().IsChecked(settings_.start_with_windows);
+        StartWithWindowsCheck().IsEnabled(!is_portable());
         uiReady_ = true;
         Activate();
-        if (resumeSetup || (!settings_.first_run_done && settings_.last_device_mac.empty())) {
+        if (!is_portable() && (resumeSetup || (!settings_.first_run_done && settings_.last_device_mac.empty()))) {
             dispatcher_.TryEnqueue([weak = get_weak()] {
                 if (auto self = weak.get()) self->ShowFirstRun();
             });
@@ -820,7 +830,7 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.start_minimized = StartInTrayCheck().IsChecked().Value();
         settings_.capture_ssc_probe = SscProbeCheck().IsChecked().Value();
         const bool startup = StartWithWindowsCheck().IsChecked().Value();
-        if (startup != settings_.start_with_windows) {
+        if (!is_portable() && startup != settings_.start_with_windows) {
             HKEY key = nullptr;
             LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                                           0, KEY_SET_VALUE, &key);
@@ -2144,14 +2154,7 @@ namespace winrt::A2DPWBWinUI::implementation
         std::string result;
         try {
             if (reference) {
-                SscEncoder encoder;
-                encoder.set_experimental_native(true);
-                encoder.set_legacy_mode(true);
-                int32_t pcm[864 * 2]{};
-                uint8_t output[1024]{};
-                uint32_t size = sizeof(output);
-                if (encoder.init(1000, EncoderQuality{}, rate, 2) &&
-                    encoder.encode(reinterpret_cast<const uint8_t*>(pcm), sizeof(pcm), output, &size, nullptr) && size) {
+                if (ssc_native_self_test(rate)) {
                     result = UiText("Native SSC DLL encoded a stereo test frame. Headset playback requires hardware testing.",
                                     "네이티브 SSC DLL이 스테레오 테스트 프레임을 인코딩했습니다. 이어폰 재생은 실물 검증이 필요합니다.");
                 } else {
@@ -2319,7 +2322,7 @@ namespace winrt::A2DPWBWinUI::implementation
         std::string report;
         bool ready = false;
         try {
-            if (atStartup) prepared = A760Firmware::prepare_startup(allowStartupPatch, report);
+            if (atStartup) prepared = A760Firmware::prepare_startup(allowStartupPatch, report, is_portable());
             if (prepared && !prepared->device_path().empty())
                 ready = service_->start_a760_experiment(std::move(*prepared), report);
         } catch (const std::exception& error) {

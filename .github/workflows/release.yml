@@ -104,6 +104,37 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content "dist\SSCOnWindows-win-x64.zip.sha256" -Encoding ascii
 
+      - name: Package and test Portable WinUI with native SSC
+        shell: pwsh
+        run: |
+          $dist = 'dist\SSCOnWindows-0.2.0'
+          $portable = 'dist\portable'
+          New-Item -ItemType Directory -Path $portable -Force | Out-Null
+          Copy-Item "$dist\winui\*" $portable -Recurse
+          Copy-Item "$dist\licenses", "$dist\docs", "$dist\tools" $portable -Recurse
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, docs/ko/portable.md $portable
+          New-Item -ItemType File -Path "$portable\Portable.mode" -Force | Out-Null
+          $zip = 'dist\SSCOnWindows-Portable-x64.zip'
+          Compress-Archive -Path "$portable\*" -DestinationPath $zip -Force
+          $extract = Join-Path $env:RUNNER_TEMP 'SSC Portable check'
+          Expand-Archive $zip $extract -Force
+          $env:SSC_WSL_DISTRO = 'SSCOnWindows-Nonexistent-Test-Distro'
+          # Use an empty roaming directory to detect accidental installed-mode writes.
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC isolated roaming'
+          New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
+          $process = Start-Process "$extract\SSCOnWindows.exe" -ArgumentList '--portable-check' -PassThru
+          if (!$process.WaitForExit(45000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Portable WinUI startup timed out'
+          }
+          if ($process.ExitCode -ne 0 -or
+              (Get-Content "$extract\Data\portable-check.txt" -Raw).Trim() -ne 'PORTABLE_NATIVE_OK') {
+            throw 'Portable native self-test failed'
+          }
+          $settings = Get-Content "$extract\Data\settings.json" -Raw | ConvertFrom-Json
+          if (!$settings.ssc_experimental_native -or !$settings.a760_auto_init -or
+              (Test-Path "$env:APPDATA\A2DPWB")) { throw 'Portable mode defaults or data isolation failed' }
+
       - name: Smoke test extracted x64 bundle
         shell: pwsh
         run: |
@@ -150,7 +181,7 @@ jobs:
           & $iscc "/DStageDir=$PWD\dist\SSCOnWindows-0.2.0" "/O$PWD\dist" installer/SSCOnWindows.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
           ./installer/smoke.ps1 dist/SSCOnWindows-Setup-x64.exe
-          Get-FileHash dist/SSCOnWindows-Setup-x64.exe, dist/SSCOnWindows-win-x64.zip -Algorithm SHA256 |
+          Get-FileHash dist/SSCOnWindows-Setup-x64.exe, dist/SSCOnWindows-win-x64.zip, dist/SSCOnWindows-Portable-x64.zip -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ascii
 
@@ -182,7 +213,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$env:RELEASE_TAG" "dist/SSCOnWindows-win-x64.zip" "dist/SSCOnWindows-Setup-x64.exe" "dist/SHA256SUMS.txt" `
+          gh release create "$env:RELEASE_TAG" "dist/SSCOnWindows-win-x64.zip" "dist/SSCOnWindows-Portable-x64.zip" "dist/SSCOnWindows-Setup-x64.exe" "dist/SHA256SUMS.txt" `
             --repo "$env:GITHUB_REPOSITORY" --draft `
             --title "SSC On Windows $env:RELEASE_TAG" `
             --notes "Windows x64 binaries and runtime dependencies. See docs/compatibility.md for firmware and driver setup."

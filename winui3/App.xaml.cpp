@@ -3,6 +3,10 @@
 #include "MainWindow.xaml.h"
 #include <microsoft.ui.xaml.window.h>
 #include <shellapi.h>
+#include <fstream>
+#include "config_path.h"
+#include "app_settings.h"
+#include "ssc_runtime.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -32,13 +36,44 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         bool startInTray = false;
         bool resumeSetup = false;
+        bool portableCheck = false;
         int argumentCount = 0;
         if (auto arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
             for (int i = 1; i < argumentCount; ++i) {
+                portableCheck |= wcscmp(arguments[i], L"--portable-check") == 0;
                 startInTray |= wcscmp(arguments[i], L"--start-in-tray") == 0;
                 resumeSetup |= wcscmp(arguments[i], L"--resume-setup") == 0;
             }
             LocalFree(arguments);
+        }
+        if (is_portable()) {
+            try {
+                const auto directory = get_config_dir();
+                std::ofstream log(directory + "\winui_debug.log", std::ios::app);
+                if (!log) throw std::runtime_error("Portable Data is not writable");
+                if (portableCheck) {
+                    AppSettings settings;
+                    settings.load();
+                    const bool ok = settings.ssc_experimental_native && settings.a760_auto_init &&
+                                    ssc_native_self_test(44100) && ssc_native_self_test(48000);
+                    if (ok) settings.save();
+                    std::ofstream result(directory + "\portable-check.txt");
+                    result << (ok ? "PORTABLE_NATIVE_OK\n" : "PORTABLE_NATIVE_FAILED\n");
+                    result.close();
+                    Exit();
+                    return;
+                }
+            } catch (...) {
+                MessageBoxW(nullptr,
+                    L"Data 폴더를 만들거나 쓸 수 없습니다. ZIP 전체를 쓰기 가능한 폴더에 압축 해제하세요.\n"
+                    L"Cannot write Portable Data. Extract the ZIP to a writable path supported by Windows.",
+                    L"SSCOnWindows Portable", MB_OK | MB_ICONERROR);
+                Exit();
+                return;
+            }
+        } else if (portableCheck) {
+            Exit();
+            return;
         }
         instanceMutex_ = CreateMutexW(nullptr, FALSE, L"Local\\SSCOnWindows.WinUI");
         if (instanceMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -61,14 +96,7 @@ namespace winrt::A2DPWBWinUI::implementation
             return;
         }
         // Redirect stderr to log file for BTstack/debug output
-        std::string logPath = []() {
-            char* appdata = nullptr;
-            size_t len = 0;
-            if (_dupenv_s(&appdata, &len, "APPDATA") != 0 || !appdata) return std::string("debug.log");
-            std::string path = std::string(appdata) + "\\A2DPWB\\winui_debug.log";
-            free(appdata);
-            return path;
-        }();
+        const auto logPath = get_config_dir() + "\winui_debug.log";
         freopen(logPath.c_str(), "w", stderr);
 
         auto main = make_self<MainWindow>();

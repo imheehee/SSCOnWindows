@@ -203,16 +203,27 @@ static std::string diagnose_a760_impl(bool korean, const std::string *expected_p
     }
     const auto unavailable = tr("Could not open the A760 Bluetooth interface exclusively.",
                                 "A760 Bluetooth 인터페이스를 단독으로 열 수 없습니다.");
-    if (path.empty()) return report + unavailable;
+    if (path.empty()) return report + tr("WinUSB service is present but no matching device interface was found.",
+                                         "WinUSB 서비스가 보이지만 일치하는 장치 인터페이스를 찾지 못했습니다.");
     if (expected_path && _stricmp(expected_path->c_str(), path.c_str()) != 0)
         return report + "ABORT: WinUSB A760 interface changed after verification";
 
     const HANDLE raw = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                    OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-    if (raw == INVALID_HANDLE_VALUE) return report + unavailable;
+    if (raw == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        report += "CreateFile: Win32=" + std::to_string(error) + " | ";
+        if (error == ERROR_ACCESS_DENIED)
+            return report + tr("Access denied. Check account permissions or close other Bluetooth tools.",
+                               "접근이 거부되었습니다. 계정의 장치 접근 권한을 확인하거나 다른 Bluetooth 도구를 닫으세요.");
+        if (error == ERROR_SHARING_VIOLATION)
+            return report + tr("Another process holds the device.", "다른 프로세스가 장치를 사용 중입니다.");
+        return report + unavailable;
+    }
     const FileHandle device(raw);
     WINUSB_INTERFACE_HANDLE handle;
-    if (!WinUsb_Initialize(raw, &handle)) return report + unavailable;
+    if (!WinUsb_Initialize(raw, &handle))
+        return report + "WinUsb_Initialize: Win32=" + std::to_string(GetLastError()) + " | " + unavailable;
     const std::unique_ptr<void, WinUsbCloser> usb(handle);
 
     if (!is_a760_descriptor(handle)) {

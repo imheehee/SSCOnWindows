@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ssc_runtime.h"
+#include "ssc_encoder.h"
 #include "ssc_daemon_backend.h"
 
 #include <windows.h>
@@ -60,4 +61,16 @@ std::string ssc_self_test(bool native, uint32_t rate) {
     const auto result = backend.last_error();
     backend.shutdown();
     return ok ? "SSC_SELF_TEST_OK" : result;
+}
+
+bool ssc_native_self_test(uint32_t rate) {
+    SscEncoder encoder;
+    encoder.set_experimental_native(true);
+    encoder.set_legacy_mode(true);
+    std::array<int32_t, 864 * 2> pcm{};
+    std::array<uint8_t, 1024> output{};
+    uint32_t size = static_cast<uint32_t>(output.size());
+    return encoder.init(1000, EncoderQuality{}, rate, 2) &&
+           encoder.encode(reinterpret_cast<const uint8_t *>(pcm.data()), sizeof(pcm), output.data(), &size, nullptr) &&
+           size == 484 && output[3] == 0xf3;
 }
