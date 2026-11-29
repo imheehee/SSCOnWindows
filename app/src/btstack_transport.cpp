@@ -840,7 +840,7 @@ uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t pr
     return 0;
 }
 
-bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels, EncoderQuality quality, uint32_t requested_ssc_kbps) {
+bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels, EncoderQuality quality, Ssc48Mode ssc_48_mode) {
     if (!connected_.load()) return false;
 
     /* Clear stale stream event from any previous attempt */
@@ -849,7 +849,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
 
     negotiated_rate_.store(0);
     requested_ssc_config_ = 0;
-    requested_ssc_kbps_ = requested_ssc_kbps;
+    ssc_48_mode_ = ssc_48_mode;
     selected_codec_ = codec;
     sample_rate_ = sample_rate;
     channels_ = channels;
@@ -892,7 +892,14 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     case AudioCodec::SSC:
         if (!remote_caps_.ssc) return false;
         local = ssc_local_seid_;
-        remote = remote_caps_.ssc_seid;
+        {
+            const auto &seps = remote_caps_.ssc_seps;
+            const auto selected = codec_policy::select_ssc_endpoint(seps.data(), seps.size(), sample_rate, ssc_48_mode);
+            remote = selected.seid;
+            requested_ssc_config_ = selected.configuration;
+            if (!remote)
+                log_negotiation("SSC: no advertised SEP for rate=%u Hz mode=%u\n", sample_rate, static_cast<unsigned>(ssc_48_mode));
+        }
         break;
     }
 
@@ -911,9 +918,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     switch (codec) {
     case AudioCodec::SSC: {
         write_vendor_codec_id(config_info, SSC_VENDOR_ID, SSC_CODEC_ID);
-        const auto bitrate = requested_ssc_kbps ? requested_ssc_kbps * 1000 : codec_policy::pick_bitrate_bps(quality, sample_rate);
-        config_info[6] = codec_policy::ssc_configuration(remote_caps_.ssc_cap, sample_rate, bitrate <= 192000);
-        requested_ssc_config_ = config_info[6];
+        config_info[6] = requested_ssc_config_;
         log_negotiation("BTstack: SSC SET_CONFIGURATION: SEID=%u remote cap=0x%02X rate=%u config=0x%02X\n",
                         static_cast<unsigned>(remote), static_cast<unsigned>(remote_caps_.ssc_cap), sample_rate,
                         static_cast<unsigned>(config_info[6]));
@@ -1048,7 +1053,7 @@ bool BtStackTransport::reconnect() {
     if (!connect_a2dp(address)) return false;
 
     /* Re-configure codec with same settings */
-    if (!configure_codec(selected_codec_, sample_rate_, channels_, quality_, requested_ssc_kbps_)) {
+    if (!configure_codec(selected_codec_, sample_rate_, channels_, quality_, ssc_48_mode_)) {
         fprintf(stderr, "BTstack: Reconnect codec config failed\n");
         disconnect();
         return false;
@@ -1490,19 +1495,15 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
 
-            if (vid == SSC_VENDOR_ID && cid == SSC_CODEC_ID) {
+            if (vid == SSC_VENDOR_ID && cid == SSC_CODEC_ID && info_len >= 7) {
+                const auto flags = info[6];
                 remote_caps_.ssc = true;
-                remote_caps_.ssc_seid = remote_seid;
-                if (info_len >= 7) {
-                    remote_caps_.ssc_cap = info[6];
-                    remote_caps_.ssc_uhq = (info[6] & 0x02u) != 0;
-                }
-                fprintf(stderr,
-                        "BTstack: Remote supports SSC (SEID=%u cap=0x%02X uhq=%d) [",
-                        remote_seid, info_len >= 7 ? info[6] : 0,
-                        info_len >= 7 ? (int)remote_caps_.ssc_uhq : 0);
-                for (uint16_t i = 0; i < info_len; ++i) fprintf(stderr, "%02X", info[i]);
-                fprintf(stderr, "]\n");
+                remote_caps_.ssc_seps.push_back({remote_seid, flags});
+                remote_caps_.ssc_cap |= flags;
+                remote_caps_.ssc_uhq |= (flags & codec_policy::SSC_UHQ) != 0;
+                log_negotiation("SSC capability: SEID=%u flags=0x%02X 44.1=%d 48=%d HiFi=%d UHQ=%d 0x08=%d\n",
+                                remote_seid, flags, !!(flags & codec_policy::SSC_RATE_44100), !!(flags & codec_policy::SSC_RATE_48000),
+                                !!(flags & codec_policy::SSC_HIFI), !!(flags & codec_policy::SSC_UHQ), !!(flags & codec_policy::SSC_LIMITED));
             }
         }
         break;

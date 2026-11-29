@@ -86,3 +86,23 @@ Windows CI의 컴파일, 단위 테스트, ZIP 검사가 통과하더라도 A760
 2. WinUI에서 같은 주파수로 재연결한 뒤 WAV를 재생합니다. Windows 믹스, 캡처, 인코더, 협상 주파수와 진단 로그의 SSC AVDTP 설정 및 두 RTP 타임스탬프를 확인합니다. PCM 프레임은 채널당 864샘플이고, RTP 증가량도 864입니다. 프레임 간격은 44.1 kHz에서 약 19.59ms, 48 kHz에서 18.00ms입니다.
 3. 헤드셋 소리를 마이크로 녹음해 정수 PCM WAV(16/24/32비트)로 저장합니다. 녹음 앞뒤에 무음을 남기고 주변 소음은 줄입니다. `py .\tools\ssc_tone.py measure .\recording.wav`에서 약 1000 Hz와 10초인지 확인합니다. 48 kHz 샘플을 44.1 kHz 클럭으로 재생하는 경우 약 919 Hz와 10.88초가 예상됩니다. Windows 루프백을 별도로 녹음하면 헤드셋 이전 구간도 비교할 수 있습니다.
 4. 지원 범위가 겹치는 기기에서 48 kHz·192 kbps 요청은 명시적인 AVDTP 설정 `0x18`을 사용합니다. 기존 HiFi 전용 설정 `0x0C`과 44.1 kHz `0x28`은 각각 해당 모드에 사용합니다. 진단 로그에는 실제 프레임 접두부와 헤더가 나타내는 비트레이트·순번·예상 길이가 표시됩니다. 44.1/48 kHz의 192 kbps 프레임은 모두 F3, 484바이트이므로 두 주파수는 AVDTP 설정으로 구분합니다. [공개 SSC 비트스트림 분석](https://github.com/WillyBilly06/samsung-ssc-decoder/blob/b9425314ccf961599ac16d14a14d907e679eb559/docs/bitstream.md)
+
+### SM-R190의 일반 SSC와 HiFi 비교
+
+WinUI의 **48 kHz 자동**은 같은 SEP에 광고된 플래그를 확인해 HiFi를 우선 선택합니다. **48 kHz SSC**와 **48 kHz HiFi**는 각각 지정한 모드만 요청합니다. 이전 세션을 끊고 같은 음원·192kbps로 각각 연결한 뒤, 진단 로그에서 SEP별 capability와 실제 수락된 설정을 저장합니다. `0x08`까지 광고했다면 일반은 `0x18`, HiFi는 `0x0C`입니다. `0x08`이 없으면 해당 모드의 상한은 128kbps입니다. 이번 빌드는 기존 WSL 데몬과 헬퍼를 그대로 사용하므로 **재설치가 필요하지 않습니다**.
+
+#### 삼성 스마트폰의 실제 AVDTP 설정 채집
+
+1. Galaxy S26에서 개발자 옵션의 **Bluetooth HCI 스누프 로그**를 켭니다. 메뉴가 있으면 전체 로그를 선택합니다. Bluetooth를 껐다 켜고 SM-R190을 다시 연결해 음악을 재생합니다. 연결 시점 이전부터 캡처해야 협상이 남습니다.
+2. USB 디버깅으로 연결한 PC에서 `adb bugreport ssc-phone.zip`을 실행합니다. 압축 안에서 `btsnoop_hci.log`를 찾아 Wireshark로 엽니다. 파일 위치와 제공 여부는 Android/One UI 버전 및 스누프 모드에 따라 다릅니다.
+3. Wireshark의 `btavdtp` 필터에서 헤드셋의 Get (All) Capabilities와 폰의 Set Configuration 및 Accept를 비교합니다. Media Codec 항목에서 `75 00 00 00 03 01` 뒤의 플래그 바이트와 ACP SEID를 기록합니다. 미디어에서 연속 RTP 타임스탬프와 첫 프레임 길이도 기록합니다. 폰이 실제로 사용한 모드를 확인하려면 설정 이름 대신 이 값을 사용합니다. 캡처를 끝낸 뒤 스누프 로그를 끕니다. [SSC AVDTP 공개 분석](https://github.com/WillyBilly06/samsung-ssc-decoder/blob/b9425314ccf961599ac16d14a14d907e679eb559/docs/a2dp.md)
+
+#### 설치한 S26 인코더를 Bluetooth와 분리해 검증
+
+Ubuntu WSL에서 공개 참조 디코더의 고정 커밋 `b9425314ccf961599ac16d14a14d907e679eb559`을 빌드해 `ssc_dec_tool`을 준비합니다. ZIP을 푼 폴더에서 다음을 실행합니다. 입력 파일은 기존 SSC 설치 경로를 사용합니다.
+
+```bash
+python3 tools/ssc_tone.py probe-wsl ./ssc-probe --decoder /path/to/build/ssc_dec_tool
+```
+
+이 명령은 설치한 헬퍼를 직접 실행합니다. 44.1/48kHz 초기화에 각각 동일한 스테레오·24비트·192kbps 조건을 전달하고 F3·484바이트 프레임을 검사합니다. 각 스트림을 참조 디코더의 두 재생률로 각각 해석해 WAV, 주파수, 활성 재생 시간을 남깁니다. **48kHz 초기화 → 48kHz 참조 디코딩**에서 약 1,000Hz·10초이고 Buds 녹음에서만 약 918.75Hz·10.88초라면 AVDTP 설정과 Buds 재생률 해석을 우선 비교합니다. 참조 디코딩에서도 주파수가 어긋나면 설치한 바이너리의 초기화와 인코딩 경로가 조사 대상입니다. [참조 디코더 빌드 안내](https://github.com/WillyBilly06/samsung-ssc-decoder/tree/b9425314ccf961599ac16d14a14d907e679eb559)

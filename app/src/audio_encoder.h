@@ -13,6 +13,10 @@
 #include <cstdint>
 
 /* Codec type identifier */
+enum class Ssc48Mode { Automatic,
+                       Standard,
+                       HiFi };
+
 enum class AudioCodec {
     SSC,
     AAC,
@@ -21,9 +25,9 @@ enum class AudioCodec {
 
 /* Quality mode (codec-specific interpretation) */
 enum class EncoderQuality {
-    High = 0,      /* SBC: bitpool 53, AAC: 256kbps, SSC: 229kbps */
-    Standard = 1,  /* SBC: bitpool 35, AAC: 192kbps, SSC: 192kbps */
-    Mobile = 2     /* SBC: bitpool 19, AAC: 128kbps, SSC: 128kbps */
+    High = 0,     /* SBC: bitpool 53, AAC: 256kbps, SSC: 229kbps */
+    Standard = 1, /* SBC: bitpool 35, AAC: 192kbps, SSC: 192kbps */
+    Mobile = 2    /* SBC: bitpool 19, AAC: 128kbps, SSC: 128kbps */
 };
 
 class AudioEncoder {

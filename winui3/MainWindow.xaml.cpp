@@ -665,6 +665,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
+        profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
+                              selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
@@ -722,6 +724,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
+        profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
+                              selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
@@ -804,7 +808,7 @@ namespace winrt::A2DPWBWinUI::implementation
          * BitrateSlider/BitrateValueText elements are connected. */
         if (uiReady_) {
             ApplyBitrateSnap(selectedBitrateKbps_);
-            if (SelectedSampleRate() != activeRequestRate_) MarkAudioSettingsChanged();
+            MarkAudioSettingsChanged();
         }
     }
 
@@ -1013,6 +1017,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
+        profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
+                              selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 

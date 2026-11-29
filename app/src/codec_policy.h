@@ -112,7 +112,7 @@ inline uint32_t ssc_capture_rate(uint8_t capability, uint32_t requested) {
                                          : 0;
 }
 
-inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, bool prefer_explicit = true) {
+inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, Ssc48Mode mode = Ssc48Mode::Automatic) {
     if (rate == 96000)
         return (capability & (SSC_HIFI | SSC_UHQ)) == (SSC_HIFI | SSC_UHQ)
                    ? SSC_LIMITED | SSC_HIFI | SSC_UHQ
@@ -121,18 +121,20 @@ inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, bool prefer_
         return capability & SSC_RATE_44100 ? SSC_RATE_44100 | SSC_LIMITED : 0;
     if (rate != 48000) return 0;
     if (!ssc_capture_rate(capability, 48000)) return 0;
-    // Prefer the explicit 48 kHz bit when the peer advertises limited mode
-    // at that rate. The rate-less HiFi form remains for HiFi-only endpoints.
-    if (prefer_explicit && (capability & (SSC_RATE_48000 | SSC_LIMITED)) == (SSC_RATE_48000 | SSC_LIMITED))
-        return SSC_RATE_48000 | SSC_LIMITED;
-    if (capability & SSC_HIFI || capability == 0) return SSC_LIMITED | SSC_HIFI;
-    return SSC_RATE_48000 | SSC_LIMITED;
+    const uint8_t optional_bitrate = capability & SSC_LIMITED;
+    if (mode != Ssc48Mode::Standard && (capability & SSC_HIFI))
+        return SSC_HIFI | optional_bitrate;
+    if (mode != Ssc48Mode::HiFi && (capability & SSC_RATE_48000))
+        return SSC_RATE_48000 | optional_bitrate;
+    return 0;
 }
 
 inline uint32_t ssc_wire_rate(uint8_t configuration) {
     switch (configuration) {
     case SSC_RATE_44100 | SSC_LIMITED:
         return 44100;
+    case SSC_RATE_48000:
+    case SSC_HIFI:
     case SSC_RATE_48000 | SSC_LIMITED:
     case SSC_LIMITED | SSC_HIFI:
         return 48000;
@@ -141,6 +143,29 @@ inline uint32_t ssc_wire_rate(uint8_t configuration) {
     default:
         return 0;
     }
+}
+
+struct SscEndpoint {
+    uint8_t seid;
+    uint8_t flags;
+};
+
+struct SscSelection {
+    uint8_t seid = 0;
+    uint8_t configuration = 0;
+};
+
+inline SscSelection select_ssc_endpoint(const SscEndpoint *endpoints, size_t count,
+                                        uint32_t rate, Ssc48Mode mode) {
+    SscSelection selected;
+    for (size_t i = 0; i < count; ++i) {
+        const auto configuration = ssc_configuration(endpoints[i].flags, rate, mode);
+        if (!configuration) continue;
+        if (!selected.seid) selected = {endpoints[i].seid, configuration};
+        if (rate == 48000 && mode == Ssc48Mode::Automatic && (configuration & SSC_HIFI))
+            return {endpoints[i].seid, configuration};
+    }
+    return selected;
 }
 
 struct SscFrameHeader {

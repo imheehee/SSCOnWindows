@@ -89,6 +89,10 @@ bool SscEncoder::init(uint16_t mtu, EncoderQuality quality,
     } else {
         br = pick_bitrate(quality, sample_rate);
     }
+    if (limited_48k_ && br > 128000) {
+        fprintf(stderr, "SSC: peer did not advertise 0x08; limiting 48 kHz bitrate to 128 kbps\n");
+        br = 128000;
+    }
     if (legacy_mode_ && br > 192000) {
         fprintf(stderr, "SSC: legacy negotiation limits %u bps to 192000 bps\n", br);
         br = 192000;

@@ -13,15 +13,17 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "audio_encoder.h"
 
 struct ConnectionProfile {
     std::string name;
     std::string device_address; /* XX:XX:XX:XX:XX:XX */
     std::string device_name;
-    std::string codec;              /* ssc, aac, sbc */
-    std::string quality;            /* hq, sq, mq */
-    uint32_t bitrate_kbps = 0;      /* 0=auto (from quality), else explicit kbps */
-    uint32_t sample_rate = 0;       /* 0=auto, 44100, 48000, 88200, 96000 */
+    std::string codec;         /* ssc, aac, sbc */
+    std::string quality;       /* hq, sq, mq */
+    uint32_t bitrate_kbps = 0; /* 0=auto (from quality), else explicit kbps */
+    uint32_t sample_rate = 0;  /* 0=auto, 44100, 48000, 88200, 96000 */
+    Ssc48Mode ssc_48_mode = Ssc48Mode::Automatic;
     uint32_t bit_depth = 0;         /* 0=auto, 16, 24 */
     std::string capture_mode;       /* "loopback", "virtual" */
     std::string audio_device_id;    /* WASAPI device ID for virtual mode */

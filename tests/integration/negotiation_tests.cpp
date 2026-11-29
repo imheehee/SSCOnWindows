@@ -102,8 +102,13 @@ TEST_CASE("SSC selects an advertised legacy sample rate and one wire rate bit") 
     CHECK(codec_policy::ssc_configuration(0x38, 48000) == 0x18);
     CHECK(codec_policy::ssc_configuration(0x18, 44100) == 0);
     CHECK(codec_policy::ssc_configuration(0x28, 48000) == 0);
-    CHECK(codec_policy::ssc_configuration(0x3c, 48000) == 0x18);
-    CHECK(codec_policy::ssc_configuration(0x3c, 48000, false) == 0x0c);
+    CHECK(codec_policy::ssc_configuration(0x3c, 48000) == 0x0c);
+    CHECK(codec_policy::ssc_configuration(0x3c, 48000, Ssc48Mode::Standard) == 0x18);
+    CHECK(codec_policy::ssc_configuration(0x3c, 48000, Ssc48Mode::HiFi) == 0x0c);
+    CHECK(codec_policy::ssc_configuration(0x28, 48000, Ssc48Mode::Standard) == 0);
+    CHECK(codec_policy::ssc_configuration(0x18, 48000, Ssc48Mode::HiFi) == 0);
+    CHECK(codec_policy::ssc_configuration(0x10, 48000, Ssc48Mode::Standard) == 0x10);
+    CHECK(codec_policy::ssc_configuration(0x04, 48000, Ssc48Mode::HiFi) == 0x04);
     CHECK(codec_policy::ssc_configuration(0x0c, 48000) == 0x0c);
     CHECK(codec_policy::ssc_wire_rate(0x18) == 48000);
     CHECK(codec_policy::ssc_wire_rate(0x28) == 44100);
@@ -128,4 +133,18 @@ TEST_CASE("44.1 and 48 SSC share the F3 header and frame size") {
     CHECK(codec_policy::ssc_frame_header(standard_frame, 3, 48000).expected_bytes == 0);
     CHECK(codec_policy::ssc_capture_rate(0x2c, 48000) == 48000);
     CHECK(codec_policy::ssc_configuration(0x2c, 48000) == 0x0c);
+}
+
+TEST_CASE("SSC selects the SEP advertising the requested mode") {
+    const codec_policy::SscEndpoint seps[]{{3, 0x28}, {4, 0x18}, {5, 0x0c}};
+    const auto standard = codec_policy::select_ssc_endpoint(seps, 3, 48000, Ssc48Mode::Standard);
+    const auto hifi = codec_policy::select_ssc_endpoint(seps, 3, 48000, Ssc48Mode::Automatic);
+    const auto low = codec_policy::select_ssc_endpoint(seps, 3, 44100, Ssc48Mode::Automatic);
+    CHECK(standard.seid == 4);
+    CHECK(standard.configuration == 0x18);
+    CHECK(hifi.seid == 5);
+    CHECK(hifi.configuration == 0x0c);
+    CHECK(low.seid == 3);
+    CHECK(low.configuration == 0x28);
+    CHECK(codec_policy::select_ssc_endpoint(seps, 2, 48000, Ssc48Mode::HiFi).seid == 0);
 }

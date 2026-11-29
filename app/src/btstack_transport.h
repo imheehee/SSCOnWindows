@@ -12,6 +12,7 @@
 #define BTSTACK_TRANSPORT_H
 
 #include "audio_encoder.h"
+#include "codec_policy.h"
 #include "a760_firmware.h"
 #include "audio_timing.h"
 #include "audio_codec_config.h"
@@ -136,7 +137,7 @@ public:
      * If codec is not supported by remote, returns false.
      */
     bool configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels,
-                         EncoderQuality quality = EncoderQuality::High, uint32_t requested_ssc_kbps = 0);
+                         EncoderQuality quality = EncoderQuality::High, Ssc48Mode ssc_48_mode = Ssc48Mode::Automatic);
     uint8_t ssc_config() const {
         return requested_ssc_config_;
     }
@@ -234,7 +235,7 @@ public:
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
-        uint8_t ssc_seid = 0;
+        std::vector<codec_policy::SscEndpoint> ssc_seps;
         /* Remote SSC codec-specific capability byte (0 = unknown/not reported) */
         uint8_t ssc_cap = 0;
         bool ssc_uhq = false; /* remote advertised UHQ2/96k bit (0x02) */
@@ -302,7 +303,7 @@ private:
     uint16_t media_mtu_ = 0;
     std::atomic<uint32_t> negotiated_rate_{0};
     uint8_t requested_ssc_config_ = 0;
-    uint32_t requested_ssc_kbps_ = 0;
+    Ssc48Mode ssc_48_mode_ = Ssc48Mode::Automatic;
     unsigned ssc_media_samples_to_log_ = 0;
 
     /* Stream endpoint SEIDs */

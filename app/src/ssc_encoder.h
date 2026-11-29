@@ -48,6 +48,9 @@ public:
     }
 
     /* Override the auto bitrate picked from quality (0 = auto). Call before init(). */
+    void set_48k_bitrate_limited(bool limited) {
+        limited_48k_ = limited;
+    }
     void set_legacy_mode(bool enabled) {
         legacy_mode_ = enabled;
     }
@@ -90,6 +93,7 @@ private:
     bool initialized_ = false;
     bool native_daemon_ = false;
     uint32_t bitrate_kbps_ = 0;
+    bool limited_48k_ = false;
     bool legacy_mode_ = false;
     uint32_t bitrate_override_kbps_ = 0;
     uint32_t channels_ = 2;
