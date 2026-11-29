@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "App.xaml.h"
 #include "MainWindow.xaml.h"
+#include <microsoft.ui.xaml.window.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -68,6 +69,8 @@ namespace winrt::A2DPWBWinUI::implementation
             appWindow.Resize({ 1100, 760 });
         } catch (...) {}
 
-        main->ShowAtLaunch();
+        HWND hwnd = nullptr;
+        if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+        main->ShowAtLaunch(hwnd);
     }
 }

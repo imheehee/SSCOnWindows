@@ -17,7 +17,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         MainWindow();
         ~MainWindow();
-        void ShowAtLaunch();
+        void ShowAtLaunch(HWND hwnd);
         static const wchar_t *InstanceWindowProperty() { return L"SSCOnWindows.MainWindow"; }
         static UINT RestoreMessage() { return RegisterWindowMessageW(L"SSCOnWindows.Restore"); }
         void OnBackgroundSettings(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);

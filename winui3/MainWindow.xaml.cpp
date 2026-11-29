@@ -9,7 +9,6 @@
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <shellapi.h>
 #include <commctrl.h>
-#include <microsoft.ui.xaml.window.h>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "advapi32.lib")
 #include <shobjidl.h>
@@ -496,17 +495,17 @@ namespace winrt::A2DPWBWinUI::implementation
         AutoMuteCheck().IsChecked(true);
 
         // State callback (worker thread â†’ UI)
-        service_->set_state_callback([this](A2dpService::State state, const std::string& text) {
-            auto captured = this;
-            dispatcher_.TryEnqueue([captured, state, text]() {
-                captured->UpdateUI(state, text);
+        service_->set_state_callback([weak = get_weak(), queue = dispatcher_](A2dpService::State state, const std::string& text) {
+            queue.TryEnqueue([weak, state, text]() {
+                if (auto captured = weak.get(); captured && !captured->trayExit_) captured->UpdateUI(state, text);
             });
         });
 
         // Stream info callback (worker thread â†’ UI)
-        service_->set_stream_info_callback([this](const A2dpService::StreamInfo& info) {
-            auto captured = this;
-            dispatcher_.TryEnqueue([captured, info]() {
+        service_->set_stream_info_callback([weak = get_weak(), queue = dispatcher_](const A2dpService::StreamInfo& info) {
+            queue.TryEnqueue([weak, info]() {
+                auto captured = weak.get();
+                if (!captured || captured->trayExit_) return;
                 if (captured->a760Active_) {
                     captured->AppendLog(LogTag::Data, "A760 stream: " + info.codec + " " +
                         std::to_string(info.sample_rate) + " Hz, capture " +
@@ -561,17 +560,17 @@ namespace winrt::A2DPWBWinUI::implementation
         });
 
         // Live stats callback (worker thread â†’ UI, ~2 s cadence)
-        service_->set_stats_callback([this](const A2dpService::StreamStats& stats) {
-            auto captured = this;
-            dispatcher_.TryEnqueue([captured, stats]() {
-                captured->UpdateStats(stats);
+        service_->set_stats_callback([weak = get_weak(), queue = dispatcher_](const A2dpService::StreamStats& stats) {
+            queue.TryEnqueue([weak, stats]() {
+                if (auto captured = weak.get(); captured && !captured->trayExit_) captured->UpdateStats(stats);
             });
         });
 
         // Scan complete callback (worker thread â†’ UI)
-        service_->set_scan_complete_callback([this]() {
-            auto captured = this;
-            dispatcher_.TryEnqueue([captured]() {
+        service_->set_scan_complete_callback([weak = get_weak(), queue = dispatcher_]() {
+            queue.TryEnqueue([weak]() {
+                auto captured = weak.get();
+                if (!captured || captured->trayExit_) return;
                 auto devices = captured->service_->get_devices();
                 captured->ScanButton().IsEnabled(true);
                 if (devices.empty()) {
@@ -658,10 +657,10 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    void MainWindow::ShowAtLaunch()
+    void MainWindow::ShowAtLaunch(HWND hwnd)
     {
-        auto native = this->as<Microsoft::UI::Xaml::Window>().try_as<IWindowNative>();
-        if (native && SUCCEEDED(native->get_WindowHandle(&trayHwnd_)) &&
+        trayHwnd_ = hwnd;
+        if (trayHwnd_ &&
             SetWindowSubclass(trayHwnd_, TrayWindowProc, 1, reinterpret_cast<DWORD_PTR>(this))) {
             SetPropW(trayHwnd_, InstanceWindowProperty(), reinterpret_cast<HANDLE>(1));
             RefreshTray();
