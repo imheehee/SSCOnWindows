@@ -55,7 +55,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 DWORD pid = 0;
                 GetWindowThreadProcessId(existing, &pid);
                 AllowSetForegroundWindow(pid);
-                PostMessageW(existing, MainWindow::RestoreMessage(), 0, 0);
+                PostMessageW(existing, MainWindow::RestoreMessage(), resumeSetup ? 1 : 0, 0);
             }
             Exit();
             return;

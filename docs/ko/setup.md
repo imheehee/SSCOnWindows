@@ -2,7 +2,7 @@
 
 ## ZIP 설치
 
-1. GitHub Actions의 **SSCOnWindows-win-x64** 아티팩트를 내려받습니다. 아티팩트 안의 `SSCOnWindows-0.2.0.zip`을 새 폴더에 풉니다. 함께 제공되는 SHA-256은 PowerShell의 `Get-FileHash .\SSCOnWindows-0.2.0.zip -Algorithm SHA256` 결과와 대조할 수 있습니다.
+1. GitHub Actions의 **SSCOnWindows-win-x64** 아티팩트를 내려받습니다. 아티팩트 안의 `SSCOnWindows-win-x64.zip`을 새 폴더에 풉니다. 함께 제공되는 SHA-256은 PowerShell의 `Get-FileHash .\SSCOnWindows-win-x64.zip -Algorithm SHA256` 결과와 대조할 수 있습니다.
 2. WinUI는 `winui\SSCOnWindows.exe`, wx GUI 및 CLI는 `wx\SSCOnWindows-0.2.0.exe`를 사용합니다. 각 실행 파일은 같은 폴더에 포함된 DLL과 리소스를 함께 사용합니다. Windows 표시 언어가 한국어이면 WinUI의 한국어 리소스를 사용합니다. 일부 기술 로그는 영어로 표시됩니다.
 3. 장치 관리자에서 내장 **Qualcomm FastConnect 7800**과 USB 동글의 하드웨어 ID, 드라이버 공급자 및 버전을 기록합니다. **Alternative A2DP Driver**를 사용 중이면 현재 설정도 기록하고 Qualcomm 경로에서 재생되는지 확인합니다.
 4. 시스템 정보(`msinfo32`)의 **보안 부팅 상태**가 켜짐인지 확인합니다. 앱을 실행하는 데 Secure Boot, 드라이버 서명 적용, 테스트 서명 설정을 변경할 필요가 없습니다.

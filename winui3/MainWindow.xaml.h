@@ -94,6 +94,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void SetStreamingUi(bool streaming);
         void RememberLastDevice(const std::string& mac, const std::string& name);
         winrt::fire_and_forget ShowFirstRun();
+        bool firstRunShowing_ = false;
         void ShowSetupGuide();
         void ShowDriverInstructions(bool enable_winusb);
 

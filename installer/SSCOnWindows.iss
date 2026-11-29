@@ -35,6 +35,9 @@ korean.StartTray=로그인 시 시스템 트레이에서 시작
 english.FirstRun=Launch SSCOnWindows
 korean.FirstRun=SSCOnWindows 실행
 
+english.RemoveUserData=Also remove SSCOnWindows settings, Bluetooth profiles and the A760 firmware cache for this user? Portable copies use the same data.
+korean.RemoveUserData=이 사용자의 SSCOnWindows 설정, Bluetooth 프로필 및 A760 펌웨어 캐시도 삭제할까요? ZIP으로 실행한 프로그램도 이 데이터를 사용합니다.
+
 [Tasks]
 Name: "startmenu"; Description: "{cm:StartMenu}"
 Name: "desktopicon"; Description: "{cm:Desktop}"; Flags: unchecked
@@ -97,9 +100,23 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir, FirmwareDir: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
     RemoveOwnRunEntry;
     RemoveOwnResumeEntry;
+    if not UninstallSilent then begin
+      DataDir := ExpandConstant('{userappdata}\A2DPWB');
+      FirmwareDir := AddBackslash(DataDir) + 'a760-firmware';
+      if DirExists(DataDir) and
+         (MsgBox(ExpandConstant('{cm:RemoveUserData}'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then begin
+        DeleteFile(AddBackslash(DataDir) + 'settings.json');
+        DeleteFile(AddBackslash(DataDir) + 'profiles.json');
+        DeleteFile(AddBackslash(FirmwareDir) + 'rtl8761bu_fw.bin');
+        DeleteFile(AddBackslash(FirmwareDir) + 'rtl8761bu_config.bin');
+        RemoveDir(FirmwareDir);
+      end;
+    end;
   end;
 end;

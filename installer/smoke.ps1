@@ -4,8 +4,29 @@ $Setup = (Resolve-Path $Setup).Path
 $install = Join-Path $env:RUNNER_TEMP 'SSC install smoke'
 $data = Join-Path $env:APPDATA 'A2DPWB'
 New-Item -ItemType Directory -Force -Path $data | Out-Null
-$sentinel = Join-Path $data ('installer-test-' + [guid]::NewGuid())
-Set-Content -LiteralPath $sentinel -Value 'preserve me'
+$fixtures = @{
+    'settings.json' = '{"language":"ko","last_device_mac":"01:23:45:67:89:AB","a760_auto_init":true}'
+    'profiles.json' = '{"profiles":[]}'
+    'a760-firmware\rtl8761bu_fw.bin' = 'preservation fixture, not firmware'
+}
+$created = @()
+$hashes = @{}
+foreach ($relative in $fixtures.Keys) {
+    $file = Join-Path $data $relative
+    if (!(Test-Path -LiteralPath $file)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null
+        Set-Content -LiteralPath $file -Value $fixtures[$relative]
+        $created += $file
+    }
+    $hashes[$file] = (Get-FileHash -LiteralPath $file).Hash
+}
+function Assert-UserData {
+    foreach ($file in $hashes.Keys) {
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $hashes[$file]) {
+            throw "Installer changed user data: $file"
+        }
+    }
+}
 function Invoke-Checked([string]$File, [string]$Arguments) {
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
     if (!$process.WaitForExit(120000)) {
@@ -25,10 +46,11 @@ try {
     Remove-Item -LiteralPath $exe
     Invoke-Checked $Setup "$flags /LANG=english"
     if (!(Test-Path -LiteralPath $exe)) { throw 'Reinstall did not restore the executable' }
+    Assert-UserData
     Invoke-Checked (Join-Path $install 'unins000.exe') '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     if (Test-Path -LiteralPath $exe) { throw 'Uninstall left executable behind' }
     if ((Get-ItemProperty -Path $key).PSObject.Properties['SSCOnWindows']) { throw 'Uninstall left startup registration behind' }
-    if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'preserve me') { throw 'User data changed' }
+    Assert-UserData
 } finally {
-    Remove-Item -LiteralPath $sentinel -ErrorAction SilentlyContinue
+    if ($created.Count) { Remove-Item -LiteralPath $created -ErrorAction SilentlyContinue }
 }

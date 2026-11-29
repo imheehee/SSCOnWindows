@@ -676,6 +676,14 @@ namespace winrt::A2DPWBWinUI::implementation
             SetPropW(trayHwnd_, InstanceWindowProperty(), reinterpret_cast<HANDLE>(1));
             RefreshTray();
         } else trayHwnd_ = nullptr;
+        wchar_t runValue[32768]{};
+        DWORD valueBytes = sizeof(runValue);
+        settings_.start_with_windows = RegGetValueW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"SSCOnWindows", RRF_RT_REG_SZ,
+            nullptr, runValue, &valueBytes) == ERROR_SUCCESS && *runValue;
+        uiReady_ = false;
+        StartWithWindowsCheck().IsChecked(settings_.start_with_windows);
+        uiReady_ = true;
         Activate();
         if (resumeSetup || (!settings_.first_run_done && settings_.last_device_mac.empty())) {
             dispatcher_.TryEnqueue([weak = get_weak()] {
@@ -776,6 +784,7 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (message == RestoreMessage()) {
             self.RestoreFromTray();
+            if (wp) self.ShowFirstRun();
             return 0;
         }
         if (message == taskbarCreated) {
@@ -1354,7 +1363,13 @@ namespace winrt::A2DPWBWinUI::implementation
 
     winrt::fire_and_forget MainWindow::ShowFirstRun()
     {
+        if (firstRunShowing_) co_return;
         auto lifetime = get_strong();
+        firstRunShowing_ = true;
+        struct ResetShowing {
+            bool& value;
+            ~ResetShowing() { value = false; }
+        } showing{firstRunShowing_};
         try {
             ContentDialog dialog;
             dialog.Title(box_value(UiText(L"SSCOnWindows first-run setup", L"SSCOnWindows 최초 설정")));

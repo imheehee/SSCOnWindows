@@ -52,7 +52,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build_ssc_native --config Release -j 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build_ssc_native -C Release --output-on-failure
+          ctest --test-dir build_ssc_native -C Release --verbose
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build_ssc_native --config Release --prefix dist/native-ssc
 
