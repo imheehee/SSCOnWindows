@@ -707,7 +707,7 @@ static int run_streaming(const uint8_t target_addr[6],
     /* Create encoder */
     std::unique_ptr<AudioEncoder> encoder;
     uint16_t media_mtu = transport.get_media_mtu();
-    if (media_mtu == 0) media_mtu = 679;
+    if (media_mtu == 0 && selected_codec != AudioCodec::SSC) media_mtu = 679;
 
     switch (selected_codec) {
     case AudioCodec::SBC: {
@@ -734,9 +734,12 @@ static int run_streaming(const uint8_t target_addr[6],
     case AudioCodec::SSC: {
         auto ssc = std::make_unique<SscEncoder>();
         ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport.ssc_config()));
-        ssc->set_48k_bitrate_limited(encode_sr == 48000 && !(transport.ssc_config() & codec_policy::SSC_LIMITED));
+        ssc->set_peer_bitrate_limited(encode_sr != 96000 && !(transport.ssc_config() & codec_policy::SSC_LIMITED));
         if (g_ssc_native_daemon) ssc->set_native_daemon(true);
-        if (g_ssc_bitrate_kbps > 0) ssc->set_bitrate_override(g_ssc_bitrate_kbps);
+        if (g_ssc_bitrate_kbps > 0) {
+            ssc->set_bitrate_policy(SscBitrateMode::Manual, false);
+            ssc->set_bitrate_override(g_ssc_bitrate_kbps);
+        }
         encoder = std::move(ssc);
         break;
     }

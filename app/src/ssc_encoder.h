@@ -48,11 +48,21 @@ public:
     }
 
     /* Override the auto bitrate picked from quality (0 = auto). Call before init(). */
-    void set_48k_bitrate_limited(bool limited) {
-        limited_48k_ = limited;
+    void set_peer_bitrate_limited(bool limited) {
+        peer_bitrate_limited_ = limited;
     }
     void set_legacy_mode(bool enabled) {
         legacy_mode_ = enabled;
+    }
+    void set_bitrate_policy(SscBitrateMode mode, bool experimental) {
+        bitrate_mode_ = mode;
+        allow_experimental_ = experimental;
+    }
+    bool using_experimental_bitrate() const {
+        return bitrate_kbps_ > safe_bitrate_kbps_;
+    }
+    void use_safe_bitrate() {
+        set_bitrate_policy(SscBitrateMode::Automatic, false);
     }
     void set_bitrate_override(uint32_t kbps) {
         bitrate_override_kbps_ = kbps;
@@ -86,15 +96,16 @@ public:
     void shutdown() override;
 
 private:
-    /* Pick a bitrate for the given sample rate + quality. */
-    uint32_t pick_bitrate(EncoderQuality quality, uint32_t sample_rate) const;
-
     std::string last_error_;
     bool initialized_ = false;
     bool native_daemon_ = false;
     uint32_t bitrate_kbps_ = 0;
-    bool limited_48k_ = false;
+    bool peer_bitrate_limited_ = false;
     bool legacy_mode_ = false;
+    SscBitrateMode bitrate_mode_ = SscBitrateMode::Automatic;
+    bool allow_experimental_ = false;
+    uint16_t payload_mtu_ = 0;
+    uint32_t safe_bitrate_kbps_ = 0;
     uint32_t bitrate_override_kbps_ = 0;
     uint32_t channels_ = 2;
     uint64_t next_recovery_ms_ = 0;

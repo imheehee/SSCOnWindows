@@ -61,7 +61,7 @@ def measure(path):
     return rate, (len(crossings) - 1) * rate / (crossings[-1] - crossings[0]), (end - start) / rate
 
 
-def probe_wsl(output, decoder, bits=24):
+def probe_wsl(output, decoder, bits=24, kbps=192):
     """Use the installed helper directly, independently of the daemon and Bluetooth."""
     assets = Path.home() / "ssc/openssc/build_blob"
     helper = assets / "ssc_blob_helper"
@@ -84,13 +84,13 @@ def probe_wsl(output, decoder, bits=24):
                 pcm.extend(struct.pack("<ii", value, value))
         command = ["/usr/bin/qemu-aarch64", "-L", "/usr/aarch64-linux-gnu",
                    "-E", f"LD_LIBRARY_PATH={shims}", str(helper), str(blob),
-                   str(rate), "2", str(bits), "192000"]
+                   str(rate), "2", str(bits), str(kbps * 1000)]
         result = subprocess.run(command, input=pcm, stdout=subprocess.PIPE,
                                 timeout=45, check=True).stdout
-        stream = extract_helper_frames(result, count)
+        stream = extract_helper_frames(result, count, kbps)
         encoded = output / f"init-{rate}.ssc"
         encoded.write_bytes(stream)
-        print(f"init={rate} Hz / 2 ch / {bits} bit | frames={count} × 864 | F3 / 484 bytes", flush=True)
+        print(f"init={rate} Hz / 2 ch / {bits} bit | frames={count} × 864 | {kbps} kbps / {PROBE_PRESETS[kbps][1]} bytes", flush=True)
         for decode_rate in (44100, 48000):
             raw = output / f"init-{rate}-decode-{decode_rate}.s16le"
             wav = raw.with_suffix(".wav")
@@ -106,7 +106,13 @@ def probe_wsl(output, decoder, bits=24):
             print(f"init={rate} Hz | reference decode={decode_rate} Hz | tone={hz:.2f} Hz | active={seconds:.3f} s")
 
 
-def extract_helper_frames(result, count):
+# Low-rate SSC wire formats. The isolated 250 kbps probe does not enable it
+# in the app's base-rate preset list or assert headset compatibility.
+PROBE_PRESETS = {192: (0x13, 484), 229: (0x14, 576), 250: (0x05, 616), 256: (0x16, 630)}
+
+
+def extract_helper_frames(result, count, kbps=192):
+    code, expected = PROBE_PRESETS[kbps]
     if len(result) < 4 or struct.unpack_from("<i", result)[0] != 0:
         raise ValueError("SSC helper initialization failed")
     offset = 4
@@ -117,7 +123,7 @@ def extract_helper_frames(result, count):
         size = struct.unpack_from("<i", result, offset)[0]
         offset += 4
         frame = result[offset:offset + size]
-        if size != 484 or len(frame) != 484 or frame[:2] != b"\xff\xee" or (frame[3] & 0x1f) != 0x13:
+        if size != expected or len(frame) != expected or frame[0] != 0xff or (frame[3] & 0x1f) != code:
             raise ValueError(f"unexpected SSC frame {index + 1}: size={size}, header={frame[:4].hex()}")
         stream.extend(struct.pack("<H", size))
         stream.extend(frame)
@@ -174,6 +180,7 @@ def main():
     probe.add_argument("output", type=Path)
     probe.add_argument("--decoder", type=Path, required=True)
     probe.add_argument("--bits", type=int, choices=(16, 24), default=24)
+    probe.add_argument("--kbps", type=int, choices=tuple(PROBE_PRESETS), default=192)
     inspect = commands.add_parser("inspect-stream", help="analyze an opt-in Windows SSC stream capture")
     inspect.add_argument("directory", type=Path)
     inspect.add_argument("--decoder", type=Path, required=True)
@@ -185,13 +192,16 @@ def main():
         rate, frequency, duration = measure(args.wav)
         print(f"WAV={rate} Hz | tone={frequency:.2f} Hz (expected 1000 Hz) | active={duration:.3f} s (expected 10 s)")
     elif args.command == "probe-wsl":
-        probe_wsl(args.output, args.decoder, args.bits)
+        probe_wsl(args.output, args.decoder, args.bits, args.kbps)
     elif args.command == "inspect-stream":
         inspect_stream(args.directory, args.decoder)
     else:
         frame = b"\xff\xee\x0d\xf3" + bytes(480)
         encoded = bytes(4) + struct.pack("<i", len(frame)) + frame
         assert extract_helper_frames(encoded, 1) == struct.pack("<H", len(frame)) + frame
+        for bitrate, (code, size) in PROBE_PRESETS.items():
+            frame = bytes([255, 0xee if code >= 0x10 else 0xe0, 0, code]) + bytes(size - 4)
+            assert extract_helper_frames(bytes(4) + struct.pack("<i", size) + frame, 1, bitrate) == struct.pack("<H", size) + frame
         try:
             extract_helper_frames(encoded[:-1], 1)
         except ValueError:

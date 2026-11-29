@@ -45,6 +45,8 @@ public:
 
     /* Debug */
     bool debug_mode = false;
+    int ssc_bitrate_mode = 0;
+    bool ssc_experimental_bitrate = false;
     bool capture_ssc_probe = false;
 
     /* Bluetooth adapter — Realtek chip type for firmware loading.

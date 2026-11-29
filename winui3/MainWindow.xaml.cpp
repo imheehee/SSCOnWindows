@@ -461,6 +461,15 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
+        SscStableBitrate().Content(box_value(UiText(L"Stability first", L"안정성 우선")));
+        SscQualityBitrate().Content(box_value(UiText(L"Quality first", L"음질 우선")));
+        SscManualBitrate().Content(box_value(UiText(L"Manual bitrate", L"비트레이트 수동")));
+        SscExperimentalBitrate().Content(box_value(UiText(L"Allow experimental SSC bitrate", L"실험용 SSC 고비트레이트 허용")));
+        settings_.ssc_bitrate_mode = std::clamp(settings_.ssc_bitrate_mode, 0, 3);
+        SscBitrateModeCombo().SelectedIndex(settings_.ssc_bitrate_mode);
+        SscExperimentalBitrate().IsChecked(settings_.ssc_experimental_bitrate);
+        BitrateSlider().IsEnabled(settings_.ssc_bitrate_mode == 3);
         CloseToTrayCheck().Content(box_value(UiText(L"Close to notification area", L"닫을 때 시스템 트레이로 숨기기")));
         StartWithWindowsCheck().Content(box_value(UiText(L"Start with Windows", L"Windows 시작 시 실행")));
         StartInTrayCheck().Content(box_value(UiText(L"Start in notification area", L"시스템 트레이에서 시작")));
@@ -904,6 +913,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
         profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
+        profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
@@ -966,6 +977,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
         profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
+        profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
@@ -1090,6 +1103,23 @@ namespace winrt::A2DPWBWinUI::implementation
             BitDepthHintText().Text(L"resolved per codec");
             break;
         }
+    }
+
+    void MainWindow::OnSscBitrateModeChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (!uiReady_) return;
+        settings_.ssc_bitrate_mode = std::clamp(SscBitrateModeCombo().SelectedIndex(), 0, 3);
+        BitrateSlider().IsEnabled(settings_.ssc_bitrate_mode == 3);
+        settings_.save();
+        MarkAudioSettingsChanged();
+    }
+
+    void MainWindow::OnSscExperimentalBitrate(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!uiReady_) return;
+        settings_.ssc_experimental_bitrate = SscExperimentalBitrate().IsChecked().Value();
+        settings_.save();
+        MarkAudioSettingsChanged();
     }
 
     void MainWindow::OnBitrateChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
@@ -1272,6 +1302,8 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
         profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
+        profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
         profile.capture_mode = "loopback";
         profile.sample_rate = SelectedSampleRate();
@@ -1425,7 +1457,11 @@ namespace winrt::A2DPWBWinUI::implementation
             last_stats_tick_ = GetTickCount64();
         }
         if (trayHidden_) return;
-        BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(stats.bitrate_kbps) + " kbps"));
+        char applied_rate[160];
+        snprintf(applied_rate, sizeof(applied_rate),
+                 UiText("Encoder %u kbps · sent RTP %.1f kbps", "인코더 %u kbps · RTP 전송 %.1f kbps"),
+                 stats.bitrate_kbps, stats.rtp_kbps);
+        BitrateText().Text(AToW(applied_rate));
         char buf[128];
         snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
         LatencyText().Text(AToW(buf));

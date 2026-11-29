@@ -188,6 +188,45 @@ inline SscSelection select_ssc_endpoint(const SscEndpoint *endpoints, size_t cou
     return selected;
 }
 
+inline constexpr uint32_t rtp_header_bytes = 12;
+
+inline uint32_t ssc_frame_bytes(uint32_t kbps, uint32_t rate) {
+    uint32_t n = kbps * 1000 * 864 / ((rate == 96000 ? 96000 : 44100) * 8);
+    if (kbps == 88 || kbps == 96 || kbps == 128 || kbps == 192 || kbps == 229)
+        n += (n * 3) >> 7;
+    return (n | 1) + 3;
+}
+
+struct SscBitrateChoice {
+    uint32_t kbps = 0;
+    uint32_t safe_kbps = 0;
+};
+
+inline SscBitrateChoice choose_ssc_bitrate(uint32_t rate, uint32_t payload_mtu, bool legacy, bool limited,
+                                           SscBitrateMode mode, uint32_t requested, bool allow_experimental) {
+    if (!payload_mtu || (rate != 44100 && rate != 48000 && rate != 96000)) return {};
+    const bool uhq = rate == 96000;
+    const uint32_t ceiling = uhq ? 291 : limited ? 128
+                                                 : 192;
+    const uint32_t stable = uhq ? 152 : 128;
+    uint32_t goal = mode == SscBitrateMode::Stability ? stable : ceiling;
+    if (mode == SscBitrateMode::Quality && allow_experimental && !legacy && !limited)
+        goal = uhq ? 584 : 256;
+    if (mode == SscBitrateMode::Manual) goal = requested ? requested : ceiling;
+    if (!allow_experimental || legacy || limited) goal = goal < ceiling ? goal : ceiling;
+    const auto *presets = uhq ? kUhqBitratesBps : kBasicBitratesBps;
+    const size_t count = uhq ? sizeof(kUhqBitratesBps) / sizeof(*presets)
+                             : sizeof(kBasicBitratesBps) / sizeof(*presets);
+    SscBitrateChoice result{};
+    for (size_t i = 0; i < count; ++i) {
+        const auto preset = presets[i] / 1000;
+        if (ssc_frame_bytes(preset, rate) > payload_mtu) continue;
+        if (preset <= goal && preset > result.kbps) result.kbps = preset;
+        if (preset <= ceiling && preset > result.safe_kbps) result.safe_kbps = preset;
+    }
+    return result;
+}
+
 struct SscFrameHeader {
     uint32_t bitrate_kbps = 0;
     uint32_t expected_bytes = 0;
@@ -206,10 +245,9 @@ inline SscFrameHeader ssc_frame_header(const uint8_t *data, size_t size, uint32_
     const bool e_family = code <= 6 && (data[1] & 0xf0) == 0xe0;
     if (!f_family && !e_family) return {};
     const uint32_t bitrate = f_family ? basic[code - 0x10] : high[code];
-    uint32_t base = bitrate * 1000 * 864 / ((rate == 96000 ? 96000 : 44100) * 8);
-    if (f_family && code <= 0x14) base += (base * 3) >> 7;
+
     const auto sequence = e_family ? ((data[1] & 0x0f) << 4) | (data[2] >> 4) : data[2] >> 4;
-    return {bitrate, (base | 1) + 3, static_cast<uint8_t>(sequence)};
+    return {bitrate, ssc_frame_bytes(bitrate, rate), static_cast<uint8_t>(sequence)};
 }
 
 inline bool ssc_legacy_mode(uint8_t configuration) {

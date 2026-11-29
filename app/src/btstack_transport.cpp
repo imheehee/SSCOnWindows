@@ -1147,6 +1147,7 @@ void BtStackTransport::reset_media_playout() {
     media_clock_ = {};
     playout_stalls_.store(0);
     link_send_errors_.store(0);
+    sent_rtp_bytes_.store(0);
     std::lock_guard<std::mutex> lock(send_mutex_);
     media_queue_count_.store(0);
     media_queue_head_ = media_queue_tail_ = 0;
@@ -1620,7 +1621,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             remote_seid_ = a2dp_subevent_stream_established_get_remote_seid(packet);
             /* Cache media MTU on the BTstack thread (safe to call here) */
             int max = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
-            media_mtu_ = (max > 0) ? (uint16_t)max : 679;
+            media_mtu_ = (max > 0) ? (uint16_t)max : 0;
             log_negotiation("BTstack: Stream established (local=%u, remote=%u, mtu=%u)\n",
                             local_seid_, remote_seid_, media_mtu_);
             const bool ssc_rate_matches = selected_codec_ != AudioCodec::SSC || negotiated_rate_.load() == sample_rate_;
@@ -1694,6 +1695,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         send_failure_count_.fetch_add(1);
                         diag_tx_err++;
                     } else {
+                        sent_rtp_bytes_.fetch_add(pkt.size + codec_policy::rtp_header_bytes, std::memory_order_relaxed);
                         diag_tx_ok++;
                     }
                 } else {

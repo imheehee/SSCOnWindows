@@ -13,6 +13,11 @@
 #include <cstdint>
 
 /* Codec type identifier */
+enum class SscBitrateMode { Automatic,
+                            Stability,
+                            Quality,
+                            Manual };
+
 enum class Ssc48Mode { Automatic,
                        Standard,
                        HiFi };

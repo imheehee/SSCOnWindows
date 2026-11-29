@@ -30,6 +30,8 @@ struct ConnectionProfile {
     std::string audio_device_name; /* display name */
     uint32_t audio_buffer_ms = 40; /* stream pre-roll */
     bool confirmed_sm_r190 = false;
+    SscBitrateMode ssc_bitrate_mode = SscBitrateMode::Automatic;
+    bool ssc_experimental_bitrate = false;
     bool capture_ssc_probe = false;
     bool ssc_native = false;        /* runtime selection from WinUI settings */
     bool auto_switch_device = true; /* auto-switch default for Virtual Device mode */

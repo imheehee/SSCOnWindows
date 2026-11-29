@@ -86,9 +86,10 @@ public:
         uint64_t deadline_exceeded = 0;
         uint64_t playout_stalls = 0;
         double pcm_buffer_ms = 0;
-        double latency_ms = 0.0;   /* encode round-trip (EWMA) */
-        double error_rate = 0.0;   /* send failures / total sends (0..1) */
-        double loss_rate = 0.0;    /* ring overflow drops / captured (0..1) */
+        double latency_ms = 0.0; /* encode round-trip (EWMA) */
+        double error_rate = 0.0; /* send failures / total sends (0..1) */
+        double loss_rate = 0.0;  /* ring overflow drops / captured (0..1) */
+        double rtp_kbps = 0.0;
         uint32_t bitrate_kbps = 0; /* current effective bitrate */
         uint32_t queue_depth = 0;  /* transport queue depth */
         uint64_t total_sends = 0;

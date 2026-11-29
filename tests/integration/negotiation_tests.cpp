@@ -157,3 +157,21 @@ TEST_CASE("The tested first-generation Buds profile does not affect newer models
     CHECK(codec_policy::automatic_ssc_modes[0].rate == 96000);
     CHECK(codec_policy::automatic_ssc_modes[3].rate == 44100);
 }
+
+TEST_CASE("SSC bitrate selection honors negotiated payload MTU and legacy ceilings") {
+    using codec_policy::choose_ssc_bitrate;
+    using codec_policy::ssc_frame_bytes;
+    CHECK(ssc_frame_bytes(192, 44100) + codec_policy::rtp_header_bytes == 496);
+    CHECK(ssc_frame_bytes(229, 44100) + codec_policy::rtp_header_bytes == 588);
+    CHECK(ssc_frame_bytes(250, 44100) + codec_policy::rtp_header_bytes == 628);
+    CHECK(ssc_frame_bytes(256, 44100) + codec_policy::rtp_header_bytes == 642);
+    CHECK(choose_ssc_bitrate(44100, 484, true, false, SscBitrateMode::Automatic, 0, false).kbps == 192);
+    CHECK(choose_ssc_bitrate(44100, 483, true, false, SscBitrateMode::Automatic, 0, false).kbps == 128);
+    CHECK(choose_ssc_bitrate(44100, 700, true, false, SscBitrateMode::Manual, 256, true).kbps == 192);
+    CHECK(choose_ssc_bitrate(48000, 630, false, false, SscBitrateMode::Quality, 0, true).kbps == 256);
+    CHECK(choose_ssc_bitrate(48000, 629, false, false, SscBitrateMode::Quality, 0, true).kbps == 229);
+    CHECK(choose_ssc_bitrate(48000, 700, false, true, SscBitrateMode::Quality, 0, true).kbps == 128);
+    CHECK(choose_ssc_bitrate(96000, 330, false, false, SscBitrateMode::Automatic, 0, false).kbps == 291);
+    CHECK(choose_ssc_bitrate(96000, 174, false, false, SscBitrateMode::Stability, 0, false).kbps == 152);
+    CHECK(choose_ssc_bitrate(44100, 0, false, false, SscBitrateMode::Automatic, 0, false).kbps == 0);
+}

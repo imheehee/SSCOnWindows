@@ -229,6 +229,9 @@ public:
     uint32_t playout_buffer() const {
         return playout_buffer_ms_;
     }
+    uint64_t sent_rtp_bytes() const {
+        return sent_rtp_bytes_.load();
+    }
     uint32_t link_send_errors() const {
         return link_send_errors_.load();
     }
@@ -402,6 +405,7 @@ private:
     void *media_waitable_timer_ = nullptr;
     bool media_timer_pending_ = false;
     bool media_can_send_pending_ = false;
+    std::atomic<uint64_t> sent_rtp_bytes_{0};
     std::atomic<uint32_t> link_send_errors_{0};
     uint32_t playout_buffer_ms_ = 36;
     audio_timing::MediaClock media_clock_;

@@ -314,6 +314,14 @@
                                     <TextBlock x:Uid="0Auto" Text="(0 = auto)" Style="{StaticResource CaptionGrayTextStyle}"
                                                VerticalAlignment="Center" />
                                 </StackPanel>
+                                <ComboBox x:Name="SscBitrateModeCombo" SelectedIndex="0" SelectionChanged="OnSscBitrateModeChanged">
+                                    <ComboBoxItem x:Name="SscAutoBitrate" />
+                                    <ComboBoxItem x:Name="SscStableBitrate" />
+                                    <ComboBoxItem x:Name="SscQualityBitrate" />
+                                    <ComboBoxItem x:Name="SscManualBitrate" />
+                                </ComboBox>
+                                <CheckBox x:Name="SscExperimentalBitrate" Checked="OnSscExperimentalBitrate"
+                                          Unchecked="OnSscExperimentalBitrate" />
                                 <Slider x:Uid="BitrateSlider" x:Name="BitrateSlider" Minimum="0" Maximum="990"
                                         StepFrequency="1" Value="0" HorizontalAlignment="Stretch"
                                         ToolTipService.ToolTip="Target bitrate. 0 picks the best value the active codec mode allows."

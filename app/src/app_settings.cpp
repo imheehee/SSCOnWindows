@@ -51,6 +51,8 @@ void AppSettings::load() {
 
     /* Debug */
     debug_mode = j.value("debug_mode", debug_mode);
+    ssc_bitrate_mode = j.value("ssc_bitrate_mode", ssc_bitrate_mode);
+    ssc_experimental_bitrate = j.value("ssc_experimental_bitrate", ssc_experimental_bitrate);
     capture_ssc_probe = j.value("capture_ssc_probe", capture_ssc_probe);
 
     /* Bluetooth adapter */
@@ -91,6 +93,8 @@ void AppSettings::save() const {
 
     /* Debug */
     j["debug_mode"] = debug_mode;
+    j["ssc_bitrate_mode"] = ssc_bitrate_mode;
+    j["ssc_experimental_bitrate"] = ssc_experimental_bitrate;
     j["capture_ssc_probe"] = capture_ssc_probe;
 
     /* Bluetooth adapter */

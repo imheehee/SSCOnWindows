@@ -124,6 +124,7 @@ struct StreamingContext {
     /* Live stats (updated by encode thread, read by stats reporter) */
     std::atomic<uint64_t> stats_total_sends{0};
     std::atomic<uint64_t> stats_send_fails{0};
+    std::atomic<uint64_t> stats_encoder_errors{0};
     std::atomic<uint64_t> stats_encode_calls{0};
 
     std::vector<uint8_t> pcm_buffer;
@@ -299,6 +300,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     bool pcm_gap_reported = false;
     unsigned initial_frames = 0;
     uint64_t telemetry_bucket = 0;
+    uint64_t previous_rtp_bytes = 0, previous_rtp_tick = GetTickCount64();
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
     StreamAudioProbe probe;
@@ -331,6 +333,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.pcm_buffer_ms = audio_timing::frame_ms(ring.available_read() / frame_bytes, ring.sample_rate);
             st.latency_ms = st.bucket_mean_ms;
             st.bitrate_kbps = encoder->get_bitrate_kbps();
+            const auto tick = GetTickCount64();
+            const auto sent_bytes = transport->sent_rtp_bytes();
+            if (tick > previous_rtp_tick && sent_bytes >= previous_rtp_bytes)
+                st.rtp_kbps = 8.0 * (sent_bytes - previous_rtp_bytes) / (tick - previous_rtp_tick);
+            previous_rtp_tick = tick;
+            previous_rtp_bytes = sent_bytes;
             st.queue_depth = transport->get_queue_depth();
             st.total_sends = g_ctx.stats_total_sends.load(std::memory_order_relaxed);
             st.send_fails = transport->link_send_errors();
@@ -561,7 +569,10 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                                              g_ctx.encode_buffer.begin() + out_size);
                         }
                     }
-                    if (!ok) ++encode_errors;
+                    if (!ok) {
+                        ++encode_errors;
+                        g_ctx.stats_encoder_errors.fetch_add(1, std::memory_order_relaxed);
+                    }
                     if (initial_frames < 6) {
                         ++initial_frames;
                         double peaks[2]{};
@@ -1555,7 +1566,7 @@ void A2dpService::streaming_thread_func_inner() {
     /* Create encoder */
     std::unique_ptr<AudioEncoder> encoder;
     uint16_t media_mtu = transport->get_media_mtu();
-    if (media_mtu == 0) media_mtu = 679;
+    if (media_mtu == 0 && selected_codec != AudioCodec::SSC) media_mtu = 679;
 
     switch (selected_codec) {
     case AudioCodec::SBC: {
@@ -1579,8 +1590,9 @@ void A2dpService::streaming_thread_func_inner() {
     case AudioCodec::SSC: {
         auto ssc = std::make_unique<SscEncoder>();
         ssc->set_native_daemon(p.ssc_native);
+        ssc->set_bitrate_policy(p.ssc_bitrate_mode, p.ssc_experimental_bitrate && !buds_profile);
         ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport->ssc_config()));
-        ssc->set_48k_bitrate_limited(encode_sr == 48000 && !(transport->ssc_config() & codec_policy::SSC_LIMITED));
+        ssc->set_peer_bitrate_limited(encode_sr != 96000 && !(transport->ssc_config() & codec_policy::SSC_LIMITED));
         encoder = std::move(ssc);
         break;
     }
@@ -1626,7 +1638,17 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Start stream */
     transport->set_playout_buffer(std::clamp<uint32_t>(p.audio_buffer_ms, 10, 150));
-    if (!transport->start_stream()) {
+    bool started = transport->start_stream();
+    if (!started && selected_codec == AudioCodec::SSC && static_cast<SscEncoder *>(encoder.get())->using_experimental_bitrate() &&
+        !stop_requested_.load()) {
+        auto *ssc = static_cast<SscEncoder *>(encoder.get());
+        transport->log_audio_diagnostic("Experimental SSC start failed; retry once using compatibility bitrate");
+        ssc->shutdown();
+        ssc->use_safe_bitrate();
+        started = transport->reconnect(false) && ssc->init(transport->get_media_mtu(), quality, encode_sr, use_ch) &&
+                  transport->start_stream();
+    }
+    if (!started) {
         notify_state(State::Error, L("error.stream_start"));
         transport->disconnect();
         running_.store(false);
@@ -1683,6 +1705,7 @@ void A2dpService::streaming_thread_func_inner() {
     ring_overflow_count.store(0);
     g_ctx.stats_total_sends.store(0);
     g_ctx.stats_send_fails.store(0);
+    g_ctx.stats_encoder_errors.store(0);
     g_ctx.stats_encode_calls.store(0);
     g_ctx.ring.init(fifo_bytes);
     HANDLE encode_thread = CreateThread(nullptr, 0, encode_thread_func, nullptr, 0, nullptr);
@@ -1745,7 +1768,16 @@ void A2dpService::streaming_thread_func_inner() {
                 break;
             }
 
-            if (transport->check_disconnected()) {
+            const bool link_lost = transport->check_disconnected();
+            const bool downgrade = selected_codec == AudioCodec::SSC &&
+                                   static_cast<SscEncoder *>(encoder.get())->using_experimental_bitrate() &&
+                                   (link_lost || transport->link_send_errors() >= 3 || g_ctx.stats_send_fails.load(std::memory_order_relaxed) >= 3 ||
+                                    g_ctx.stats_encoder_errors.load(std::memory_order_relaxed) >= 3);
+            if (downgrade) {
+                transport->log_audio_diagnostic("Experimental SSC failed transport checks; reconnect once at compatibility bitrate");
+                static_cast<SscEncoder *>(encoder.get())->use_safe_bitrate();
+            }
+            if (link_lost || downgrade) {
                 LOG_WARN("A2dpService: connection lost, attempting reconnect");
                 notify_state(State::Reconnecting, L("status.connection_lost"));
 
@@ -1760,9 +1792,10 @@ void A2dpService::streaming_thread_func_inner() {
                 encoder->shutdown();
 
                 bool reconnected = false;
-                for (int attempt = 1; attempt <= 10 && !stop_requested_.load(); attempt++) {
+                const int max_attempts = downgrade ? 1 : 10;
+                for (int attempt = 1; attempt <= max_attempts && !stop_requested_.load(); attempt++) {
                     char msg[64];
-                    snprintf(msg, sizeof(msg), L("status.reconnect_attempt"), attempt, 10);
+                    snprintf(msg, sizeof(msg), L("status.reconnect_attempt"), attempt, max_attempts);
                     notify_state(State::Reconnecting, msg);
                     Sleep(3000);
 
@@ -1790,7 +1823,7 @@ void A2dpService::streaming_thread_func_inner() {
                 if (selected_codec == AudioCodec::SSC) {
                     auto *ssc = static_cast<SscEncoder *>(encoder.get());
                     ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport->ssc_config()));
-                    ssc->set_48k_bitrate_limited(encode_sr == 48000 && !(transport->ssc_config() & codec_policy::SSC_LIMITED));
+                    ssc->set_peer_bitrate_limited(encode_sr != 96000 && !(transport->ssc_config() & codec_policy::SSC_LIMITED));
                 }
                 if (!encoder->init(transport->get_media_mtu(), quality, encode_sr, use_ch)) {
                     notify_state(State::Error, L("error.encoder_init"));
@@ -1803,6 +1836,7 @@ void A2dpService::streaming_thread_func_inner() {
                 transport->log_audio_diagnostic("Reconnect: fresh encoder, empty PCM queue and RTP reset");
                 g_ctx.stats_total_sends.store(0);
                 g_ctx.stats_send_fails.store(0);
+                g_ctx.stats_encoder_errors.store(0);
                 g_ctx.stats_encode_calls.store(0);
                 ring_overflow_count.store(0);
                 diag_capture_bytes.store(0);
