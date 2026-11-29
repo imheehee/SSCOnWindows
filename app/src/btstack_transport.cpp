@@ -1258,8 +1258,7 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
 
 uint16_t BtStackTransport::get_media_mtu() const {
     /* media_mtu_ is cached by STREAM_ESTABLISHED handler on the BTstack thread */
-    uint16_t mtu = media_mtu_;
-    return (mtu > 0) ? mtu : 679;
+    return media_mtu_;
 }
 
 bool BtStackTransport::is_connected() const {
