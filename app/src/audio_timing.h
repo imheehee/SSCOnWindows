@@ -6,6 +6,38 @@
 #include <vector>
 
 namespace audio_timing {
+inline constexpr uint64_t stats_interval_ms = 250;
+
+struct EncodeBucket {
+    uint64_t index = 0;
+    unsigned count = 0;
+    double sum = 0;
+    double peak = 0;
+
+    void add(double ms) {
+        ++count;
+        sum += ms;
+        peak = std::max(peak, ms);
+    }
+    double mean() const {
+        return count ? sum / count : 0;
+    }
+};
+
+template <class Sample>
+void apply_pcm_gain(Sample *samples, uint32_t frames, uint32_t channels, float target,
+                    float step, float &gain) {
+    if (target == 1.0f && gain == 1.0f) return;
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+        if (gain < target)
+            gain = std::min(target, gain + step);
+        else if (gain > target)
+            gain = std::max(target, gain - step);
+        for (uint32_t channel = 0; channel < channels; ++channel, ++samples)
+            *samples = static_cast<Sample>(static_cast<double>(*samples) * gain);
+    }
+}
+
 inline float pcm_integer_to_float(const uint8_t *data, unsigned bytes) {
     uint32_t raw = 0;
     for (unsigned i = 0; i < bytes; ++i) raw |= uint32_t(data[i]) << (8 * i);
@@ -81,6 +113,10 @@ public:
     void add(double ms, double budget) {
         values_[position_++ % values_.size()] = ms;
         if (ms > budget) ++exceeded_;
+    }
+
+    uint64_t exceeded() const {
+        return exceeded_;
     }
 
     EncodeStats stats() const {

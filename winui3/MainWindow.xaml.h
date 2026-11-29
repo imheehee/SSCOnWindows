@@ -41,6 +41,8 @@ namespace winrt::A2DPWBWinUI::implementation
         void OnEnableStreamingClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnRestoreBtClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAudioBufferPresetChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void OnGraphSizeChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::SizeChangedEventArgs const&);
+        void OnApplyAudioSettings(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAudioBufferChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnA760AutoInitChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnCopyDiagnosticLog(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -74,7 +76,11 @@ namespace winrt::A2DPWBWinUI::implementation
         void RefreshDriverMode();
         void UpdateBitDepthForCodec();
         void ApplyBitrateSnap(int requestedKbps);
-        void ApplyDeviceVolumePercent(int pct);
+        void UpdateBufferState();
+        void ResetStatistics();
+        uint32_t appliedBufferMs_ = 0;
+        bool applyingBufferPreset_ = false;
+        bool applyingAudioSettings_ = false;
         void StartStream(const std::string& mac, const std::string& name,
                          const std::string& logText);
         void StopStream();
@@ -108,12 +114,12 @@ namespace winrt::A2DPWBWinUI::implementation
         int selectedBitDepthIndex_{ 0 };
         int selectedBitrateKbps_{ 0 };
         bool isStreaming_{ false };
-        bool updatingVolumeFromDevice_{ false };
 
         void UpdateStats(const A2dpService::StreamStats& stats);
         void UpdateFreshness();
         void UpdateDeviceCaps();
         void UpdateSparkline();
+        winrt::fire_and_forget ApplyPendingSettings();
 
         /* Plan Faz 2: a stale number must not look live. The core pushes stats
          * ~1 Hz while streaming and nothing when stopped, so this timer ages
@@ -122,8 +128,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uint64_t last_stats_tick_ = 0;
         bool stats_are_fresh_{ false };
 
-        std::deque<float> sparkLatency_;
-        std::deque<float> sparkError_;
+        std::deque<A2dpService::StreamStats> graphStats_;
     };
 }
 

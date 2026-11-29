@@ -1140,6 +1140,7 @@ void BtStackTransport::reset_media_playout() {
     media_can_send_pending_ = false;
     media_clock_ = {};
     playout_stalls_.store(0);
+    link_send_errors_.store(0);
     std::lock_guard<std::mutex> lock(send_mutex_);
     media_queue_count_.store(0);
     media_queue_head_ = media_queue_tail_ = 0;
@@ -1683,12 +1684,14 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         pkt.timestamp,
                         pkt.data, (uint16_t)pkt.size);
                     if (status != ERROR_CODE_SUCCESS) {
+                        link_send_errors_.fetch_add(1);
                         send_failure_count_.fetch_add(1);
                         diag_tx_err++;
                     } else {
                         diag_tx_ok++;
                     }
                 } else {
+                    link_send_errors_.fetch_add(1);
                     send_failure_count_.fetch_add(1);
                     diag_tx_err++;
                 }

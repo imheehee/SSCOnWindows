@@ -79,3 +79,23 @@ TEST_CASE("WASAPI integer PCM containers convert to normalized float") {
     CHECK(audio_timing::pcm_integer_to_float(pcm32, 4) == -0.5f);
     CHECK(audio_timing::pcm_integer_to_float(pcm32 + 4, 4) == 0.5f);
 }
+
+TEST_CASE("A brief encoder spike survives a stats bucket") {
+    audio_timing::EncodeBucket samples{42};
+    for (int i = 0; i < 11; ++i) samples.add(1.0);
+    samples.add(25.0);
+    CHECK(samples.count == 12);
+    CHECK(samples.peak == 25.0);
+    CHECK(samples.mean() == 3.0);
+}
+
+TEST_CASE("PCM gain transitions smoothly with identical stereo channel gain") {
+    int16_t samples[]{30000, -30000, 30000, -30000, 30000, -30000, 30000, -30000};
+    float gain = 1.0f;
+    audio_timing::apply_pcm_gain(samples, 4, 2, 0.0f, 0.25f, gain);
+    CHECK(samples[0] == 22500);
+    CHECK(samples[1] == -22500);
+    CHECK(samples[6] == 0);
+    CHECK(samples[7] == 0);
+    CHECK(gain == 0);
+}

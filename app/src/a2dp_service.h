@@ -69,10 +69,15 @@ public:
         uint32_t mix_valid_bits = 0;
         bool mix_integer_pcm = false;
         uint32_t encoder_frame_samples = 0;
+        uint32_t applied_playout_ms = 0;
     };
 
-    /* Live stream statistics (1 Hz refresh) */
+    /* Live stream statistics from completed 250 ms buckets. */
     struct StreamStats {
+        uint64_t bucket_index = 0;
+        uint32_t bucket_samples = 0;
+        double bucket_mean_ms = 0;
+        double bucket_peak_ms = 0;
         double encode_mean_ms = 0;
         double encode_max_ms = 0;
         double encode_p95_ms = 0;
@@ -88,6 +93,7 @@ public:
         uint32_t queue_depth = 0;  /* transport queue depth */
         uint64_t total_sends = 0;
         uint64_t send_fails = 0;
+        uint64_t queue_rejections = 0;
         uint64_t captured_frames = 0;
         uint64_t dropped_frames = 0;
         uint64_t encode_calls = 0;
@@ -131,6 +137,7 @@ public:
     /* ---- Device volume (AVRCP absolute volume, drives the headphones) ----
      * 0.0 = mute .. 1.0 = max. Requires an active AVRCP connection. */
     void set_device_volume(float volume);
+    void set_playback_gain(float gain);
     float get_device_volume() const;
     uint8_t get_absolute_volume() const; /* 0-127, 0 = unknown */
 
@@ -146,6 +153,7 @@ public:
     /* ---- Streaming control ---- */
     bool start_streaming(const ConnectionProfile &profile);
     void stop_streaming();
+    void stop_streaming_and_wait();
 
     /* ---- Device scanning ---- */
     void start_scan();

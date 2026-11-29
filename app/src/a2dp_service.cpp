@@ -218,7 +218,7 @@ static std::atomic<uint32_t> ring_overflow_count{0};
 static std::atomic<uint64_t> diag_capture_bytes{0};
 static std::atomic<uint64_t> diag_encode_bytes{0};
 static std::atomic<uint32_t> diag_capture_calls{0};
-static uint64_t diag_last_log = 0;
+static std::atomic<float> playback_gain{1.0f};
 
 static void service_audio_callback(
     const uint8_t *data, uint32_t frames,
@@ -255,7 +255,52 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     uint8_t accum[2048];
-    uint32_t log_tick = 0;
+    audio_timing::EncodeBucket bucket{};
+    audio_timing::EncodeStats measured{};
+    uint64_t captured = 0, dropped = 0;
+    uint64_t telemetry_bucket = 0;
+    float current_gain = playback_gain.load(std::memory_order_relaxed);
+    const auto publish_bucket = [&](uint64_t index, AudioEncoder *encoder, BtStackTransport *transport) {
+        if (bucket.index == index) return;
+        if (bucket.count && encoder && transport) {
+            const auto &ring = g_ctx.ring;
+            const auto frame_bytes = ring.channels * (ring.bits_per_sample / 8);
+            A2dpService::StreamStats st;
+            st.bucket_index = bucket.index;
+            st.bucket_samples = bucket.count;
+            st.bucket_mean_ms = bucket.mean();
+            st.bucket_peak_ms = bucket.peak;
+            const bool write_telemetry = index - telemetry_bucket >= 8;
+            if (write_telemetry) measured = timing.stats();
+            st.encode_mean_ms = measured.mean;
+            st.encode_max_ms = measured.max;
+            st.encode_p95_ms = measured.p95;
+            st.encode_p99_ms = measured.p99;
+            st.deadline_exceeded = timing.exceeded();
+            st.frame_budget_ms = audio_timing::frame_ms(encoder->get_pcm_frames_per_encode(), g_ctx.encode_sample_rate);
+            st.playout_stalls = transport->playout_stalls();
+            st.pcm_buffer_ms = audio_timing::frame_ms(ring.available_read() / frame_bytes, ring.sample_rate);
+            st.latency_ms = st.bucket_mean_ms;
+            st.bitrate_kbps = encoder->get_bitrate_kbps();
+            st.queue_depth = transport->get_queue_depth();
+            st.total_sends = g_ctx.stats_total_sends.load(std::memory_order_relaxed);
+            st.send_fails = transport->link_send_errors();
+            st.encode_calls = g_ctx.stats_encode_calls.load(std::memory_order_relaxed);
+            captured = diag_capture_bytes.load(std::memory_order_relaxed) / frame_bytes;
+            dropped += ring_overflow_count.exchange(0, std::memory_order_relaxed);
+            st.captured_frames = captured;
+            st.dropped_frames = dropped;
+            st.queue_rejections = g_ctx.stats_send_fails.load(std::memory_order_relaxed);
+            if (st.total_sends) st.error_rate = double(st.send_fails) / std::max(st.total_sends, st.send_fails);
+            if (captured + dropped) st.loss_rate = double(dropped) / (captured + dropped);
+            publish_stats(st);
+            if (write_telemetry) {
+                telemetry_bucket = index;
+                telemetry_write(st, encoder->codec_name());
+            }
+        }
+        bucket = {index};
+    };
 
     while (g_ctx.running.load(std::memory_order_relaxed)) {
         WaitForSingleObject(g_ctx.ring.data_event, 10);
@@ -405,6 +450,14 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     uint32_t out_size = static_cast<uint32_t>(g_ctx.encode_buffer.size());
                     uint32_t out_frames = 0;
 
+                    const auto target_gain = playback_gain.load(std::memory_order_relaxed);
+                    const float step = 1.0f / std::max(1u, encode_sr / 80);
+                    auto *frame = combined.data() + offset;
+                    if (bps == 4)
+                        audio_timing::apply_pcm_gain(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
+                    else
+                        audio_timing::apply_pcm_gain(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
+
                     /* Track encode round-trip (EWMA) */
                     LARGE_INTEGER tsq, tse;
                     QueryPerformanceCounter(&tsq);
@@ -414,6 +467,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
 
                     QueryPerformanceCounter(&tse);
                     double ms = (double)(tse.QuadPart - tsq.QuadPart) * 1000.0 / (double)frequency.QuadPart;
+                    publish_bucket(GetTickCount64() / audio_timing::stats_interval_ms, encoder, transport);
+                    bucket.add(ms);
                     timing.add(ms, budget);
                     double cur = g_ctx.stats_latency_ms.load(std::memory_order_relaxed);
                     g_ctx.stats_latency_ms.store(cur == 0.0 ? ms : cur * 0.8 + ms * 0.2,
@@ -462,52 +517,6 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     g_ctx.pcm_residual.clear();
                 }
 
-                /* Periodic diagnostics: capture vs encode vs send throughput */
-                {
-                    uint64_t now = GetTickCount64();
-                    if (now - diag_last_log >= 2000) {
-                        diag_last_log = now;
-                        BtStackTransport *t = g_ctx.transport.load(std::memory_order_acquire);
-                        uint32_t qd = t ? t->get_queue_depth() : 0;
-                        uint32_t fails = t ? t->get_and_reset_send_failure_count() : 0;
-                        fprintf(stderr,
-                                "DIAG: captured_bytes=%llu encode_accum=%u queue_depth=%u send_fails=%u ts=%u\n",
-                                (unsigned long long)diag_capture_bytes.load(std::memory_order_relaxed),
-                                accum_size, qd, fails, g_ctx.timestamp);
-                        fflush(stderr);
-
-                        /* Publish live stats to UI (1 Hz equivalent) */
-                        A2dpService::StreamStats st;
-                        const auto measured = timing.stats();
-                        st.encode_mean_ms = measured.mean;
-                        st.encode_max_ms = measured.max;
-                        st.encode_p95_ms = measured.p95;
-                        st.encode_p99_ms = measured.p99;
-                        st.frame_budget_ms = budget;
-                        st.deadline_exceeded = measured.exceeded;
-                        st.playout_stalls = t ? t->playout_stalls() : 0;
-                        st.pcm_buffer_ms = audio_timing::frame_ms(g_ctx.ring.available_read() / frame_bytes, sample_rate);
-                        st.latency_ms = g_ctx.stats_latency_ms.load(std::memory_order_relaxed);
-                        st.error_rate = 0.0;
-                        st.loss_rate = 0.0;
-                        st.bitrate_kbps = encoder->get_bitrate_kbps();
-                        st.queue_depth = qd;
-                        st.total_sends = g_ctx.stats_total_sends.load(std::memory_order_relaxed);
-                        st.send_fails = g_ctx.stats_send_fails.load(std::memory_order_relaxed);
-                        st.captured_frames = diag_capture_bytes.load(std::memory_order_relaxed) / frame_bytes;
-                        st.encode_calls = g_ctx.stats_encode_calls.load(std::memory_order_relaxed);
-                        if (st.send_fails > 0)
-                            st.error_rate = (double)st.send_fails / (double)std::max(st.total_sends, st.send_fails);
-                        if (st.captured_frames > 0) {
-                            uint32_t oflow = ring_overflow_count.exchange(0, std::memory_order_relaxed);
-                            st.dropped_frames = oflow;
-                            st.loss_rate = (double)oflow / (double)(st.captured_frames + oflow);
-                        }
-                        publish_stats(st);
-                        telemetry_write(st, encoder->codec_name());
-                    }
-                }
-
             } catch (const std::exception &e) {
                 fprintf(stderr, "encode_thread: exception: %s\n", e.what());
                 fflush(stderr);
@@ -521,16 +530,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             }
         } /* inner drain loop */
 
-        /* Periodic diagnostics */
-        uint32_t now = GetTickCount();
-        if (now - log_tick >= 5000) {
-            log_tick = now;
-            uint32_t oflow = ring_overflow_count.exchange(0, std::memory_order_relaxed);
-            if (oflow > 0) {
-                fprintf(stderr, "encode_thread: ring overflow dropped %u callbacks in last 5s\n", oflow);
-                fflush(stderr);
-            }
-        }
+        if (g_ctx.running.load(std::memory_order_relaxed))
+            publish_bucket(GetTickCount64() / audio_timing::stats_interval_ms, g_ctx.encoder.load(), g_ctx.transport.load());
     }
 
     if (avrt_handle) AvRevertMmThreadCharacteristics(avrt_handle);
@@ -650,6 +651,10 @@ void A2dpService::set_stats_callback(StatsCallback cb) {
     } else {
         g_stats_notify = {};
     }
+}
+
+void A2dpService::set_playback_gain(float gain) {
+    playback_gain.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void A2dpService::set_device_volume(float volume) {
@@ -1101,6 +1106,11 @@ void A2dpService::stop_streaming() {
     notify_state(State::Idle, L("status.ready"));
 }
 
+void A2dpService::stop_streaming_and_wait() {
+    stop_streaming();
+    if (worker_thread_.joinable()) worker_thread_.join();
+}
+
 void A2dpService::streaming_thread_func() {
     int code = -1;
     try {
@@ -1462,7 +1472,8 @@ void A2dpService::streaming_thread_func_inner() {
                         wasapi_capture.get_mix_container_bits(),
                         wasapi_capture.get_mix_valid_bits(),
                         wasapi_capture.mix_is_integer_pcm(),
-                        encoder->get_pcm_frames_per_encode()});
+                        encoder->get_pcm_frames_per_encode(),
+                        transport->playout_buffer()});
 
     /* Save device for future use */
     {

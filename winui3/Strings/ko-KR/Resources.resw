@@ -121,7 +121,7 @@
     <value>대기열: —</value>
   </data>
   <data name="SparklineCaption.Text" xml:space="preserve">
-    <value>지연 시간 (0–25 ms) / 오류율 (0–5 %)</value>
+    <value>250ms 평균(강조색) · 최대(주황) · 프레임 한도(점선)</value>
   </data>
   <data name="AudioSettings.Header" xml:space="preserve">
     <value>오디오 설정</value>
@@ -193,10 +193,10 @@
     <value>목표 비트 전송률입니다. 0은 현재 코덱 모드에 맞는 값을 자동으로 선택합니다.</value>
   </data>
   <data name="Volume.Text" xml:space="preserve">
-    <value>볼륨</value>
+    <value>재생 음량</value>
   </data>
   <data name="VolumeSlider.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>장치 볼륨(AVRCP 절대 볼륨)</value>
+    <value>PCM 재생 게인입니다. 이어폰 자체 음량은 별도로 조절합니다.</value>
   </data>
   <data name="AutoMuteCheck.Content" xml:space="preserve">
     <value>스트리밍 중 스피커 음소거</value>
@@ -311,5 +311,17 @@
   </data>
   <data name="SaveDiagnosticLog.Content" xml:space="preserve">
     <value>진단 로그 저장</value>
+  </data>
+  <data name="GraphStart.Text" xml:space="preserve">
+    <value>60초 전</value>
+  </data>
+  <data name="GraphEnd.Text" xml:space="preserve">
+    <value>현재</value>
+  </data>
+  <data name="AudioBufferManual.Content" xml:space="preserve">
+    <value>수동</value>
+  </data>
+  <data name="ApplyAudioSettings.Content" xml:space="preserve">
+    <value>적용하고 다시 연결</value>
   </data>
 </root>

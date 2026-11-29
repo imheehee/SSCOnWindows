@@ -121,7 +121,7 @@
     <value>Queue: —</value>
   </data>
   <data name="SparklineCaption.Text" xml:space="preserve">
-    <value>Latency (0–25 ms) / Error rate (0–5 %)</value>
+    <value>250 ms mean (accent) · peak (coral) · frame budget (dashed)</value>
   </data>
   <data name="AudioSettings.Header" xml:space="preserve">
     <value>Audio settings</value>
@@ -193,10 +193,10 @@
     <value>Target bitrate. 0 picks the best value the active codec mode allows.</value>
   </data>
   <data name="Volume.Text" xml:space="preserve">
-    <value>Volume</value>
+    <value>Playback volume</value>
   </data>
   <data name="VolumeSlider.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>Device volume (AVRCP absolute volume)</value>
+    <value>PCM playback gain. Earbud hardware volume is independent.</value>
   </data>
   <data name="AutoMuteCheck.Content" xml:space="preserve">
     <value>Mute speakers while streaming</value>
@@ -311,5 +311,17 @@
   </data>
   <data name="SaveDiagnosticLog.Content" xml:space="preserve">
     <value>Save diagnostic log</value>
+  </data>
+  <data name="GraphStart.Text" xml:space="preserve">
+    <value>60 s ago</value>
+  </data>
+  <data name="GraphEnd.Text" xml:space="preserve">
+    <value>Now</value>
+  </data>
+  <data name="AudioBufferManual.Content" xml:space="preserve">
+    <value>Manual</value>
+  </data>
+  <data name="ApplyAudioSettings.Content" xml:space="preserve">
+    <value>Apply and reconnect</value>
   </data>
 </root>

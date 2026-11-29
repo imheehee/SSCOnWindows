@@ -14,6 +14,7 @@
 #include "ssc_encoder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <thread>
 #include <cwchar>
 #include <optional>
@@ -456,7 +457,14 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
-        AudioBufferSlider().Value(std::clamp<uint32_t>(settings_.audio_buffer_ms, 10, 150));
+        const auto buffer = std::clamp<uint32_t>(settings_.audio_buffer_ms, 10, 150);
+        AudioBufferSlider().Value(buffer);
+        AudioBufferPreset().SelectedIndex(buffer == 16 ? 0 : buffer == 40 ? 1 : buffer == 80 ? 2 : 3);
+        settings_.playback_volume_percent = std::min(settings_.playback_volume_percent, 100u);
+        VolumeSlider().Value(settings_.playback_volume_percent);
+        VolumeValueText().Text(AToW(std::to_string(settings_.playback_volume_percent) + "%"));
+        service_->set_playback_gain(settings_.playback_volume_percent / 100.0f);
+        UpdateBufferState();
         A760AutoInitCheck().IsChecked(settings_.a760_auto_init);
         SscEngineCombo().SelectedIndex(settings_.ssc_native ? 1 : 0);
         service_->load_saved_devices();
@@ -504,6 +512,8 @@ namespace winrt::A2DPWBWinUI::implementation
                     info.encoder_frame_samples);
                 captured->RateDetailsText().Text(AToW(rates + "\n" + format));
                 captured->AppendLog(LogTag::Data, rates + UiText(" | negotiated ", " | 협상 ") + hz(info.negotiated_rate) + "\n" + format);
+                captured->appliedBufferMs_ = info.applied_playout_ms;
+                captured->UpdateBufferState();
                 captured->activeRequestRate_ = info.requested_rate;
                 if (captured->SelectedSampleRate() != info.requested_rate) captured->MarkAudioSettingsChanged();
                 captured->ChannelsText().Text(UiText(L"Channels: ", L"채널: ") + AToW(std::to_string(info.channels)));
@@ -535,15 +545,6 @@ namespace winrt::A2DPWBWinUI::implementation
             auto captured = this;
             dispatcher_.TryEnqueue([captured, stats]() {
                 captured->UpdateStats(stats);
-            });
-        });
-
-        // Device volume callback (AVRCP absolute volume, worker thread â†’ UI)
-        service_->set_volume_changed_callback([this](uint8_t vol) {
-            auto captured = this;
-            int pct = (static_cast<int>(vol) * 100 + 63) / 127;
-            dispatcher_.TryEnqueue([captured, pct]() {
-                captured->ApplyDeviceVolumePercent(pct);
             });
         });
 
@@ -629,7 +630,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnScanClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_ || a760Busy_ || sscBusy_ || service_->is_scanning()) return;
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || service_->is_scanning()) return;
 
         AppendLog(UiText("Scanning for Bluetooth audio devices (about 8 seconds)…", "Bluetooth 오디오 장치를 검색하고 있습니다. 약 8초 걸립니다."));
         ScanButton().IsEnabled(false);
@@ -643,7 +644,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_ || a760Busy_ || sscBusy_) return;
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_) return;
 
         if (isStreaming_) {
             StopStream();
@@ -682,7 +683,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnDirectConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_ || a760Busy_ || sscBusy_) return;
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_) return;
 
         if (isStreaming_) {
             StopStream();
@@ -826,12 +827,12 @@ namespace winrt::A2DPWBWinUI::implementation
         case 0: /* SSC */
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(3); /* forced 32-bit */
-            BitDepthHintText().Text(L"32-bit (int32, fixed)");
+            BitDepthHintText().Text(UiText(L"Fixed SSC PCM format: 32-bit container", L"SSC PCM 컨테이너는 32비트로 고정됩니다."));
             break;
         case 1: case 2: /* AAC, SBC */
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(1); /* forced 16-bit */
-            BitDepthHintText().Text(L"16-bit (int16, fixed)");
+            BitDepthHintText().Text(UiText(L"Fixed AAC/SBC PCM input: 16 bit", L"AAC/SBC PCM 입력은 16비트로 고정됩니다."));
             break;
         default:
             BitDepthCombo().IsEnabled(true);
@@ -872,22 +873,9 @@ namespace winrt::A2DPWBWinUI::implementation
         int pct = static_cast<int>(e.NewValue());
         if (auto text = VolumeValueText())
             text.Text(AToW(std::to_string(pct) + "%"));
-        /* Ignore the echo produced while mirroring a device-initiated change. */
-        if (updatingVolumeFromDevice_) return;
-        if (service_)
-            service_->set_device_volume(static_cast<float>(pct) / 100.0f);
-    }
-
-    void MainWindow::ApplyDeviceVolumePercent(int pct)
-    {
-        if (pct < 0) pct = 0;
-        if (pct > 100) pct = 100;
-        updatingVolumeFromDevice_ = true;
-        if (auto slider = VolumeSlider())
-            slider.Value(pct);
-        if (auto text = VolumeValueText())
-            text.Text(AToW(std::to_string(pct) + "%"));
-        updatingVolumeFromDevice_ = false;
+        settings_.playback_volume_percent = static_cast<uint32_t>(pct);
+        if (service_) service_->set_playback_gain(pct / 100.0f);
+        settings_.save();
     }
 
     void MainWindow::OnAutoMuteChanged(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&)
@@ -971,6 +959,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::MarkAudioSettingsChanged()
     {
         if (!uiReady_ || !isStreaming_) return;
+        ApplyAudioSettings().Visibility(Visibility::Visible);
         ReconnectSettingsText().Text(UiText(L"Reconnect to apply the pending audio settings.",
                                             L"변경한 오디오 설정을 적용하려면 다시 연결하세요."));
     }
@@ -981,6 +970,12 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!streaming) {
             activeRequestRate_ = 0;
             if (ReconnectSettingsText()) ReconnectSettingsText().Text(L"");
+            ApplyAudioSettings().Visibility(Visibility::Collapsed);
+            appliedBufferMs_ = 0;
+            UpdateBufferState();
+            ResetStatistics();
+            for (auto text : { CodecText(), BitrateText(), SampleRateText(), ChannelsText(), SourceInfoText(), RateDetailsText() })
+                text.Text(L"—");
             /* The stats callback stops firing, so the last values are no longer
              * current - grey them out instead of leaving them to look live. */
             stats_are_fresh_ = false;
@@ -1002,7 +997,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText)
     {
-        if (!service_ || a760Busy_ || sscBusy_ || isStreaming_) {
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || isStreaming_) {
             if (isStreaming_) AppendLog(LogTag::Warn, "Disconnect first.");
             return;
         }
@@ -1155,8 +1150,10 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateStats(const A2dpService::StreamStats& stats)
     {
+        if (!isStreaming_) return;
+        if (!graphStats_.empty() && stats.bucket_index <= graphStats_.back().bucket_index) return;
         char buf[128];
-        snprintf(buf, sizeof(buf), UiText("Latency: %.2f ms", "지연 시간: %.2f ms"), stats.latency_ms);
+        snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
         LatencyText().Text(AToW(buf));
         char timing[512];
         snprintf(timing, sizeof(timing), UiText(
@@ -1233,11 +1230,15 @@ namespace winrt::A2DPWBWinUI::implementation
 
         UpdateDeviceCaps();
 
-        // Feed history for the sparkline (~120 samples â‰ˆ 4 min at 2 Hz)
-        sparkLatency_.push_back(static_cast<float>(stats.latency_ms));
-        sparkError_.push_back(static_cast<float>(stats.error_rate));
-        while (sparkLatency_.size() > 120) sparkLatency_.pop_front();
-        while (sparkError_.size() > 120) sparkError_.pop_front();
+        char counters[320];
+        snprintf(counters, sizeof(counters), UiText(
+            "Dropped PCM frames %llu · send errors %llu · queue rejections %llu · playout delays %llu",
+            "PCM 손실 %llu프레임 · 전송 오류 %llu회 · 대기열 거부 %llu회 · 전송 지연 %llu회"),
+            (unsigned long long)stats.dropped_frames, (unsigned long long)stats.send_fails,
+            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.playout_stalls);
+        TransportCountersText().Text(AToW(counters));
+        graphStats_.push_back(stats);
+        while (graphStats_.front().bucket_index + 240 <= stats.bucket_index) graphStats_.pop_front();
         UpdateSparkline();
     }
 
@@ -1259,11 +1260,16 @@ namespace winrt::A2DPWBWinUI::implementation
         char buf[64];
         snprintf(buf, sizeof(buf), UiText("updated %.1f s ago", "%.1f초 전에 업데이트"), age_ms / 1000.0);
         StatsFreshnessText().Text(AToW(buf));
-        const bool stale = age_ms > 6000;
+        const bool stale = age_ms > 2000;
+        if (stale) {
+            StreamHealthText().Text(UiText(L"No recent measurements", L"최근 측정값 없음"));
+            StreamHealthText().Foreground(nullptr);
+            UpdateSparkline();
+        }
         for (auto t : { LatencyText(), ErrorRateText(), LossRateText(), QueueText() }) {
             if (t) t.Opacity(stale ? 0.45 : 1.0);
         }
-        if (stale) StatsFreshnessText().Text(UiText(L"last update over 6 s ago - values may be stale", L"마지막 업데이트 후 6초 이상 지났습니다"));
+        if (stale) StatsFreshnessText().Text(UiText(L"last sample over 2 s ago", L"마지막 측정 후 2초 이상 지났습니다"));
     }
 
     /* Plan Faz 2: show what the headset really advertises. Nothing is inferred;
@@ -1307,44 +1313,71 @@ namespace winrt::A2DPWBWinUI::implementation
         DeviceCapsHintText().Text(AToW(uhq));
     }
 
+    void MainWindow::ResetStatistics()
+    {
+        graphStats_.clear();
+        for (auto text : { LatencyText(), ErrorRateText(), LossRateText(), QueueText(), EncodeBudgetText(), TransportCountersText() })
+            text.Text(L"—");
+        StreamHealthText().Text(UiText(L"No active measurements", L"재생 통계 없음"));
+        StreamHealthText().Foreground(nullptr);
+        UpdateSparkline();
+    }
+
+    void MainWindow::OnGraphSizeChanged(IInspectable const&, SizeChangedEventArgs const&)
+    {
+        UpdateSparkline();
+    }
+
     void MainWindow::UpdateSparkline()
     {
-        constexpr float kPad = 2.0f;
-        double w = SparklineLatency().ActualWidth();
-        double h = SparklineLatency().ActualHeight();
-        if (w <= 0) w = 240.0;
-        if (h <= 0) h = 46.0;
-        float innerW = static_cast<float>(w - 2.0 * kPad);
-        float innerH = static_cast<float>(h - 2.0 * kPad);
-
-        // Latency line: 0..25 ms vertically centered on the graph
-        auto latPts = winrt::Microsoft::UI::Xaml::Media::PointCollection();
-        size_t n = sparkLatency_.size();
-        if (n > 1) {
-            for (size_t i = 0; i < n; ++i) {
-                float v = sparkLatency_[i];
-                if (v < 0.0f) v = 0.0f;
-                if (v > 25.0f) v = 25.0f;
-                float x = kPad + static_cast<float>(i) / (n - 1) * innerW;
-                float y = kPad + innerH - (v / 25.0f) * innerH;
-                latPts.Append(winrt::Windows::Foundation::Point(x, y));
+        if (!StatsGraph() || !GraphMean() || !GraphPeak() || !GraphBudget() || !GraphMidLine() ||
+            !GraphTopTick() || !GraphMidTick()) return;
+        const double width = StatsGraph().ActualWidth();
+        const double height = StatsGraph().ActualHeight();
+        if (width <= 0 || height <= 0) return;
+        const uint64_t latest = std::max(GetTickCount64() / 250, graphStats_.empty() ? uint64_t{0} : graphStats_.back().bucket_index + 1);
+        while (!graphStats_.empty() && graphStats_.front().bucket_index + 240 <= latest) graphStats_.pop_front();
+        const double budget = graphStats_.empty() ? 0 : graphStats_.back().frame_budget_ms;
+        double peak = std::max(5.0, budget);
+        for (const auto &stats : graphStats_) peak = std::max(peak, stats.bucket_peak_ms);
+        const double step = std::pow(10.0, std::floor(std::log10(peak)));
+        const double upper = std::ceil(peak / step) * step;
+        const auto y = [height, upper](double value) { return height - 2 - value / upper * (height - 4); };
+        char label[40];
+        snprintf(label, sizeof(label), "%.1f ms", upper);
+        GraphTopTick().Text(AToW(label));
+        snprintf(label, sizeof(label), "%.1f ms", upper / 2);
+        GraphMidTick().Text(AToW(label));
+        auto set_line = [&](auto line, double value) {
+            line.X1(0); line.X2(width);
+            line.Y1(y(value)); line.Y2(y(value));
+        };
+        set_line(GraphMidLine(), upper / 2);
+        set_line(GraphBudget(), budget);
+        GraphBudget().Visibility(budget > 0 ? Visibility::Visible : Visibility::Collapsed);
+        const auto series = [&](bool maximum) {
+            Media::PathGeometry geometry;
+            Media::PathFigure figure{nullptr};
+            uint64_t previous = 0;
+            for (const auto &stats : graphStats_) {
+                const auto age = latest - stats.bucket_index;
+                const Windows::Foundation::Point point(
+                    static_cast<float>(width * (1.0 - age / 240.0)),
+                    static_cast<float>(y(maximum ? stats.bucket_peak_ms : stats.bucket_mean_ms)));
+                if (!figure || stats.bucket_index != previous + 1) {
+                    figure = Media::PathFigure();
+                    figure.StartPoint(point);
+                    geometry.Figures().Append(figure);
+                }
+                Media::LineSegment segment;
+                segment.Point(point);
+                figure.Segments().Append(segment);
+                previous = stats.bucket_index;
             }
-        }
-        SparklineLatency().Points(latPts);
-
-        // Error line: 0..5% overlaid in red
-        auto errPts = winrt::Microsoft::UI::Xaml::Media::PointCollection();
-        if (n > 1) {
-            for (size_t i = 0; i < n; ++i) {
-                float v = sparkError_[i];
-                if (v < 0.0f) v = 0.0f;
-                if (v > 0.05f) v = 0.05f;
-                float x = kPad + static_cast<float>(i) / (n - 1) * innerW;
-                float y = kPad + innerH - (v / 0.05f) * innerH;
-                errPts.Append(winrt::Windows::Foundation::Point(x, y));
-            }
-        }
-        SparklineError().Points(errPts);
+            return geometry;
+        };
+        GraphMean().Data(series(false));
+        GraphPeak().Data(series(true));
     }
 
     void MainWindow::UpdateUI(const A2dpService::State& state, const std::string& text)
@@ -1374,6 +1407,10 @@ namespace winrt::A2DPWBWinUI::implementation
             SetStreamingUi(false);
             if (hasSelectedDevice_) ConnectButton().IsEnabled(true);
             break;
+        }
+        if (state == A2dpService::State::Reconnecting) {
+            stats_are_fresh_ = false;
+            ResetStatistics();
         }
         if (state == A2dpService::State::Error && text == "error.encoder_init" && service_) {
             const auto detail = service_->ssc_error();
@@ -1459,7 +1496,10 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         const int index = AudioBufferPreset().SelectedIndex();
-        if (index >= 0 && index <= 2) AudioBufferSlider().Value(index == 0 ? 16 : index == 1 ? 40 : 80);
+        if (index < 0 || index > 2) return;
+        applyingBufferPreset_ = true;
+        AudioBufferSlider().Value(index == 0 ? 16 : index == 1 ? 40 : 80);
+        applyingBufferPreset_ = false;
     }
 
     void MainWindow::OnAudioBufferChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& args)
@@ -1467,7 +1507,51 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!uiReady_) return;
         MarkAudioSettingsChanged();
         settings_.audio_buffer_ms = static_cast<uint32_t>(args.NewValue());
+        if (!applyingBufferPreset_) AudioBufferPreset().SelectedIndex(3);
+        UpdateBufferState();
         settings_.save();
+    }
+
+    void MainWindow::UpdateBufferState()
+    {
+        const std::string applied = appliedBufferMs_ ? std::to_string(appliedBufferMs_) + " ms" : "—";
+        BufferStateText().Text(AToW(std::string(UiText("Playout target: ", "재생 버퍼 목표: ")) +
+            std::to_string(settings_.audio_buffer_ms) + UiText(" ms · Active: ", " ms · 적용 중: ") + applied +
+            UiText("\nApplied on connection. PCM queue occupancy is shown in live statistics.",
+                   "\n연결 시 적용됩니다. PCM 대기열의 현재 점유량은 실시간 통계에 표시됩니다.")));
+    }
+
+    void MainWindow::OnApplyAudioSettings(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyPendingSettings();
+    }
+
+    winrt::fire_and_forget MainWindow::ApplyPendingSettings()
+    {
+        if (!isStreaming_ || applyingAudioSettings_ || !service_ || settings_.last_device_mac.empty()) co_return;
+        auto lifetime = get_strong();
+        applyingAudioSettings_ = true;
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().XamlRoot());
+        dialog.Title(box_value(UiText(L"Apply audio settings", L"오디오 설정 적용")));
+        dialog.Content(box_value(UiText(L"Playback will pause while the headset reconnects.",
+                                         L"헤드셋에 다시 연결하는 동안 재생이 잠시 중단됩니다.")));
+        dialog.PrimaryButtonText(UiText(L"Reconnect", L"다시 연결"));
+        dialog.CloseButtonText(UiText(L"Cancel", L"취소"));
+        ContentDialogResult result = ContentDialogResult::None;
+        try { result = co_await dialog.ShowAsync(); } catch (...) {}
+        if (result == ContentDialogResult::Primary && isStreaming_) {
+            const auto mac = settings_.last_device_mac;
+            const auto name = settings_.last_device_name;
+            SetStreamingUi(false);
+            winrt::apartment_context ui;
+            co_await winrt::resume_background();
+            service_->stop_streaming_and_wait();
+            co_await ui;
+            applyingAudioSettings_ = false;
+            StartStream(mac, name, UiText("Apply audio settings", "오디오 설정 적용"));
+        }
+        applyingAudioSettings_ = false;
     }
 
     void MainWindow::OnA760AutoInitChanged(IInspectable const&, RoutedEventArgs const&)
@@ -1506,6 +1590,7 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.ssc_native = SscEngineCombo().SelectedIndex() == 1;
         settings_.save();
         SscResult().Text(L"");
+        MarkAudioSettingsChanged();
     }
 
     void MainWindow::SetSscBusy(bool busy)

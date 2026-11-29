@@ -221,6 +221,12 @@ public:
     bool check_disconnected();
 
     /* Codec support flags discovered from remote device */
+    uint32_t playout_buffer() const {
+        return playout_buffer_ms_;
+    }
+    uint32_t link_send_errors() const {
+        return link_send_errors_.load();
+    }
     void set_playout_buffer(uint32_t ms) {
         playout_buffer_ms_ = ms;
     }
@@ -391,6 +397,7 @@ private:
     void *media_waitable_timer_ = nullptr;
     bool media_timer_pending_ = false;
     bool media_can_send_pending_ = false;
+    std::atomic<uint32_t> link_send_errors_{0};
     uint32_t playout_buffer_ms_ = 36;
     audio_timing::MediaClock media_clock_;
     std::atomic<uint64_t> playout_stalls_{0};
