@@ -45,6 +45,7 @@ void AppSettings::load() {
 
     ssc_native = j.value("ssc_native", ssc_native);
     playback_volume_percent = j.value("playback_volume_percent", playback_volume_percent);
+    audio_buffer_preset = j.value("audio_buffer_preset", audio_buffer_preset);
     audio_buffer_ms = j.value("audio_buffer_ms", audio_buffer_ms);
     a760_auto_init = j.value("a760_auto_init", a760_auto_init);
 
@@ -82,6 +83,7 @@ void AppSettings::save() const {
 
     j["ssc_native"] = ssc_native;
     j["playback_volume_percent"] = playback_volume_percent;
+    j["audio_buffer_preset"] = audio_buffer_preset;
     j["audio_buffer_ms"] = audio_buffer_ms;
     j["a760_auto_init"] = a760_auto_init;
 

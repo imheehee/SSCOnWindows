@@ -210,7 +210,7 @@
                                 <TextBlock x:Uid="LossRateText" x:Name="LossRateText" Text="Loss rate: &#8212;" Style="{StaticResource StatsValueTextStyle}" />
                             </VariableSizedWrapGrid>
                             <TextBlock x:Name="EncodeBudgetText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                            <TextBlock x:Uid="QueueText" x:Name="QueueText" Text="Queue: &#8212;" Style="{StaticResource CaptionGrayTextStyle}"
+                            <TextBlock x:Uid="QueueText" x:Name="QueueText" TextWrapping="Wrap" Text="Queue: &#8212;" Style="{StaticResource CaptionGrayTextStyle}"
                                        Typography.NumeralAlignment="Tabular" />
                             <TextBlock x:Name="TransportCountersText" TextWrapping="Wrap" />
                             <Grid ColumnSpacing="8">
@@ -303,7 +303,7 @@
                                     <ComboBoxItem x:Uid="32Bit" Content="32-bit" />
                                 </ComboBox>
                             </StackPanel>
-                            <TextBlock x:Name="BitDepthHintText" Text="" Style="{StaticResource HintGrayTextStyle}" />
+                            <TextBlock x:Name="BitDepthHintText" TextWrapping="Wrap" Text="" Style="{StaticResource HintGrayTextStyle}" />
 
                             <StackPanel Spacing="4">
                                 <StackPanel Orientation="Horizontal" Spacing="8">

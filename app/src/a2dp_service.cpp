@@ -119,8 +119,6 @@ struct StreamingContext {
     int capture_mode = 0;
 
     /* Live stats (updated by encode thread, read by stats reporter) */
-    std::atomic<double> stats_latency_ms{0.0};
-    std::atomic<uint32_t> stats_bitrate_kbps{0};
     std::atomic<uint64_t> stats_total_sends{0};
     std::atomic<uint64_t> stats_send_fails{0};
     std::atomic<uint64_t> stats_encode_calls{0};
@@ -216,8 +214,6 @@ static void convert_f32_to_i32(const float *src, int32_t *dst, uint32_t n) {
  * All conversion, encoding, and sending happens in encode_thread_func. */
 static std::atomic<uint32_t> ring_overflow_count{0};
 static std::atomic<uint64_t> diag_capture_bytes{0};
-static std::atomic<uint64_t> diag_encode_bytes{0};
-static std::atomic<uint32_t> diag_capture_calls{0};
 static std::atomic<float> playback_gain{1.0f};
 
 static void service_audio_callback(
@@ -236,7 +232,6 @@ static void service_audio_callback(
     }
     g_ctx.ring.write(data, byte_size);
     diag_capture_bytes.fetch_add(byte_size, std::memory_order_relaxed);
-    diag_capture_calls.fetch_add(1, std::memory_order_relaxed);
 }
 
 /* Encode thread — reads raw PCM from ring buffer, converts, encodes, sends.
@@ -470,12 +465,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     publish_bucket(GetTickCount64() / audio_timing::stats_interval_ms, encoder, transport);
                     bucket.add(ms);
                     timing.add(ms, budget);
-                    double cur = g_ctx.stats_latency_ms.load(std::memory_order_relaxed);
-                    g_ctx.stats_latency_ms.store(cur == 0.0 ? ms : cur * 0.8 + ms * 0.2,
-                                                 std::memory_order_relaxed);
                     g_ctx.stats_encode_calls.fetch_add(1, std::memory_order_relaxed);
-                    if (g_ctx.stats_bitrate_kbps.load(std::memory_order_relaxed) == 0)
-                        g_ctx.stats_bitrate_kbps.store(encoder->get_bitrate_kbps(), std::memory_order_relaxed);
 
                     if (ok && out_size > 0) {
                         const bool packet_per_frame = g_ctx.active_codec != AudioCodec::SBC;
@@ -681,7 +671,7 @@ void A2dpService::set_volume_changed_callback(VolumeChangedCallback cb) {
 
 void A2dpService::set_auto_mute_output(bool enabled) {
     auto_mute_output_ = enabled;
-    fprintf(stderr, "A2dpService: auto_mute_output=%d\n", (int)auto_mute_output_);
+    fprintf(stderr, "A2dpService: auto_mute_output=%d\n", static_cast<int>(enabled));
 }
 
 /* ======================================================================== */
@@ -1507,7 +1497,6 @@ void A2dpService::streaming_thread_func_inner() {
     while (fifo_bytes < target_bytes) fifo_bytes *= 2;
     diag_capture_bytes.store(0);
     ring_overflow_count.store(0);
-    g_ctx.stats_latency_ms.store(0);
     g_ctx.stats_total_sends.store(0);
     g_ctx.stats_send_fails.store(0);
     g_ctx.stats_encode_calls.store(0);

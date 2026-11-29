@@ -458,8 +458,10 @@ namespace winrt::A2DPWBWinUI::implementation
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
         const auto buffer = std::clamp<uint32_t>(settings_.audio_buffer_ms, 10, 150);
+        settings_.audio_buffer_ms = buffer;
         AudioBufferSlider().Value(buffer);
-        AudioBufferPreset().SelectedIndex(buffer == 16 ? 0 : buffer == 40 ? 1 : buffer == 80 ? 2 : 3);
+        const int inferred = buffer == 16 ? 0 : buffer == 40 ? 1 : buffer == 80 ? 2 : 3;
+        AudioBufferPreset().SelectedIndex(settings_.audio_buffer_preset == 3 ? 3 : inferred);
         settings_.playback_volume_percent = std::min(settings_.playback_volume_percent, 100u);
         VolumeSlider().Value(settings_.playback_volume_percent);
         VolumeValueText().Text(AToW(std::to_string(settings_.playback_volume_percent) + "%"));
@@ -497,7 +499,7 @@ namespace winrt::A2DPWBWinUI::implementation
                         std::to_string(info.bitrate_kbps) + " kbps");
                 }
                 captured->CodecText().Text(UiText(L"Codec: ", L"코덱: ") + AToW(info.codec));
-                captured->BitrateText().Text(UiText(L"Bitrate: ", L"비트 전송률: ") + AToW(std::to_string(info.bitrate_kbps) + " kbps"));
+                captured->BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(info.bitrate_kbps) + " kbps"));
                 const auto hz = [](uint32_t rate) { return rate ? std::to_string(rate) + " Hz" : std::string("—"); };
                 captured->SampleRateText().Text(UiText(L"Negotiated: ", L"협상: ") + AToW(hz(info.negotiated_rate)));
                 const auto rates = std::string(UiText("Requested / Windows mix / capture / encoder: ", "설정 / Windows 믹스 / 캡처 / 인코더: ")) +
@@ -883,6 +885,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (service_) {
             bool enabled = AutoMuteCheck().IsChecked().Value();
             service_->set_auto_mute_output(enabled);
+            MarkAudioSettingsChanged();
             AppendLog(LogTag::Data, enabled ? "Auto-mute output: ON (speakers muted while streaming)"
                                             : "Auto-mute output: OFF");
         }
@@ -1496,10 +1499,16 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         const int index = AudioBufferPreset().SelectedIndex();
-        if (index < 0 || index > 2) return;
+        if (index < 0 || index > 3) return;
+        settings_.audio_buffer_preset = index;
+        if (index == 3) {
+            settings_.save();
+            return;
+        }
         applyingBufferPreset_ = true;
         AudioBufferSlider().Value(index == 0 ? 16 : index == 1 ? 40 : 80);
         applyingBufferPreset_ = false;
+        settings_.save();
     }
 
     void MainWindow::OnAudioBufferChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& args)
@@ -1509,7 +1518,7 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.audio_buffer_ms = static_cast<uint32_t>(args.NewValue());
         if (!applyingBufferPreset_) AudioBufferPreset().SelectedIndex(3);
         UpdateBufferState();
-        settings_.save();
+        if (!applyingBufferPreset_) settings_.save();
     }
 
     void MainWindow::UpdateBufferState()

@@ -293,7 +293,7 @@ private:
 
     /* ---- Debug ---- */
     bool debug_mode_ = false;
-    bool auto_mute_output_ = true; /* auto-mute speakers while streaming */
+    std::atomic<bool> auto_mute_output_{true}; /* auto-mute speakers while streaming */
 
     /* ---- Firmware ---- */
     bool firmware_present_ = false;
