@@ -1244,7 +1244,8 @@ void A2dpService::streaming_thread_func_inner() {
 #ifndef AAC_ENCODER_AVAILABLE
     caps.aac = false;
 #endif
-    if (!codec_policy::resolve_codec(requested_codec, caps, &selected_codec)) {
+    const bool require_ssc_mode = requested_codec == AudioCodec::SSC && p.ssc_48_mode != Ssc48Mode::Automatic;
+    if ((require_ssc_mode && !caps.ssc) || !codec_policy::resolve_codec(requested_codec, caps, &selected_codec)) {
         notify_state(State::Error, L("error.no_compatible_codec"));
         transport->disconnect();
         running_.store(false);
