@@ -136,7 +136,13 @@ public:
      * If codec is not supported by remote, returns false.
      */
     bool configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels,
-                         EncoderQuality quality = EncoderQuality::High);
+                         EncoderQuality quality = EncoderQuality::High, uint32_t requested_ssc_kbps = 0);
+    uint8_t ssc_config() const {
+        return requested_ssc_config_;
+    }
+    uint32_t negotiated_rate() const {
+        return negotiated_rate_.load();
+    }
     uint32_t compatible_capture_rate(AudioCodec codec, uint32_t preferred) const;
     uint32_t negotiated_aac_bitrate() const {
         return aac_bitrate_;
@@ -294,6 +300,10 @@ private:
     uint8_t local_seid_ = 0;            /* Currently active local SEID */
     uint8_t remote_seid_ = 0;           /* Currently active remote SEID */
     uint16_t media_mtu_ = 0;
+    std::atomic<uint32_t> negotiated_rate_{0};
+    uint8_t requested_ssc_config_ = 0;
+    uint32_t requested_ssc_kbps_ = 0;
+    unsigned ssc_media_samples_to_log_ = 0;
 
     /* Stream endpoint SEIDs */
     EncoderQuality quality_ = EncoderQuality::High;

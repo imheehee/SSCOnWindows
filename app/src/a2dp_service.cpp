@@ -1271,6 +1271,7 @@ void A2dpService::streaming_thread_func_inner() {
                                       ? codec_policy::ssc_capture_rate(caps.ssc_cap, p.sample_rate)
                                       : transport->compatible_capture_rate(selected_codec, p.sample_rate);
     if (!preferred_sr) {
+        LOG_WARN("Requested capture rate %u Hz has no matching device capability", p.sample_rate);
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
         running_.store(false);
@@ -1359,7 +1360,7 @@ void A2dpService::streaming_thread_func_inner() {
     g_ctx.encode_sample_rate = encode_sr;
 
     /* Configure codec — use encode_sr so the remote side negotiates UHQ caps */
-    if (!transport->configure_codec(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), quality)) {
+    if (!transport->configure_codec(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), quality, p.bitrate_kbps)) {
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
         running_.store(false);
@@ -1393,7 +1394,7 @@ void A2dpService::streaming_thread_func_inner() {
     case AudioCodec::SSC: {
         auto ssc = std::make_unique<SscEncoder>();
         ssc->set_native_daemon(p.ssc_native);
-        ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(codec_policy::ssc_configuration(caps.ssc_cap, encode_sr)));
+        ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport->ssc_config()));
         encoder = std::move(ssc);
         break;
     }
@@ -1452,7 +1453,10 @@ void A2dpService::streaming_thread_func_inner() {
                         encoder->get_bitrate_kbps(), encode_sr, use_ch,
                         wasapi_capture.get_sample_rate(),
                         wasapi_capture.get_channels(),
-                        wasapi_capture.get_bits_per_sample()});
+                        wasapi_capture.get_bits_per_sample(),
+                        p.sample_rate,
+                        wasapi_capture.get_mix_sample_rate(),
+                        transport->negotiated_rate()});
 
     /* Save device for future use */
     {

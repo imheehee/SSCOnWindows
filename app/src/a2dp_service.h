@@ -62,6 +62,9 @@ public:
         uint32_t source_sample_rate = 0;
         uint32_t source_channels = 0;
         uint32_t source_bit_depth = 0;
+        uint32_t requested_rate = 0;
+        uint32_t mix_rate = 0;
+        uint32_t negotiated_rate = 0;
     };
 
     /* Live stream statistics (1 Hz refresh) */

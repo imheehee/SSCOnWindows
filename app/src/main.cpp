@@ -696,7 +696,7 @@ static int run_streaming(const uint8_t target_addr[6],
 
     /* Configure stream — use encode_sr for the remote side */
     if (!transport.configure_codec(selected_codec, encode_sr,
-                                   static_cast<uint8_t>(g_active_channels), quality)) {
+                                   static_cast<uint8_t>(g_active_channels), quality, g_ssc_bitrate_kbps)) {
         cstyle::fprint(stderr, cstyle::Tag::Error, "Failed to configure %s stream\n",
                        codec_name_str(selected_codec));
         transport.disconnect();
@@ -733,7 +733,7 @@ static int run_streaming(const uint8_t target_addr[6],
 #endif
     case AudioCodec::SSC: {
         auto ssc = std::make_unique<SscEncoder>();
-        ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(codec_policy::ssc_configuration(ssc_cap, encode_sr)));
+        ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport.ssc_config()));
         if (g_ssc_native_daemon) ssc->set_native_daemon(true);
         if (g_ssc_bitrate_kbps > 0) ssc->set_bitrate_override(g_ssc_bitrate_kbps);
         encoder = std::move(ssc);

@@ -70,3 +70,12 @@ TEST_CASE("A large AAC access unit fits by fragmenting across the media MTU") {
     CHECK(aac_fragment_count(0, 679) == 0);
     CHECK(aac_fragment_count(680, 0) == 0);
 }
+
+TEST_CASE("WASAPI integer PCM containers convert to normalized float") {
+    const uint8_t pcm24[]{0, 0, 0x80, 0, 0, 0x40};
+    const uint8_t pcm32[]{0, 0, 0, 0xc0, 0, 0, 0, 0x40};
+    CHECK(audio_timing::pcm_integer_to_float(pcm24, 3) == -1.0f);
+    CHECK(audio_timing::pcm_integer_to_float(pcm24 + 3, 3) == 0.5f);
+    CHECK(audio_timing::pcm_integer_to_float(pcm32, 4) == -0.5f);
+    CHECK(audio_timing::pcm_integer_to_float(pcm32 + 4, 4) == 0.5f);
+}

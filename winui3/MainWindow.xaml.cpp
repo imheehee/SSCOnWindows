@@ -490,7 +490,14 @@ namespace winrt::A2DPWBWinUI::implementation
                 }
                 captured->CodecText().Text(UiText(L"Codec: ", L"코덱: ") + AToW(info.codec));
                 captured->BitrateText().Text(UiText(L"Bitrate: ", L"비트 전송률: ") + AToW(std::to_string(info.bitrate_kbps) + " kbps"));
-                captured->SampleRateText().Text(UiText(L"Sample Rate: ", L"샘플링 주파수: ") + AToW(std::to_string(info.sample_rate) + " Hz"));
+                const auto hz = [](uint32_t rate) { return rate ? std::to_string(rate) + " Hz" : std::string("—"); };
+                captured->SampleRateText().Text(UiText(L"Negotiated: ", L"협상: ") + AToW(hz(info.negotiated_rate)));
+                const auto rates = std::string(UiText("Requested / Windows mix / capture / encoder: ", "설정 / Windows 믹스 / 캡처 / 인코더: ")) +
+                    hz(info.requested_rate) + " / " + hz(info.mix_rate) + " / " + hz(info.source_sample_rate) + " / " + hz(info.sample_rate);
+                captured->RateDetailsText().Text(AToW(rates));
+                captured->AppendLog(LogTag::Data, rates + UiText(" | negotiated ", " | 협상 ") + hz(info.negotiated_rate));
+                captured->activeRequestRate_ = info.requested_rate;
+                if (captured->SelectedSampleRate() != info.requested_rate) captured->MarkAudioSettingsChanged();
                 captured->ChannelsText().Text(UiText(L"Channels: ", L"채널: ") + AToW(std::to_string(info.channels)));
 
                 if (info.source_sample_rate > 0) {
@@ -748,12 +755,13 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnCodecChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedCodecIndex_ = CodecCombo().SelectedIndex();
-        if (uiReady_) UpdateBitDepthForCodec();
+        if (uiReady_) { UpdateBitDepthForCodec(); MarkAudioSettingsChanged(); }
     }
 
     void MainWindow::OnQualityChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedQualityIndex_ = QualityCombo().SelectedIndex();
+        MarkAudioSettingsChanged();
     }
 
     void MainWindow::OnPageSizeChanged(IInspectable const&, SizeChangedEventArgs const& args)
@@ -786,12 +794,16 @@ namespace winrt::A2DPWBWinUI::implementation
         /* Re-snap the bitrate to the new mode's valid set (48k vs 96k UHQ).
          * Guarded: during XBF load IsSelected="True" fires this before the
          * BitrateSlider/BitrateValueText elements are connected. */
-        if (uiReady_) ApplyBitrateSnap(selectedBitrateKbps_);
+        if (uiReady_) {
+            ApplyBitrateSnap(selectedBitrateKbps_);
+            if (SelectedSampleRate() != activeRequestRate_) MarkAudioSettingsChanged();
+        }
     }
 
     void MainWindow::OnBitDepthChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedBitDepthIndex_ = BitDepthCombo().SelectedIndex();
+        MarkAudioSettingsChanged();
     }
 
     void MainWindow::UpdateBitDepthForCodec()
@@ -830,6 +842,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uint32_t rate = SelectedSampleRate();
         int snapped = static_cast<int>(SscEncoder::snap_bitrate_kbps(
             static_cast<uint32_t>(requestedKbps), rate));
+        if (selectedBitrateKbps_ != snapped) MarkAudioSettingsChanged();
         selectedBitrateKbps_ = snapped;
         /* Null-safe: these elements may not be connected yet during XBF load. */
         if (auto slider = BitrateSlider()) {
@@ -944,10 +957,19 @@ namespace winrt::A2DPWBWinUI::implementation
         UpdateStatusDevice(name, mac);
     }
 
+    void MainWindow::MarkAudioSettingsChanged()
+    {
+        if (!uiReady_ || !isStreaming_) return;
+        ReconnectSettingsText().Text(UiText(L"Reconnect to apply the pending audio settings.",
+                                            L"변경한 오디오 설정을 적용하려면 다시 연결하세요."));
+    }
+
     void MainWindow::SetStreamingUi(bool streaming)
     {
         isStreaming_ = streaming;
         if (!streaming) {
+            activeRequestRate_ = 0;
+            if (ReconnectSettingsText()) ReconnectSettingsText().Text(L"");
             /* The stats callback stops firing, so the last values are no longer
              * current - grey them out instead of leaving them to look live. */
             stats_are_fresh_ = false;
@@ -1430,6 +1452,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnAudioBufferChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& args)
     {
         if (!uiReady_) return;
+        MarkAudioSettingsChanged();
         settings_.audio_buffer_ms = static_cast<uint32_t>(args.NewValue());
         settings_.save();
     }

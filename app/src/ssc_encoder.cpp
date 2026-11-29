@@ -105,7 +105,7 @@ bool SscEncoder::init(uint16_t mtu, EncoderQuality quality,
     }
     backend_ = std::move(daemon);
     initialized_ = true;
-    fprintf(stderr, "SSC: initialized rate=%u ch=%u bitrate=%u kbps=%u\n",
+    fprintf(stderr, "SSC: initialized rate=%u ch=%u PCM=24-in-32, 864 samples/channel, bitrate=%u kbps=%u\n",
             sample_rate, channels_, br, bitrate_kbps_);
     return true;
 }
@@ -115,6 +115,7 @@ bool SscEncoder::encode(const uint8_t *pcm_data, uint32_t pcm_bytes,
                         uint32_t *out_frames) {
     if (!initialized_) return false;
     if (!out_size) return false;
+    const auto capacity = *out_size;
     *out_size = 0;
     if (out_frames) *out_frames = 0;
 
@@ -132,7 +133,7 @@ bool SscEncoder::encode(const uint8_t *pcm_data, uint32_t pcm_bytes,
     size_t out_len = 0;
     bool ok = backend_->encode(reinterpret_cast<const int32_t *>(pcm_data),
                                kFrameSamples, channels_,
-                               out_data, kMaxEncodeBytes, &out_len);
+                               out_data, capacity < kMaxEncodeBytes ? capacity : kMaxEncodeBytes, &out_len);
     if (!ok) {
         *out_size = 0;
         return false;

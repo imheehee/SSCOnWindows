@@ -8,6 +8,7 @@
  */
 
 #include "wasapi_capture.h"
+#include "audio_timing.h"
 #include <cstdio>
 #include <cstring>
 #include <avrt.h>
@@ -156,13 +157,32 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
         return false;
     }
 
+    mix_sample_rate_ = mix_format->nSamplesPerSec;
     channels_ = mix_format->nChannels;
 
     /* Use container size (wBitsPerSample) for buffer calculations and callback.
      * The audio callback dispatches on 32 (float) vs 16 (int) — using valid bits
      * instead of container bits would cause 24-in-32 formats to be dropped. */
-    bits_per_sample_ = mix_format->wBitsPerSample;
-    if (mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+    capture_container_bits_ = mix_format->wBitsPerSample;
+    const bool extensible = mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+                            mix_format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    // Inspect the subtype, not just the container width. PCM32 and float32
+    // have different representations even though both occupy four bytes.
+    const GUID pcm_guid{1, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+    const GUID float_guid{3, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+    const auto *extensible_format = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(mix_format);
+    integer_pcm_ = mix_format->wFormatTag == WAVE_FORMAT_PCM ||
+                   (extensible && extensible_format->SubFormat == pcm_guid);
+    const bool ieee_float = mix_format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                            (extensible && extensible_format->SubFormat == float_guid);
+    if (!(ieee_float && capture_container_bits_ == 32) &&
+        !(integer_pcm_ && (capture_container_bits_ == 16 || capture_container_bits_ == 24 || capture_container_bits_ == 32))) {
+        CoTaskMemFree(mix_format);
+        fprintf(stderr, "WasapiCapture: Unsupported PCM subtype or container\n");
+        return false;
+    }
+    bits_per_sample_ = capture_container_bits_ == 24 ? 32 : capture_container_bits_;
+    if (extensible) {
         WAVEFORMATEXTENSIBLE *ext = reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mix_format);
         uint32_t valid_bits = ext->Samples.wValidBitsPerSample;
         if (valid_bits != 0 && valid_bits != bits_per_sample_) {
@@ -198,6 +218,8 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     }
 
     sample_rate_ = init_format->nSamplesPerSec;
+    fprintf(stderr, "WasapiCapture: mix=%u Hz capture=%u Hz ratio=%.8f type=%s\n", mix_sample_rate_,
+            sample_rate_, double(sample_rate_) / mix_sample_rate_, integer_pcm_ ? "PCM" : "float");
 
     fprintf(stderr, "WasapiCapture: Format: %u Hz, %u ch, %u bit (container: %u bit) tag=0x%04x\n",
             sample_rate_, channels_, bits_per_sample_, init_format->wBitsPerSample,
@@ -408,6 +430,14 @@ void WasapiCapture::capture_loop() {
                     static thread_local std::vector<uint8_t> silence;
                     if (silence.size() < bytes) silence.resize(bytes, 0);
                     callback_(silence.data(), num_frames,
+                              channels_, sample_rate_, bits_per_sample_);
+                } else if (integer_pcm_ && capture_container_bits_ > 16) {
+                    static thread_local std::vector<float> converted;
+                    converted.resize(static_cast<size_t>(num_frames) * channels_);
+                    const auto bytes = capture_container_bits_ / 8;
+                    for (size_t i = 0; i < converted.size(); ++i)
+                        converted[i] = audio_timing::pcm_integer_to_float(data + i * bytes, bytes);
+                    callback_(reinterpret_cast<const uint8_t *>(converted.data()), num_frames,
                               channels_, sample_rate_, bits_per_sample_);
                 } else {
                     callback_(data, num_frames,

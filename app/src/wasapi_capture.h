@@ -49,6 +49,9 @@ public:
     void stop();
 
     /* Get capture format info */
+    uint32_t get_mix_sample_rate() const {
+        return mix_sample_rate_;
+    }
     uint32_t get_sample_rate() const {
         return sample_rate_;
     }
@@ -68,6 +71,9 @@ private:
     static DWORD WINAPI capture_thread_proc(LPVOID param);
     void capture_loop();
 
+    uint32_t mix_sample_rate_ = 0;
+    uint32_t capture_container_bits_ = 0;
+    bool integer_pcm_ = false;
     uint32_t sample_rate_ = 0;
     uint32_t channels_ = 0;
     uint32_t bits_per_sample_ = 0;

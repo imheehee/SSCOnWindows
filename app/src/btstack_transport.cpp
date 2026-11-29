@@ -840,13 +840,16 @@ uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t pr
     return 0;
 }
 
-bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels, EncoderQuality quality) {
+bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, uint8_t channels, EncoderQuality quality, uint32_t requested_ssc_kbps) {
     if (!connected_.load()) return false;
 
     /* Clear stale stream event from any previous attempt */
     ResetEvent(static_cast<HANDLE>(stream_event_));
     stream_result_.store(false);
 
+    negotiated_rate_.store(0);
+    requested_ssc_config_ = 0;
+    requested_ssc_kbps_ = requested_ssc_kbps;
     selected_codec_ = codec;
     sample_rate_ = sample_rate;
     channels_ = channels;
@@ -908,10 +911,12 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     switch (codec) {
     case AudioCodec::SSC: {
         write_vendor_codec_id(config_info, SSC_VENDOR_ID, SSC_CODEC_ID);
-        config_info[6] = codec_policy::ssc_configuration(remote_caps_.ssc_cap, sample_rate);
-        fprintf(stderr, "BTstack: SSC SET_CONFIGURATION: SEID=%u remote cap=0x%02X rate=%u config=0x%02X\n",
-                static_cast<unsigned>(remote), static_cast<unsigned>(remote_caps_.ssc_cap), sample_rate,
-                static_cast<unsigned>(config_info[6]));
+        const auto bitrate = requested_ssc_kbps ? requested_ssc_kbps * 1000 : codec_policy::pick_bitrate_bps(quality, sample_rate);
+        config_info[6] = codec_policy::ssc_configuration(remote_caps_.ssc_cap, sample_rate, bitrate <= 192000);
+        requested_ssc_config_ = config_info[6];
+        log_negotiation("BTstack: SSC SET_CONFIGURATION: SEID=%u remote cap=0x%02X rate=%u config=0x%02X\n",
+                        static_cast<unsigned>(remote), static_cast<unsigned>(remote_caps_.ssc_cap), sample_rate,
+                        static_cast<unsigned>(config_info[6]));
         if (config_info[6] == 0) return false;
         config_len = 7;
         break;
@@ -1043,7 +1048,7 @@ bool BtStackTransport::reconnect() {
     if (!connect_a2dp(address)) return false;
 
     /* Re-configure codec with same settings */
-    if (!configure_codec(selected_codec_, sample_rate_, channels_, quality_)) {
+    if (!configure_codec(selected_codec_, sample_rate_, channels_, quality_, requested_ssc_kbps_)) {
         fprintf(stderr, "BTstack: Reconnect codec config failed\n");
         disconnect();
         return false;
@@ -1560,6 +1565,9 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             a2dp_subevent_signaling_media_codec_sbc_configuration_get_local_seid(packet);
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_sbc_configuration_get_remote_seid(packet);
+        if (local_seid == local_seid_ &&
+            a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet) == a2dp_cid_.load())
+            negotiated_rate_.store(a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet));
         fprintf(stderr, "BTstack: SBC configured (local=%u, remote=%u)\n", local_seid, remote_seid);
         break;
     }
@@ -1569,6 +1577,9 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             a2dp_subevent_signaling_media_codec_mpeg_aac_configuration_get_local_seid(packet);
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_mpeg_aac_configuration_get_remote_seid(packet);
+        if (local_seid == local_seid_ &&
+            a2dp_subevent_signaling_media_codec_mpeg_aac_configuration_get_a2dp_cid(packet) == a2dp_cid_.load())
+            negotiated_rate_.store(a2dp_subevent_signaling_media_codec_mpeg_aac_configuration_get_sampling_frequency(packet));
         fprintf(stderr, "BTstack: AAC configured (local=%u, remote=%u)\n", local_seid, remote_seid);
         break;
     }
@@ -1579,7 +1590,15 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             a2dp_subevent_signaling_media_codec_other_configuration_get_local_seid(packet);
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_other_configuration_get_remote_seid(packet);
-        fprintf(stderr, "BTstack: Codec configured (local=%u, remote=%u)\n", local_seid, remote_seid);
+        const auto cid = a2dp_subevent_signaling_media_codec_other_configuration_get_a2dp_cid(packet);
+        const auto length = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
+        const auto *data = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
+        if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ &&
+            length == 7 && read_vendor_id(data) == SSC_VENDOR_ID && read_codec_id(data) == SSC_CODEC_ID) {
+            const auto rate = codec_policy::ssc_wire_rate(data[6]);
+            log_negotiation("SSC AVDTP accepted local=%u remote=%u config=0x%02X rate=%u Hz\n", local_seid, remote_seid, data[6], rate);
+            if (data[6] == requested_ssc_config_) negotiated_rate_.store(rate);
+        }
         break;
     }
 
@@ -1596,7 +1615,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             media_mtu_ = (max > 0) ? (uint16_t)max : 679;
             log_negotiation("BTstack: Stream established (local=%u, remote=%u, mtu=%u)\n",
                             local_seid_, remote_seid_, media_mtu_);
-            stream_result_.store(true);
+            const bool ssc_rate_matches = selected_codec_ != AudioCodec::SSC || negotiated_rate_.load() == sample_rate_;
+            if (!ssc_rate_matches)
+                log_negotiation("SSC configuration mismatch: encoder=%u Hz, accepted=%u Hz\n", sample_rate_, negotiated_rate_.load());
+            stream_result_.store(ssc_rate_matches);
         }
         signal_event(stream_event_, stream_result_.load());
         break;
@@ -1609,6 +1631,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         start_result_.store(true);
         signal_event(start_event_, true);
 
+        ssc_media_samples_to_log_ = selected_codec_ == AudioCodec::SSC ? 2 : 0;
         // The producer schedules the first packet after the configured pre-roll.
         break;
     }
@@ -1637,6 +1660,17 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 }
             }
             if (have_packet) {
+                if (ssc_media_samples_to_log_ && pkt.size) {
+                    --ssc_media_samples_to_log_;
+                    std::string prefix;
+                    for (uint32_t i = 0; i < std::min<uint32_t>(pkt.size, 12); ++i) {
+                        char hex[4];
+                        snprintf(hex, sizeof(hex), "%02X ", static_cast<unsigned>(pkt.data[i]));
+                        prefix += hex;
+                    }
+                    log_negotiation("SSC media: rate=%u Hz RTP=%u bytes=%u prefix=%s\n",
+                                    negotiated_rate_.load(), pkt.timestamp, pkt.size, prefix.c_str());
+                }
                 int max_payload = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
                 if (max_payload > 0 && pkt.size <= (uint32_t)max_payload) {
                     uint8_t status = a2dp_source_stream_send_media_payload_rtp(

@@ -79,7 +79,7 @@ jobs:
           Copy-Item docs/setup.md, docs/compatibility.md "$dist\docs"
           Copy-Item docs/ko/setup.md "$dist\docs\ko"
           New-Item -ItemType Directory -Force -Path "$dist\tools\ssc_payload\build_blob", "$dist\tools\ssc_daemon" | Out-Null
-          Copy-Item tools/ssc_setup.ps1 "$dist\tools"
+          Copy-Item tools/ssc_setup.ps1, tools/ssc_tone.py "$dist\tools"
           foreach ($file in 'sscblobd.c', 'ssc_blob_helper', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so') {
             Copy-Item "tools\ssc_payload\build_blob\$file" "$dist\tools\ssc_payload\build_blob"
           }

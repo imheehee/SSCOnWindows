@@ -6,6 +6,14 @@
 #include <vector>
 
 namespace audio_timing {
+inline float pcm_integer_to_float(const uint8_t *data, unsigned bytes) {
+    uint32_t raw = 0;
+    for (unsigned i = 0; i < bytes; ++i) raw |= uint32_t(data[i]) << (8 * i);
+    const int64_t full = int64_t{1} << (8 * bytes);
+    const auto signed_sample = raw >= full / 2 ? int64_t(raw) - full : int64_t(raw);
+    return static_cast<float>(signed_sample) / static_cast<float>(full / 2);
+}
+
 inline double frame_ms(uint32_t samples, uint32_t rate) {
     return rate ? 1000.0 * samples / rate : 0.0;
 }

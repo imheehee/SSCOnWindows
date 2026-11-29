@@ -183,6 +183,8 @@
                             <TextBlock x:Uid="CodecText" x:Name="CodecText" Text="Codec: &#8212;" Typography.NumeralAlignment="Tabular" />
                             <TextBlock x:Uid="BitrateText" x:Name="BitrateText" Text="Bitrate: &#8212;" Typography.NumeralAlignment="Tabular" />
                             <TextBlock x:Uid="SampleRateText" x:Name="SampleRateText" Text="Sample rate: &#8212;" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock x:Name="RateDetailsText" TextWrapping="Wrap" />
+                            <TextBlock x:Name="ReconnectSettingsText" TextWrapping="Wrap" Style="{StaticResource HintGrayTextStyle}" />
                             <TextBlock x:Uid="ChannelsText" x:Name="ChannelsText" Text="Channels: &#8212;" Typography.NumeralAlignment="Tabular" />
                             <TextBlock x:Uid="SourceInfoText" x:Name="SourceInfoText" Text="Source: &#8212;" Style="{StaticResource CaptionGrayTextStyle}" />
                             <TextBlock x:Uid="AudioStatusHintText" x:Name="AudioStatusHintText"

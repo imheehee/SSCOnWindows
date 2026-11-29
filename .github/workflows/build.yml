@@ -29,6 +29,8 @@ jobs:
           else
             git diff --name-only --no-renames --diff-filter=ACMRT "$base" HEAD -- . > files.txt
           fi
+      - name: Verify SSC tone diagnostics
+        run: python3 tools/ssc_tone.py self-test
       - name: Run proprietary check (tools/check_proprietary.py)
         shell: bash
         run: |

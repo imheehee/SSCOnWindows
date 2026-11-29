@@ -104,11 +104,14 @@ inline constexpr uint8_t SSC_UHQ = 0x02;
 
 inline uint32_t ssc_capture_rate(uint8_t capability, uint32_t requested) {
     const bool has_44100 = (capability & SSC_RATE_44100) != 0;
-    if (has_44100 && (requested == 44100 || !(capability & SSC_RATE_48000))) return 44100;
+    if (requested == 44100 || requested == 48000)
+        return requested == 44100 ? (has_44100 ? 44100 : 0)
+                                  : ((capability & SSC_RATE_MASK) && !(capability & SSC_RATE_48000) ? 0 : 48000);
+    if (has_44100 && !(capability & SSC_RATE_48000)) return 44100;
     return 48000;
 }
 
-inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate) {
+inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate, bool prefer_explicit = true) {
     if (rate == 96000)
         return (capability & (SSC_HIFI | SSC_UHQ)) == (SSC_HIFI | SSC_UHQ)
                    ? SSC_LIMITED | SSC_HIFI | SSC_UHQ
@@ -117,8 +120,26 @@ inline uint8_t ssc_configuration(uint8_t capability, uint32_t rate) {
         return capability & SSC_RATE_44100 ? SSC_RATE_44100 | SSC_LIMITED : 0;
     if (rate != 48000) return 0;
     if ((capability & SSC_RATE_MASK) && !(capability & SSC_RATE_48000)) return 0;
+    // Prefer the explicit 48 kHz bit when the peer advertises limited mode
+    // at that rate. The rate-less HiFi form remains for HiFi-only endpoints.
+    if (prefer_explicit && (capability & (SSC_RATE_48000 | SSC_LIMITED)) == (SSC_RATE_48000 | SSC_LIMITED))
+        return SSC_RATE_48000 | SSC_LIMITED;
     if (capability & SSC_HIFI || capability == 0) return SSC_LIMITED | SSC_HIFI;
     return SSC_RATE_48000 | SSC_LIMITED;
+}
+
+inline uint32_t ssc_wire_rate(uint8_t configuration) {
+    switch (configuration) {
+    case SSC_RATE_44100 | SSC_LIMITED:
+        return 44100;
+    case SSC_RATE_48000 | SSC_LIMITED:
+    case SSC_LIMITED | SSC_HIFI:
+        return 48000;
+    case SSC_LIMITED | SSC_HIFI | SSC_UHQ:
+        return 96000;
+    default:
+        return 0;
+    }
 }
 
 inline bool ssc_legacy_mode(uint8_t configuration) {
