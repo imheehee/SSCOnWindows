@@ -857,8 +857,8 @@ bool A2dpService::ensure_btstack_init() {
 
 bool A2dpService::start_a760_experiment(A760Firmware firmware, std::string &report) {
     std::lock_guard<std::mutex> lock(transport_mutex_);
-    if (bluetooth_busy() || firmware.device_path().empty() || firmware.payload().empty()) {
-        report += "ABORT: Bluetooth service busy or no validated firmware\n";
+    if (bluetooth_busy() || firmware.device_path().empty()) {
+        report += "ABORT: Bluetooth service busy or no verified A760 interface\n";
         return false;
     }
     if (transport_) transport_->shutdown();

@@ -137,11 +137,11 @@ bool is_a760_descriptor(WINUSB_INTERFACE_HANDLE handle) {
            descriptor.idProduct == A760_PID && descriptor.bcdDevice == A760_REV;
 }
 
-bool matches_version(const HciReply &version, unsigned revision, unsigned subversion) {
+a760::FirmwareState read_version_state(const HciReply &version) {
     const auto *reply = version.bytes.data();
-    return version.result == HciReply::Result::Complete && version.size == 14 && !reply[5] &&
-           reply[6] == 0x0a && reply[9] == 0x0a && le16(reply + 10) == 0x005d &&
-           le16(reply + 7) == revision && le16(reply + 12) == subversion;
+    if (version.result != HciReply::Result::Complete || version.size != 14 || reply[5])
+        return a760::FirmwareState::Unknown;
+    return a760::firmware_state(reply[6], le16(reply + 7), reply[9], le16(reply + 10), le16(reply + 12));
 }
 
 std::string describe_version(const HciReply &version, bool korean) {
@@ -177,7 +177,7 @@ bool verify_security_project(HANDLE device, WINUSB_INTERFACE_HANDLE usb, uint8_t
 
 } // namespace
 
-static std::string diagnose_a760_impl(bool korean, const std::string *expected_path, bool *rom_ok) {
+static std::string diagnose_a760_impl(bool korean, const std::string *expected_path, a760::FirmwareState *state, bool check_rom = true) {
     const auto tr = [korean](const char *en, const char *ko) { return korean ? ko : en; };
     const auto status = detect_dongle_driver(A760_VID, A760_PID);
     std::string report = "USB 0BDA:A760";
@@ -244,12 +244,20 @@ static std::string diagnose_a760_impl(bool korean, const std::string *expected_p
         return report + hci_failure(local_version, version, korean);
 
     report += describe_version(version, korean) + "\n";
+    if (read_version_state(version) == a760::FirmwareState::Patched) {
+        if (state) *state = a760::FirmwareState::Patched;
+        return report + tr("Verified RAM patch already present.", "검증된 RAM 패치가 이미 적용되어 있습니다.");
+    }
     char details[160];
-    const bool expected_identity = matches_version(version, 0x000b, 0x8761);
+    const bool expected_identity = read_version_state(version) == a760::FirmwareState::Cold;
     if (!expected_identity)
         return report + tr("ROM query skipped: expected the unpatched RTL8761BU identity.",
                            "ROM 조회 생략: 패치 전 RTL8761BU 식별값과 일치하지 않습니다.");
 
+    if (state && !check_rom) {
+        *state = a760::FirmwareState::Cold;
+        return report + "Known unpatched RTL8761BU.";
+    }
     // Same read-only Realtek vendor opcode used in BTstack phase 2 and Linux btrtl.
     constexpr uint16_t rom_version = 0xfc6d;
     const auto rom = read_hci(rom_version, raw, handle, event_pipe, event.get());
@@ -263,9 +271,10 @@ static std::string diagnose_a760_impl(bool korean, const std::string *expected_p
     else
         report += tr(" | ROM differs from the published A760 measurement.",
                      " | 공개 A760 실측의 ROM 버전과 다릅니다.");
-    if (rom_ok && rom.bytes[6] == 1) {
+    if (state && rom.bytes[6] == 1) {
         report += '\n';
-        *rom_ok = verify_security_project(raw, handle, event_pipe, event.get(), report);
+        if (verify_security_project(raw, handle, event_pipe, event.get(), report))
+            *state = a760::FirmwareState::Cold;
     }
     return report;
 }
@@ -274,17 +283,17 @@ std::string diagnose_a760(bool korean) {
     return diagnose_a760_impl(korean, nullptr, nullptr);
 }
 
-bool verify_a760_rom(const std::string &path, std::string &report) {
-    bool rom_ok = false;
-    report += diagnose_a760_impl(false, &path, &rom_ok) + "\n";
-    return rom_ok;
+a760::FirmwareState probe_a760_firmware(const std::string &path, std::string &report, bool verify_rom) {
+    auto state = a760::FirmwareState::Unknown;
+    report += diagnose_a760_impl(false, &path, &state, verify_rom) + "\n";
+    return state;
 }
 
 bool initialize_a760_ram(void *device, void *usb, uint8_t event_pipe,
                          const std::vector<uint8_t> &payload, std::string &report) {
     const auto log = [&report](const std::string &line) { report += line + "\n"; };
-    if (!is_a760_descriptor(usb) || !(event_pipe & 0x80) || payload.size() != 30210) {
-        log("ABORT: expected REV_0200, interrupt IN pipe and validated 30210-byte image");
+    if (!is_a760_descriptor(usb) || !(event_pipe & 0x80)) {
+        log("ABORT: expected REV_0200 and interrupt IN pipe");
         return false;
     }
     const FileHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -294,8 +303,16 @@ bool initialize_a760_ram(void *device, void *usb, uint8_t event_pipe,
     }
     const auto before = read_hci(0x1001, device, usb, event_pipe, event.get());
     log("Before: " + describe_version(before, false));
-    if (!matches_version(before, 0x000b, 0x8761)) {
-        log("ABORT: cold RTL8761BU identity mismatch; unplug/reconnect before retry");
+    if (read_version_state(before) == a760::FirmwareState::Patched) {
+        log("Reusing RAM patch 0xDFC6D922; no firmware blocks sent");
+        return true;
+    }
+    if (read_version_state(before) != a760::FirmwareState::Cold) {
+        log("ABORT: unknown A760 firmware state; no firmware blocks sent");
+        return false;
+    }
+    if (payload.size() != 30210) {
+        log("ABORT: unpatched A760 requires a validated 30210-byte image");
         return false;
     }
     const auto rom = read_hci(0xfc6d, device, usb, event_pipe, event.get());
@@ -343,7 +360,7 @@ bool initialize_a760_ram(void *device, void *usb, uint8_t event_pipe,
     }
     const auto after = read_hci(0x1001, device, usb, event_pipe, event.get());
     log("After: " + describe_version(after, false));
-    if (!matches_version(after, a760::patch_version >> 16, a760::patch_version & 0xffff)) {
+    if (read_version_state(after) != a760::FirmwareState::Patched) {
         log("ABORT: expected patched firmware 0xDFC6D922");
         return false;
     }

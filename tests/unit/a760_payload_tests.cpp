@@ -39,3 +39,12 @@ TEST_CASE("A760 fragment numbering follows btrtl and emits the terminal marker")
     CHECK(a760::fragment(50000, 127).index == 127);
     CHECK(a760::fragment(50000, 128).index == 1);
 }
+
+TEST_CASE("A760 startup recognizes only the measured cold and patched firmware identities") {
+    using a760::FirmwareState;
+    CHECK(a760::firmware_state(0x0a, 0x000b, 0x0a, 0x005d, 0x8761) == FirmwareState::Cold);
+    CHECK(a760::firmware_state(0x0a, 0xdfc6, 0x0a, 0x005d, 0xd922) == FirmwareState::Patched);
+    CHECK(a760::firmware_state(0x0a, 0xdfc6, 0x0a, 0x005d, 0x8761) == FirmwareState::Unknown);
+    CHECK(a760::firmware_state(0x0a, 0xdfc6, 0x0a, 0x0000, 0xd922) == FirmwareState::Unknown);
+    CHECK(a760::firmware_state(0x0b, 0x000b, 0x0a, 0x005d, 0x8761) == FirmwareState::Unknown);
+}

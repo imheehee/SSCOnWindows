@@ -604,8 +604,7 @@ namespace winrt::A2DPWBWinUI::implementation
         UpdateFreshness();
 
         // Auto-connect (plan section 3): resume the last device at launch
-        if (settings_.a760_auto_init &&
-            detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream) {
+        if (detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream) {
             dispatcher_.TryEnqueue([weak = get_weak()] {
                 if (auto self = weak.get()) self->InitializeA760(true);
             });
@@ -1736,13 +1735,15 @@ namespace winrt::A2DPWBWinUI::implementation
         DeviceListView().Items().Clear();
         ConnectButton().IsEnabled(false);
         A760DiagnosticsResult().Text(UiText(L"Initializing A760 RAM…", L"A760 RAM을 초기화하고 있습니다…"));
+        const bool allowStartupPatch = settings_.a760_auto_init;
         winrt::apartment_context ui;
         co_await winrt::resume_background();
         std::string report;
         bool ready = false;
         try {
-            if (atStartup) prepared = A760Firmware::prepare({}, report);
-            ready = service_->start_a760_experiment(std::move(*prepared), report);
+            if (atStartup) prepared = A760Firmware::prepare_startup(allowStartupPatch, report);
+            if (!prepared->device_path().empty())
+                ready = service_->start_a760_experiment(std::move(*prepared), report);
         } catch (const std::exception& error) {
             report += std::string("ABORT: ") + error.what() + "\n";
         } catch (...) {
@@ -1752,8 +1753,8 @@ namespace winrt::A2DPWBWinUI::implementation
         a760Active_ = ready;
         report += ready ? UiText("A760 ready. Scan, select the headset, then press Connect.",
                                  "A760 준비 완료. 장치를 검색하고 헤드셋을 선택한 뒤 연결하세요.")
-                        : UiText("Stopped. Unplug and reconnect the A760 before retrying.",
-                                 "중단했습니다. 다시 시도하기 전에 A760을 뺐다가 연결하세요.");
+                        : UiText("A760 startup stopped. See the diagnostic log for the cause.",
+                                 "A760 초기화를 중단했습니다. 진단 로그에서 원인을 확인하세요.");
         ShowA760Result(std::move(report));
         SetA760Busy(false);
         if (ready && atStartup && settings_.auto_connect_on_start && !settings_.last_device_mac.empty())

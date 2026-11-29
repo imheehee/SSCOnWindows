@@ -9,6 +9,7 @@
 class A760Firmware {
 public:
     static A760Firmware prepare(const std::filesystem::path &directory, std::string &report);
+    static A760Firmware prepare_startup(bool allow_patch, std::string &report);
     const std::string &device_path() const {
         return device_path_;
     }
@@ -17,6 +18,8 @@ public:
     }
 
 private:
+    static A760Firmware prepare_impl(const std::filesystem::path &directory, bool startup,
+                                     bool allow_patch, std::string &report);
     std::string device_path_;
     std::vector<uint8_t> payload_;
 };
@@ -24,6 +27,19 @@ private:
 namespace a760 {
 inline constexpr size_t fragment_size = 252;
 inline constexpr uint32_t patch_version = 0xdfc6d922;
+
+enum class FirmwareState { Unknown,
+                           Cold,
+                           Patched };
+
+inline FirmwareState firmware_state(uint8_t hci, uint16_t revision, uint8_t lmp,
+                                    uint16_t manufacturer, uint16_t subversion) {
+    if (hci != 0x0a || lmp != 0x0a || manufacturer != 0x005d) return FirmwareState::Unknown;
+    if (revision == (patch_version >> 16) && subversion == (patch_version & 0xffff))
+        return FirmwareState::Patched;
+    if (revision == 0x000b && subversion == 0x8761) return FirmwareState::Cold;
+    return FirmwareState::Unknown;
+}
 
 struct Fragment {
     size_t offset;

@@ -3,6 +3,7 @@
 #include "a760_diagnostics.h"
 
 #include "bt_adapter_enum.h"
+#include "config_path.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -85,9 +86,7 @@ std::vector<uint8_t> read_local(const std::filesystem::path &directory, const Fi
     return data;
 }
 
-std::vector<uint8_t> checked_file(const FirmwareFile &file, const std::filesystem::path &directory,
-                                  std::string &report) {
-    auto data = directory.empty() ? download(file) : read_local(directory, file);
+void verify_file(const FirmwareFile &file, std::vector<uint8_t> &data, std::string &report) {
     if (data.size() != file.size)
         throw std::runtime_error("firmware length mismatch (received " + std::to_string(data.size()) + ")");
     std::array<UCHAR, 32> digest{};
@@ -101,26 +100,87 @@ std::vector<uint8_t> checked_file(const FirmwareFile &file, const std::filesyste
     }
     report += "SHA-256 " + hex + " (" + std::to_string(data.size()) + " bytes)\n";
     if (hex != file.hash) throw std::runtime_error("firmware SHA-256 mismatch");
+}
+
+void save_cache(const std::filesystem::path &directory, const FirmwareFile &file,
+                const std::vector<uint8_t> &data) {
+    std::filesystem::create_directories(directory);
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempFileNameW(directory.c_str(), L"a76", 0, temp))
+        throw std::runtime_error("cannot create temporary firmware cache file");
+    std::ofstream output(std::filesystem::path(temp), std::ios::binary);
+    output.write(reinterpret_cast<const char *>(data.data()), data.size());
+    output.close();
+    if (!output || !MoveFileExW(temp, (directory / file.name).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(temp);
+        throw std::runtime_error("cannot save verified firmware cache file");
+    }
+}
+
+std::vector<uint8_t> checked_file(const FirmwareFile &file, const std::filesystem::path &selected,
+                                  const std::filesystem::path &cache, bool startup, std::string &report) {
+    if (!selected.empty() || startup) {
+        report += "local | ";
+        auto data = read_local(selected.empty() ? cache : selected, file);
+        verify_file(file, data, report);
+        return data;
+    }
+    try {
+        auto data = read_local(cache, file);
+        verify_file(file, data, report);
+        report += "Verified cache hit; download skipped.\n";
+        return data;
+    } catch (const std::exception &error) {
+        report += std::string("Cache unavailable: ") + error.what() + "\n";
+    }
+    report += "HTTPS | ";
+    auto data = download(file);
+    verify_file(file, data, report);
     return data;
 }
 } // namespace
 
 A760Firmware A760Firmware::prepare(const std::filesystem::path &directory, std::string &report) {
+    return prepare_impl(directory, false, true, report);
+}
+
+A760Firmware A760Firmware::prepare_startup(bool allow_patch, std::string &report) {
+    return prepare_impl({}, true, allow_patch, report);
+}
+
+A760Firmware A760Firmware::prepare_impl(const std::filesystem::path &directory, bool startup,
+                                        bool allow_patch, std::string &report) {
     A760Firmware result;
     const auto adapters = BtAdapterEnumerator::enumerate(true);
     if (adapters.size() != 1)
         throw std::runtime_error("expected exactly one WinUSB A760 Bluetooth interface");
     result.device_path_ = adapters.front().device_path;
-    report = "linux-firmware a2dcb924f0897368b0b4f305cbf9808cdda90ce0\nrtl8761bu_fw.bin: ";
-    const auto fw = checked_file(firmware, directory, report);
+    const auto state = probe_a760_firmware(result.device_path_, report, !startup);
+    if (state == a760::FirmwareState::Unknown)
+        throw std::runtime_error("A760 firmware identification or ROM verification failed; no firmware sent");
+    if (state == a760::FirmwareState::Patched) return result;
+    if (!allow_patch) {
+        report += "Cold A760; automatic RAM initialization is disabled.\n";
+        return {};
+    }
+    const auto cache = std::filesystem::path(get_config_dir()) / "a760-firmware";
+    report += "linux-firmware a2dcb924f0897368b0b4f305cbf9808cdda90ce0\nrtl8761bu_fw.bin: ";
+    const auto fw = checked_file(firmware, directory, cache, startup, report);
     report += "rtl8761bu_config.bin: ";
-    const auto cfg = checked_file(config, directory, report);
+    const auto cfg = checked_file(config, directory, cache, startup, report);
     result.payload_ = a760::build_payload(fw, cfg);
     if (result.payload_.size() != 30210)
         throw std::runtime_error("epatch version/project/chip, payload length or config mismatch");
     report += "Realtech epatch | project=14 | ROM=1 required | chip=2 | config records=0\n";
     report += "RAM payload: 30210 bytes, expected HCI firmware 0xDFC6D922\n";
-    if (!verify_a760_rom(result.device_path_, report))
-        throw std::runtime_error("A760 cold HCI identity, ROM or security-project check failed");
+    if (!startup) {
+        try {
+            save_cache(cache, firmware, fw);
+            save_cache(cache, config, cfg);
+            report += "Verified firmware cache ready.\n";
+        } catch (const std::exception &error) {
+            report += std::string("Cache save failed: ") + error.what() + "\n";
+        }
+    }
     return result;
 }
