@@ -1368,7 +1368,8 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)
     {
-        ShowFirstRun();
+        if (is_portable()) ShowSetupGuide();
+        else ShowFirstRun();
     }
 
     winrt::fire_and_forget MainWindow::ShowFirstRun()

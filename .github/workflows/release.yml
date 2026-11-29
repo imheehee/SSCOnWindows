@@ -113,7 +113,7 @@ jobs:
           Copy-Item "$dist\winui\*" $portable -Recurse
           Copy-Item "$dist\licenses", "$dist\docs", "$dist\tools" $portable -Recurse
           Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, docs/ko/portable.md $portable
-          New-Item -ItemType File -Path "$portable\Portable.mode" -Force | Out-Null
+          Set-Content -Path "$portable\Portable.mode" -Value "SSCOnWindows Portable" -Encoding ascii
           $zip = 'dist\SSCOnWindows-Portable-x64.zip'
           Compress-Archive -Path "$portable\*" -DestinationPath $zip -Force
           $extract = Join-Path $env:RUNNER_TEMP 'SSC Portable check'

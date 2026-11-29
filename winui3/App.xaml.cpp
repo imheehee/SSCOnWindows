@@ -4,6 +4,7 @@
 #include <microsoft.ui.xaml.window.h>
 #include <shellapi.h>
 #include <fstream>
+#include <stdexcept>
 #include "config_path.h"
 #include "app_settings.h"
 #include "ssc_runtime.h"

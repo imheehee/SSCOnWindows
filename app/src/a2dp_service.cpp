@@ -1020,7 +1020,7 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
         transport_->set_hci_dump_file(get_config_dir() + "\\hci_dump.pklg");
     }
     transport_->set_firmware_dir(get_config_dir());
-    if (!firmware) transport_->set_link_key_dir(get_config_dir());
+    if (!firmware || is_portable()) transport_->set_link_key_dir(get_config_dir());
 
     if (firmware) {
         transport_->set_a760_experiment(std::move(*firmware));
