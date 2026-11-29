@@ -61,7 +61,7 @@ def measure(path):
     return rate, (len(crossings) - 1) * rate / (crossings[-1] - crossings[0]), (end - start) / rate
 
 
-def probe_wsl(output, decoder):
+def probe_wsl(output, decoder, bits=24):
     """Use the installed helper directly, independently of the daemon and Bluetooth."""
     assets = Path.home() / "ssc/openssc/build_blob"
     helper = assets / "ssc_blob_helper"
@@ -79,16 +79,18 @@ def probe_wsl(output, decoder):
                 time = sample / rate - .5
                 gain = max(0, min(1, time / .01, (SECONDS - time) / .01))
                 value = round((1 << 29) * .1 * gain * math.sin(math.tau * FREQUENCY * time))
+                if bits == 16:
+                    value = round(value / 16384) * 16384
                 pcm.extend(struct.pack("<ii", value, value))
         command = ["/usr/bin/qemu-aarch64", "-L", "/usr/aarch64-linux-gnu",
                    "-E", f"LD_LIBRARY_PATH={shims}", str(helper), str(blob),
-                   str(rate), "2", "24", "192000"]
+                   str(rate), "2", str(bits), "192000"]
         result = subprocess.run(command, input=pcm, stdout=subprocess.PIPE,
                                 timeout=45, check=True).stdout
         stream = extract_helper_frames(result, count)
         encoded = output / f"init-{rate}.ssc"
         encoded.write_bytes(stream)
-        print(f"init={rate} Hz / 2 ch / 24 bit | frames={count} × 864 | F3 / 484 bytes", flush=True)
+        print(f"init={rate} Hz / 2 ch / {bits} bit | frames={count} × 864 | F3 / 484 bytes", flush=True)
         for decode_rate in (44100, 48000):
             raw = output / f"init-{rate}-decode-{decode_rate}.s16le"
             wav = raw.with_suffix(".wav")
@@ -125,6 +127,41 @@ def extract_helper_frames(result, count):
     return stream
 
 
+def inspect_stream(path, decoder):
+    meta = dict(line.split("=", 1) for line in (path / "format.txt").read_text().splitlines())
+    rate = int(meta["encoder_rate"])
+    channels = int(meta["encoder_channels"])
+    full_scale = int(meta["encoder_full_scale"])
+
+    def metrics(name, fmt, scale):
+        data = (path / name).read_bytes()
+        samples = [value / scale for (value,) in struct.iter_unpack(fmt, data)]
+        if not samples:
+            print(f"{name}: no samples")
+            return
+        finite = [value for value in samples if math.isfinite(value)]
+        if not finite:
+            print(f"{name}: no finite samples")
+            return
+        rms = math.sqrt(sum(value * value for value in finite) / len(finite))
+        peak = max(abs(value) for value in finite)
+        clips = sum(abs(value) >= 1 for value in finite)
+        quiet = sorted(abs(value) for value in finite)
+        p10 = quiet[len(quiet) // 10]
+        print(f"{name}: samples={len(samples)} invalid={len(samples)-len(finite)} "
+              f"RMS={rms:.8f} peak={peak:.8f} full_scale={clips} abs_P10={p10:.8f}")
+
+    bits = int(meta["capture_bits"])
+    print(f"Capture {meta['capture_rate']} Hz / {meta['capture_channels']} ch / {bits} bit; "
+          f"encoder {rate} Hz / {channels} ch; attempts={meta['encoder_frames']}")
+    metrics("capture.pcm", "<f" if bits == 32 else "<h", 1 if bits == 32 else 32768)
+    metrics("before-gain.s32le", "<i", full_scale)
+    metrics("encoder-input.s32le", "<i", full_scale)
+    subprocess.run([str(decoder.resolve()), str(path / "encoded.ssc"),
+                    str(path / "reference-decoded.s16le"), str(rate)], check=True, timeout=30)
+    metrics("reference-decoded.s16le", "<h", 32768)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -136,6 +173,10 @@ def main():
     probe = commands.add_parser("probe-wsl", help="compare the installed encoder at both rates with a reference decoder")
     probe.add_argument("output", type=Path)
     probe.add_argument("--decoder", type=Path, required=True)
+    probe.add_argument("--bits", type=int, choices=(16, 24), default=24)
+    inspect = commands.add_parser("inspect-stream", help="analyze an opt-in Windows SSC stream capture")
+    inspect.add_argument("directory", type=Path)
+    inspect.add_argument("--decoder", type=Path, required=True)
     commands.add_parser("self-test")
     args = parser.parse_args()
     if args.command == "generate":
@@ -144,7 +185,9 @@ def main():
         rate, frequency, duration = measure(args.wav)
         print(f"WAV={rate} Hz | tone={frequency:.2f} Hz (expected 1000 Hz) | active={duration:.3f} s (expected 10 s)")
     elif args.command == "probe-wsl":
-        probe_wsl(args.output, args.decoder)
+        probe_wsl(args.output, args.decoder, args.bits)
+    elif args.command == "inspect-stream":
+        inspect_stream(args.directory, args.decoder)
     else:
         frame = b"\xff\xee\x0d\xf3" + bytes(480)
         encoded = bytes(4) + struct.pack("<i", len(frame)) + frame

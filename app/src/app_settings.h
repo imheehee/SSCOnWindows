@@ -7,6 +7,7 @@
 #define APP_SETTINGS_H
 
 #include <string>
+#include <vector>
 #include <cstdint>
 
 class AppSettings {
@@ -44,6 +45,7 @@ public:
 
     /* Debug */
     bool debug_mode = false;
+    bool capture_ssc_probe = false;
 
     /* Bluetooth adapter — Realtek chip type for firmware loading.
      * 0 = auto (works for VID=0x0BDA adapters).
@@ -61,6 +63,7 @@ public:
     /* Last device used (for "Reconnect Last" / auto-connect on start) */
     std::string last_device_mac;
     std::string last_device_name;
+    std::vector<std::string> sm_r190_addresses;
 
 private:
     std::string get_settings_path() const;

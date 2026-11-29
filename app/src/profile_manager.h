@@ -24,11 +24,13 @@ struct ConnectionProfile {
     uint32_t bitrate_kbps = 0; /* 0=auto (from quality), else explicit kbps */
     uint32_t sample_rate = 0;  /* 0=auto, 44100, 48000, 88200, 96000 */
     Ssc48Mode ssc_48_mode = Ssc48Mode::Automatic;
-    uint32_t bit_depth = 0;         /* 0=auto, 16, 24 */
-    std::string capture_mode;       /* "loopback", "virtual" */
-    std::string audio_device_id;    /* WASAPI device ID for virtual mode */
-    std::string audio_device_name;  /* display name */
-    uint32_t audio_buffer_ms = 40;  /* stream pre-roll */
+    uint32_t bit_depth = 0;        /* 0=auto, 16, 24 */
+    std::string capture_mode;      /* "loopback", "virtual" */
+    std::string audio_device_id;   /* WASAPI device ID for virtual mode */
+    std::string audio_device_name; /* display name */
+    uint32_t audio_buffer_ms = 40; /* stream pre-roll */
+    bool confirmed_sm_r190 = false;
+    bool capture_ssc_probe = false;
     bool ssc_native = false;        /* runtime selection from WinUI settings */
     bool auto_switch_device = true; /* auto-switch default for Virtual Device mode */
     std::string link_key;           /* 32-hex persistent link key (empty = not stored) */

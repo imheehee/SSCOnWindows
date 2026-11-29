@@ -335,6 +335,11 @@
                             <CheckBox x:Uid="AutoMuteCheck" x:Name="AutoMuteCheck" Content="Mute speakers while streaming"
                                       ToolTipService.ToolTip="Mutes the Windows render endpoint while streaming. Loopback capture is pre-mix, so the headset audio is unaffected."
                                       Checked="OnAutoMuteChanged" Unchecked="OnAutoMuteChanged" />
+                            <CheckBox x:Name="CloseToTrayCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
+                            <CheckBox x:Name="StartWithWindowsCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
+                            <CheckBox x:Name="StartInTrayCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
+                            <CheckBox x:Name="SscProbeCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
+                            <CheckBox x:Name="SmR190Check" Checked="OnDeviceCompatibility" Unchecked="OnDeviceCompatibility" />
                             <CheckBox x:Uid="AutoConnectCheck" x:Name="AutoConnectCheck"
                                       Content="Auto-connect last device on start"
                                       ToolTipService.ToolTip="Resume the last used device when the app launches (needs the dongle in WinUSB mode)."

@@ -51,6 +51,7 @@ void AppSettings::load() {
 
     /* Debug */
     debug_mode = j.value("debug_mode", debug_mode);
+    capture_ssc_probe = j.value("capture_ssc_probe", capture_ssc_probe);
 
     /* Bluetooth adapter */
     bt_chip_pid = static_cast<uint16_t>(j.value("bt_chip_pid", static_cast<int>(bt_chip_pid)));
@@ -62,6 +63,7 @@ void AppSettings::load() {
     /* Last device */
     last_device_mac = j.value("last_device_mac", last_device_mac);
     last_device_name = j.value("last_device_name", last_device_name);
+    sm_r190_addresses = j.value("sm_r190_addresses", sm_r190_addresses);
 }
 
 void AppSettings::save() const {
@@ -89,6 +91,7 @@ void AppSettings::save() const {
 
     /* Debug */
     j["debug_mode"] = debug_mode;
+    j["capture_ssc_probe"] = capture_ssc_probe;
 
     /* Bluetooth adapter */
     j["bt_chip_pid"] = static_cast<int>(bt_chip_pid);
@@ -100,6 +103,7 @@ void AppSettings::save() const {
     /* Last device */
     j["last_device_mac"] = last_device_mac;
     j["last_device_name"] = last_device_name;
+    j["sm_r190_addresses"] = sm_r190_addresses;
 
     std::ofstream ofs(get_settings_path());
     if (ofs.is_open())

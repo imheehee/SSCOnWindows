@@ -8,6 +8,11 @@
 namespace audio_timing {
 inline constexpr uint64_t stats_interval_ms = 250;
 
+inline float playback_gain(uint32_t percent) {
+    const float fraction = std::min(percent, 100u) / 100.0f;
+    return fraction * fraction;
+}
+
 struct EncodeBucket {
     uint64_t index = 0;
     unsigned count = 0;

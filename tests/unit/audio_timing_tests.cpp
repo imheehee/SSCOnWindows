@@ -114,3 +114,18 @@ TEST_CASE("A negotiated stereo stream repeats mono samples and preserves interle
     CHECK(pair[2] == -8);
     CHECK(pair[3] == 22);
 }
+
+TEST_CASE("Playback volume has a continuous monotonic attenuation curve") {
+    const unsigned percentages[]{0, 1, 5, 10, 25, 50, 75, 100};
+    const double gains[]{0.0, .0001, .0025, .01, .0625, .25, .5625, 1.0};
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto gain = audio_timing::playback_gain(percentages[i]);
+        CHECK(gain == doctest::Approx(gains[i]));
+        int32_t pcm[]{268435456, -268435456};
+        float steady = gain;
+        audio_timing::apply_pcm_gain(pcm, 1, 2, gain, 0.01f, steady);
+        CHECK(double(pcm[0]) / 536870912.0 == doctest::Approx(gains[i] / 2).epsilon(0.00001));
+        CHECK(pcm[0] == -pcm[1]);
+    }
+    CHECK(audio_timing::playback_gain(120) == 1.0f);
+}

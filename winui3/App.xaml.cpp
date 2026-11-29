@@ -21,8 +21,33 @@ namespace winrt::A2DPWBWinUI::implementation
 #endif
     }
 
+    App::~App()
+    {
+        if (instanceMutex_) CloseHandle(instanceMutex_);
+    }
+
     void App::OnLaunched(LaunchActivatedEventArgs const&)
     {
+        instanceMutex_ = CreateMutexW(nullptr, FALSE, L"Local\\SSCOnWindows.WinUI");
+        if (instanceMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
+            HWND existing = nullptr;
+            for (unsigned attempt = 0; attempt < 20 && !existing; ++attempt) {
+                EnumWindows([](HWND hwnd, LPARAM data) -> BOOL {
+                    if (!GetPropW(hwnd, MainWindow::InstanceWindowProperty())) return TRUE;
+                    *reinterpret_cast<HWND *>(data) = hwnd;
+                    return FALSE;
+                }, reinterpret_cast<LPARAM>(&existing));
+                if (!existing) Sleep(50);
+            }
+            if (existing) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(existing, &pid);
+                AllowSetForegroundWindow(pid);
+                PostMessageW(existing, MainWindow::RestoreMessage(), 0, 0);
+            }
+            Exit();
+            return;
+        }
         // Redirect stderr to log file for BTstack/debug output
         std::string logPath = []() {
             char* appdata = nullptr;
@@ -34,7 +59,8 @@ namespace winrt::A2DPWBWinUI::implementation
         }();
         freopen(logPath.c_str(), "w", stderr);
 
-        window = make<MainWindow>();
+        auto main = make_self<MainWindow>();
+        window = main.as<Microsoft::UI::Xaml::Window>();
 
         // Reasonable default size so the right-hand panels aren't clipped
         try {
@@ -42,6 +68,6 @@ namespace winrt::A2DPWBWinUI::implementation
             appWindow.Resize({ 1100, 760 });
         } catch (...) {}
 
-        window.Activate();
+        main->ShowAtLaunch();
     }
 }

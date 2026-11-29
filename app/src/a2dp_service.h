@@ -140,7 +140,7 @@ public:
     /* ---- Device volume (AVRCP absolute volume, drives the headphones) ----
      * 0.0 = mute .. 1.0 = max. Requires an active AVRCP connection. */
     void set_device_volume(float volume);
-    void set_playback_gain(float gain);
+    void set_playback_volume(uint32_t percent);
     float get_device_volume() const;
     uint8_t get_absolute_volume() const; /* 0-127, 0 = unknown */
 

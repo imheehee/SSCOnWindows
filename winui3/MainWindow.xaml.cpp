@@ -8,10 +8,15 @@
 #include "ssc_runtime.h"
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <shellapi.h>
+#include <commctrl.h>
+#include <microsoft.ui.xaml.window.h>
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "advapi32.lib")
 #include <shobjidl.h>
 #include <fstream>
 #include "driver_switch.h"
 #include "ssc_encoder.h"
+#include "codec_policy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -457,6 +462,16 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        CloseToTrayCheck().Content(box_value(UiText(L"Close to notification area", L"닫을 때 시스템 트레이로 숨기기")));
+        StartWithWindowsCheck().Content(box_value(UiText(L"Start with Windows", L"Windows 시작 시 실행")));
+        StartInTrayCheck().Content(box_value(UiText(L"Start in notification area", L"시스템 트레이에서 시작")));
+        SscProbeCheck().Content(box_value(UiText(L"Record first 128 SSC frames for diagnosis", L"진단용 SSC 초기 128프레임 저장")));
+        SscProbeCheck().IsChecked(settings_.capture_ssc_probe);
+        SmR190Check().Content(box_value(UiText(L"Selected device is Galaxy Buds Pro (SM-R190)", L"선택한 장치는 Galaxy Buds Pro(SM-R190)입니다")));
+        CloseToTrayCheck().IsChecked(settings_.minimize_to_tray);
+        StartWithWindowsCheck().IsChecked(settings_.start_with_windows);
+        StartInTrayCheck().IsChecked(settings_.start_minimized);
+        UpdateDeviceCompatibility();
         const auto buffer = std::clamp<uint32_t>(settings_.audio_buffer_ms, 10, 150);
         settings_.audio_buffer_ms = buffer;
         AudioBufferSlider().Value(buffer);
@@ -465,7 +480,7 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.playback_volume_percent = std::min(settings_.playback_volume_percent, 100u);
         VolumeSlider().Value(settings_.playback_volume_percent);
         VolumeValueText().Text(AToW(std::to_string(settings_.playback_volume_percent) + "%"));
-        service_->set_playback_gain(settings_.playback_volume_percent / 100.0f);
+        service_->set_playback_volume(settings_.playback_volume_percent);
         UpdateBufferState();
         A760AutoInitCheck().IsChecked(settings_.a760_auto_init);
         SscEngineCombo().SelectedIndex(settings_.ssc_native ? 1 : 0);
@@ -498,6 +513,9 @@ namespace winrt::A2DPWBWinUI::implementation
                         std::to_string(info.source_sample_rate) + " Hz, " +
                         std::to_string(info.bitrate_kbps) + " kbps");
                 }
+                captured->trayFormat_ = info.codec + " " + std::to_string(info.negotiated_rate) + " Hz " +
+                    std::to_string(info.bitrate_kbps) + " kbps";
+                captured->RefreshTray();
                 captured->CodecText().Text(UiText(L"Codec: ", L"코덱: ") + AToW(info.codec));
                 captured->BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(info.bitrate_kbps) + " kbps"));
                 const auto hz = [](uint32_t rate) { return rate ? std::to_string(rate) + " Hz" : std::string("—"); };
@@ -600,7 +618,7 @@ namespace winrt::A2DPWBWinUI::implementation
             freshness_timer_.Interval(std::chrono::milliseconds(1000));
             freshness_timer_.Tick([this](Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
                                          IInspectable const&) {
-                UpdateFreshness();
+                if (!trayHidden_) UpdateFreshness();
             });
             freshness_timer_.Start();
         }
@@ -618,16 +636,239 @@ namespace winrt::A2DPWBWinUI::implementation
             } else {
                 AppendLog("Auto-connecting to last device " + settings_.last_device_name +
                           " [" + settings_.last_device_mac + "]...");
-                StartStream(settings_.last_device_mac, settings_.last_device_name, "Auto-connect");
+                StartLastAtLaunch();
             }
         }
     }
 
     MainWindow::~MainWindow()
     {
+        if (freshness_timer_) freshness_timer_.Stop();
+        if (startupTimer_) startupTimer_.Stop();
+        if (trayHwnd_) {
+            NOTIFYICONDATAW icon{sizeof(icon)};
+            icon.hWnd = trayHwnd_;
+            icon.uID = 1;
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+            RemovePropW(trayHwnd_, InstanceWindowProperty());
+            RemoveWindowSubclass(trayHwnd_, TrayWindowProc, 1);
+        }
         if (service_) {
             service_->stop_streaming();
         }
+    }
+
+    void MainWindow::ShowAtLaunch()
+    {
+        auto native = this->as<Microsoft::UI::Xaml::Window>().try_as<IWindowNative>();
+        if (native && SUCCEEDED(native->get_WindowHandle(&trayHwnd_)) &&
+            SetWindowSubclass(trayHwnd_, TrayWindowProc, 1, reinterpret_cast<DWORD_PTR>(this))) {
+            SetPropW(trayHwnd_, InstanceWindowProperty(), reinterpret_cast<HANDLE>(1));
+            RefreshTray();
+        } else trayHwnd_ = nullptr;
+        Activate();
+        if (settings_.start_minimized && settings_.minimize_to_tray) HideToTray();
+    }
+
+    void MainWindow::RefreshTray()
+    {
+        if (!trayHwnd_) return;
+        NOTIFYICONDATAW data{sizeof(data)};
+        data.hWnd = trayHwnd_;
+        data.uID = 1;
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = WM_APP + 42;
+        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        std::wstring tooltip = L"SSCOnWindows";
+        if (trayState_ == A2dpService::State::Streaming)
+            tooltip = AToW(settings_.last_device_name + " | " + trayFormat_).c_str();
+        wcsncpy_s(data.szTip, tooltip.c_str(), _TRUNCATE);
+        trayRegistered_ = Shell_NotifyIconW(trayRegistered_ ? NIM_MODIFY : NIM_ADD, &data) != FALSE;
+        if (!trayRegistered_ && trayHidden_) RestoreFromTray();
+    }
+
+    bool MainWindow::HideToTray()
+    {
+        if (!trayRegistered_) RefreshTray();
+        if (!trayRegistered_) return false;
+        trayHidden_ = true;
+        ShowWindow(trayHwnd_, SW_HIDE);
+        return true;
+    }
+
+    void MainWindow::RestoreFromTray()
+    {
+        if (!trayHwnd_) return;
+        trayHidden_ = false;
+        ShowWindow(trayHwnd_, SW_RESTORE);
+        SetForegroundWindow(trayHwnd_);
+        if (!graphStats_.empty()) {
+            const auto last = graphStats_.back();
+            UpdateStats(last, true);
+        }
+        UpdateFreshness();
+    }
+
+    void MainWindow::ShowTrayMenu()
+    {
+        const auto menu = CreatePopupMenu();
+        if (!menu) return;
+        AppendMenuW(menu, MF_STRING, 1, UiText(L"Open SSCOnWindows", L"SSCOnWindows 열기"));
+        const wchar_t *status = trayState_ == A2dpService::State::Streaming ? (IsKorean() ? L"재생 중" : L"Streaming") :
+           trayState_ == A2dpService::State::Connecting || trayState_ == A2dpService::State::Reconnecting ?
+             (IsKorean() ? L"연결 중" : L"Connecting") : trayState_ == A2dpService::State::Error ?
+             (IsKorean() ? L"연결 실패" : L"Connection failed") : (IsKorean() ? L"연결 안 됨" : L"Disconnected");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 2, status);
+        if (trayState_ == A2dpService::State::Streaming) {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 3, AToW(settings_.last_device_name).c_str());
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 4, AToW(trayFormat_).c_str());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (isStreaming_ || settings_.last_device_mac.empty() ? MF_GRAYED : 0), 5,
+                    UiText(L"Connect last device", L"마지막 장치 연결"));
+        AppendMenuW(menu, MF_STRING | (!isStreaming_ ? MF_GRAYED : 0), 6,
+                    UiText(L"Disconnect", L"연결 해제"));
+        AppendMenuW(menu, MF_STRING, 7, (settings_.playback_volume_percent ?
+                    UiText(L"Mute", L"음소거") : UiText(L"Unmute", L"음소거 해제")));
+        AppendMenuW(menu, MF_STRING, 8, UiText(L"Exit", L"완전 종료"));
+        POINT point{};
+        GetCursorPos(&point);
+        SetForegroundWindow(trayHwnd_);
+        const auto command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                            point.x, point.y, 0, trayHwnd_, nullptr);
+        DestroyMenu(menu);
+        PostMessageW(trayHwnd_, WM_NULL, 0, 0);
+        switch (command) {
+        case 1: RestoreFromTray(); break;
+        case 5: StartStream(settings_.last_device_mac, settings_.last_device_name, "Tray connect"); break;
+        case 6: StopStream(); break;
+        case 7: VolumeSlider().Value(settings_.playback_volume_percent ? 0 : muteRestore_); break;
+        case 8: trayExit_ = true; PostMessageW(trayHwnd_, WM_CLOSE, 0, 0); break;
+        }
+    }
+
+    LRESULT CALLBACK MainWindow::TrayWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
+                                                UINT_PTR id, DWORD_PTR context)
+    {
+        auto &self = *reinterpret_cast<MainWindow *>(context);
+        static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        if (message == WM_CLOSE) {
+            if (!self.trayExit_ && self.settings_.minimize_to_tray && self.HideToTray()) return 0;
+            self.trayExit_ = true;
+            if (self.startupTimer_) self.startupTimer_.Stop();
+            if (self.service_) self.service_->stop_streaming_and_wait();
+        }
+        if (message == RestoreMessage()) {
+            self.RestoreFromTray();
+            return 0;
+        }
+        if (message == taskbarCreated) {
+            self.trayRegistered_ = false;
+            self.RefreshTray();
+        }
+        if (message == WM_APP + 42) {
+            if (lp == WM_LBUTTONDBLCLK) self.RestoreFromTray();
+            if (lp == WM_RBUTTONUP) self.ShowTrayMenu();
+            return 0;
+        }
+        if (message == WM_ENDSESSION && wp) {
+            self.trayExit_ = true;
+            if (self.service_) self.service_->stop_streaming_and_wait();
+        }
+        if (message == WM_NCDESTROY) {
+            NOTIFYICONDATAW data{sizeof(data)};
+            data.hWnd = hwnd;
+            data.uID = 1;
+            Shell_NotifyIconW(NIM_DELETE, &data);
+            RemovePropW(hwnd, InstanceWindowProperty());
+            RemoveWindowSubclass(hwnd, TrayWindowProc, id);
+            self.trayHwnd_ = nullptr;
+            self.trayRegistered_ = false;
+        }
+        return DefSubclassProc(hwnd, message, wp, lp);
+    }
+
+    void MainWindow::OnBackgroundSettings(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!uiReady_) return;
+        settings_.minimize_to_tray = CloseToTrayCheck().IsChecked().Value();
+        settings_.start_minimized = StartInTrayCheck().IsChecked().Value();
+        settings_.capture_ssc_probe = SscProbeCheck().IsChecked().Value();
+        const bool startup = StartWithWindowsCheck().IsChecked().Value();
+        if (startup != settings_.start_with_windows) {
+            HKEY key = nullptr;
+            LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                                          0, KEY_SET_VALUE, &key);
+            if (result == ERROR_SUCCESS) {
+                wchar_t executable[32768]{};
+                if (startup) {
+                    const auto length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+                    if (!length || length >= ARRAYSIZE(executable)) result = ERROR_INSUFFICIENT_BUFFER;
+                    else {
+                        const std::wstring command = L"\"" + std::wstring(executable, length) + L"\"";
+                        result = RegSetValueExW(key, L"SSCOnWindows", 0, REG_SZ,
+                            reinterpret_cast<const BYTE *>(command.c_str()),
+                            static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+                    }
+                } else {
+                    result = RegDeleteValueW(key, L"SSCOnWindows");
+                    if (result == ERROR_FILE_NOT_FOUND) result = ERROR_SUCCESS;
+                }
+                RegCloseKey(key);
+            }
+            if (result == ERROR_SUCCESS) settings_.start_with_windows = startup;
+            else {
+                AppendLog(LogTag::Error, "Windows startup registration: " + std::to_string(result));
+                StartWithWindowsCheck().IsChecked(settings_.start_with_windows);
+            }
+        }
+        settings_.save();
+    }
+
+    void MainWindow::UpdateDeviceCompatibility()
+    {
+        const auto address = hasSelectedDevice_ ? selectedDevice_.addr_str : settings_.last_device_mac;
+        bindingCompatibility_ = true;
+        SmR190Check().IsEnabled(!address.empty());
+        SmR190Check().IsChecked(std::find(settings_.sm_r190_addresses.begin(),
+                                        settings_.sm_r190_addresses.end(), address) != settings_.sm_r190_addresses.end());
+        bindingCompatibility_ = false;
+    }
+
+    void MainWindow::OnDeviceCompatibility(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!uiReady_ || bindingCompatibility_) return;
+        const auto address = hasSelectedDevice_ ? selectedDevice_.addr_str : settings_.last_device_mac;
+        if (address.empty()) return;
+        auto &devices = settings_.sm_r190_addresses;
+        const auto existing = std::find(devices.begin(), devices.end(), address);
+        if (SmR190Check().IsChecked().Value()) {
+            if (existing == devices.end()) devices.push_back(address);
+        } else if (existing != devices.end()) devices.erase(existing);
+        settings_.save();
+        MarkAudioSettingsChanged();
+    }
+
+    void MainWindow::StartLastAtLaunch()
+    {
+        startupConnecting_ = true;
+        StartStream(settings_.last_device_mac, settings_.last_device_name, UiText("Auto-connect", "자동 연결"));
+        if (!isStreaming_) startupConnecting_ = false;
+    }
+
+    bool MainWindow::ScheduleStartupRetry()
+    {
+        if (startupRetries_ >= 1 || !settings_.auto_connect_on_start || trayExit_) return false;
+        ++startupRetries_;
+        startupTimer_ = dispatcher_.CreateTimer();
+        startupTimer_.IsRepeating(false);
+        startupTimer_.Interval(std::chrono::seconds(15));
+        startupTimer_.Tick([weak = get_weak()](auto const&, auto const&) {
+            if (auto self = weak.get(); self && !self->isStreaming_ && !self->trayExit_)
+                self->StartLastAtLaunch();
+        });
+        startupTimer_.Start();
+        return true;
     }
 
     void MainWindow::OnScanClick(IInspectable const&, RoutedEventArgs const&)
@@ -669,6 +910,9 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.sample_rate = SelectedSampleRate();
         profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
                               selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
+        profile.confirmed_sm_r190 = std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(),
+                                               profile.device_address) != settings_.sm_r190_addresses.end();
+        profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
@@ -728,6 +972,9 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.sample_rate = SelectedSampleRate();
         profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
                               selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
+        profile.confirmed_sm_r190 = std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(),
+                                               profile.device_address) != settings_.sm_r190_addresses.end();
+        profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
@@ -756,11 +1003,13 @@ namespace winrt::A2DPWBWinUI::implementation
         if (idx >= 0 && idx < (int)devices.size()) {
             selectedDevice_ = devices[idx];
             hasSelectedDevice_ = true;
+            UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(true);
             UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
             AppendLog(LogTag::Data, "Selected: " + selectedDevice_.name);
         } else {
             hasSelectedDevice_ = false;
+            UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(false);
             UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
         }
@@ -876,8 +1125,14 @@ namespace winrt::A2DPWBWinUI::implementation
         int pct = static_cast<int>(e.NewValue());
         if (auto text = VolumeValueText())
             text.Text(AToW(std::to_string(pct) + "%"));
-        settings_.playback_volume_percent = static_cast<uint32_t>(pct);
-        if (service_) service_->set_playback_gain(pct / 100.0f);
+        ApplyPlaybackVolume(static_cast<uint32_t>(pct));
+    }
+
+    void MainWindow::ApplyPlaybackVolume(uint32_t percent)
+    {
+        if (!percent && settings_.playback_volume_percent) muteRestore_ = settings_.playback_volume_percent;
+        settings_.playback_volume_percent = percent;
+        if (service_) service_->set_playback_volume(percent);
         settings_.save();
     }
 
@@ -955,6 +1210,10 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
+        auto &devices = settings_.sm_r190_addresses;
+        if (codec_policy::buds_pro_44k_profile(name) && std::find(devices.begin(), devices.end(), mac) == devices.end())
+            devices.push_back(mac);
+        UpdateDeviceCompatibility();
         settings_.save();
         ReconnectLastButton().IsEnabled(true);
         UpdateStatusDevice(name, mac);
@@ -994,6 +1253,8 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::StopStream()
     {
         if (!service_) return;
+        startupConnecting_ = false;
+        if (startupTimer_) startupTimer_.Stop();
         service_->stop_streaming();
         SetStreamingUi(false);
         AppendLog(LogTag::Ok, "Disconnected.");
@@ -1017,6 +1278,9 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.sample_rate = SelectedSampleRate();
         profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
                               selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
+        profile.confirmed_sm_r190 = std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(),
+                                               profile.device_address) != settings_.sm_r190_addresses.end();
+        profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
@@ -1152,10 +1416,16 @@ namespace winrt::A2DPWBWinUI::implementation
         ShowDriverInstructions(false);
     }
 
-    void MainWindow::UpdateStats(const A2dpService::StreamStats& stats)
+    void MainWindow::UpdateStats(const A2dpService::StreamStats& stats, bool restoring)
     {
         if (!isStreaming_) return;
-        if (!graphStats_.empty() && stats.bucket_index <= graphStats_.back().bucket_index) return;
+        if (!restoring) {
+            if (!graphStats_.empty() && stats.bucket_index <= graphStats_.back().bucket_index) return;
+            graphStats_.push_back(stats);
+            while (graphStats_.front().bucket_index + 240 <= stats.bucket_index) graphStats_.pop_front();
+            last_stats_tick_ = GetTickCount64();
+        }
+        if (trayHidden_) return;
         BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(stats.bitrate_kbps) + " kbps"));
         char buf[128];
         snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
@@ -1229,7 +1499,6 @@ namespace winrt::A2DPWBWinUI::implementation
 
         /* Mark the block fresh again; UpdateFreshness() ages it from here so a
          * dead stats feed cannot masquerade as live numbers. */
-        last_stats_tick_ = GetTickCount64();
         stats_are_fresh_ = true;
         UpdateFreshness();
 
@@ -1243,8 +1512,6 @@ namespace winrt::A2DPWBWinUI::implementation
             (unsigned long long)stats.queue_rejections, (unsigned long long)stats.playout_stalls,
             (unsigned long long)stats.pcm_gaps, (unsigned long long)stats.encoder_errors);
         TransportCountersText().Text(AToW(counters));
-        graphStats_.push_back(stats);
-        while (graphStats_.front().bucket_index + 240 <= stats.bucket_index) graphStats_.pop_front();
         UpdateSparkline();
     }
 
@@ -1336,6 +1603,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateSparkline()
     {
+        if (trayHidden_) return;
         if (!StatsGraph() || !GraphMean() || !GraphPeak() || !GraphBudget() || !GraphMidLine() ||
             !GraphTopTick() || !GraphMidTick()) return;
         const double width = StatsGraph().ActualWidth();
@@ -1388,6 +1656,15 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateUI(const A2dpService::State& state, const std::string& text)
     {
+        trayState_ = state;
+        if (state == A2dpService::State::Streaming) startupConnecting_ = false;
+        if (state == A2dpService::State::Error && startupConnecting_) {
+            startupConnecting_ = false;
+            if (ScheduleStartupRetry()) {
+                AppendLog(LogTag::Warn, UiText("Auto-connect retry in 15 seconds.", "15초 뒤 자동 연결을 한 번 다시 시도합니다."));
+            }
+        }
+        RefreshTray();
         UpdateStatusCard(state, text);
 
         switch (state) {
@@ -1855,7 +2132,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ShowA760Result(std::move(report));
         SetA760Busy(false);
         if (ready && atStartup && settings_.auto_connect_on_start && !settings_.last_device_mac.empty())
-            StartStream(settings_.last_device_mac, settings_.last_device_name, UiText("Auto-connect", "자동 연결"));
+            StartLastAtLaunch();
     }
 
     void MainWindow::OnA760SaveLogClick(IInspectable const&, RoutedEventArgs const&)

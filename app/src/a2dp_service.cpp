@@ -29,6 +29,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <memory>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 #include <mutex>
 #include <windows.h>
@@ -215,7 +217,46 @@ static void convert_f32_to_i32(const float *src, int32_t *dst, uint32_t n) {
  * All conversion, encoding, and sending happens in encode_thread_func. */
 static std::atomic<uint32_t> ring_overflow_count{0};
 static std::atomic<uint64_t> diag_capture_bytes{0};
-static std::atomic<float> playback_gain{1.0f};
+static std::atomic<uint32_t> playback_percent{100};
+static constexpr size_t probe_frame_limit = 128;
+static bool capture_ssc_probe = false;
+
+struct StreamAudioProbe {
+    std::vector<uint8_t> capture, pre, post, ssc;
+    size_t frame_count = 0;
+    uint32_t rate = 0, source_rate = 0, source_channels = 0, source_bits = 0, channels = 0;
+
+    bool collecting() const {
+        return capture_ssc_probe && frame_count < probe_frame_limit;
+    }
+
+    void save(BtStackTransport &transport) const {
+        if (!frame_count) return;
+        try {
+            const auto path = std::filesystem::path(get_config_dir()) /
+                              ("ssc-probe-" + std::to_string(GetTickCount64()));
+            std::filesystem::create_directories(path);
+            const auto write = [&](const char *name, const auto &data) {
+                std::ofstream stream(path / name, std::ios::binary);
+                stream.write(reinterpret_cast<const char *>(data.data()), data.size());
+                stream.close();
+                if (!stream) throw std::runtime_error("audio probe write failed");
+            };
+            write("capture.pcm", capture);
+            write("before-gain.s32le", pre);
+            write("encoder-input.s32le", post);
+            write("encoded.ssc", ssc);
+            std::ofstream meta(path / "format.txt");
+            meta << "capture_rate=" << source_rate << "\ncapture_channels=" << source_channels
+                 << "\ncapture_bits=" << source_bits << "\nencoder_rate=" << rate
+                 << "\nencoder_channels=" << channels << "\nencoder_full_scale=536870912"
+                 << "\nencoder_frames=" << frame_count << "\n";
+            transport.log_audio_diagnostic("SSC audio probe saved: " + path.string());
+        } catch (const std::exception &error) {
+            transport.log_audio_diagnostic(std::string("SSC audio probe failed: ") + error.what());
+        }
+    }
+};
 
 static void service_audio_callback(
     const uint8_t *data, uint32_t frames,
@@ -258,7 +299,16 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     bool pcm_gap_reported = false;
     unsigned initial_frames = 0;
     uint64_t telemetry_bucket = 0;
-    float current_gain = playback_gain.load(std::memory_order_relaxed);
+    float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
+    uint32_t logged_volume = UINT32_MAX;
+    StreamAudioProbe probe;
+    auto *const session_transport = g_ctx.transport.load();
+    if (capture_ssc_probe) {
+        probe.capture.reserve(2 * 1024 * 1024);
+        probe.pre.reserve(probe_frame_limit * 864 * 8);
+        probe.post.reserve(probe_frame_limit * 864 * 8);
+        probe.ssc.reserve(probe_frame_limit * 4096);
+    }
     const auto publish_bucket = [&](uint64_t index, AudioEncoder *encoder, BtStackTransport *transport) {
         if (bucket.index == index) return;
         if (bucket.count && encoder && transport) {
@@ -337,6 +387,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             uint32_t read_bytes = frames * frame_bytes;
             read_buf.resize(read_bytes);
             g_ctx.ring.read(read_buf.data(), read_bytes);
+            if (probe.collecting() && probe.capture.size() + read_bytes <= 2 * 1024 * 1024) {
+                probe.source_rate = sample_rate;
+                probe.source_channels = channels;
+                probe.source_bits = bits_per_sample;
+                probe.capture.insert(probe.capture.end(), read_buf.begin(), read_buf.end());
+            }
             last_pcm_tick = GetTickCount64();
             if (pcm_gap_reported) initial_frames = 0;
             pcm_gap_reported = false;
@@ -447,15 +503,48 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     uint32_t out_size = static_cast<uint32_t>(g_ctx.encode_buffer.size());
                     uint32_t out_frames = 0;
 
-                    const auto target_gain = playback_gain.load(std::memory_order_relaxed);
+                    const auto volume = playback_percent.load(std::memory_order_relaxed);
+                    const auto target_gain = audio_timing::playback_gain(volume);
                     const float step = 1.0f / std::max(1u, encode_sr / 80);
                     auto *frame = combined.data() + offset;
+                    const auto rms = [&](auto *samples) {
+                        double squares = 0;
+                        for (uint32_t i = 0; i < pcm_frames_per_encode * use_channels; ++i) {
+                            const double sample = static_cast<double>(samples[i]) /
+                                                  (bps == 4 ? g_pcm_int32_scale : 32767.0);
+                            squares += sample * sample;
+                        }
+                        return std::sqrt(squares / (pcm_frames_per_encode * use_channels));
+                    };
+                    const bool probe_frame = probe.collecting();
+                    if (probe_frame) {
+                        probe.rate = encode_sr;
+                        probe.channels = use_channels;
+                        probe.pre.insert(probe.pre.end(), frame, frame + bytes_per_encode);
+                    }
+                    const auto frame_rms = [&] {
+                        return bps == 4 ? rms(reinterpret_cast<const int32_t *>(frame)) : rms(reinterpret_cast<const int16_t *>(frame));
+                    };
+                    const bool measure_volume = volume != logged_volume && current_gain == target_gain;
+                    const double before_rms = measure_volume ? frame_rms() : 0;
                     if (bps == 4)
                         audio_timing::apply_pcm_gain(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
                     else
                         audio_timing::apply_pcm_gain(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
 
-                    /* Track encode round-trip (EWMA) */
+                    if (measure_volume) {
+                        char gain_trace[220];
+                        snprintf(gain_trace, sizeof(gain_trace),
+                                 "Volume UI=%u%% PCM gain=%.6f RMS %.8f -> %.8f AVRCP reported=%u/127; no AVRCP command",
+                                 volume, target_gain, before_rms, frame_rms(),
+                                 static_cast<unsigned>(transport->get_absolute_volume()));
+                        transport->log_audio_diagnostic(gain_trace);
+                        logged_volume = volume;
+                    }
+
+                    if (probe_frame) probe.post.insert(probe.post.end(), frame, frame + bytes_per_encode);
+
+                    /* Track encode round-trip */
                     LARGE_INTEGER tsq, tse;
                     QueryPerformanceCounter(&tsq);
 
@@ -463,6 +552,15 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                                               g_ctx.encode_buffer.data(), &out_size, &out_frames);
 
                     QueryPerformanceCounter(&tse);
+                    if (probe_frame) {
+                        ++probe.frame_count;
+                        if (ok && out_size > 0 && out_size <= UINT16_MAX) {
+                            probe.ssc.push_back(static_cast<uint8_t>(out_size));
+                            probe.ssc.push_back(static_cast<uint8_t>(out_size >> 8));
+                            probe.ssc.insert(probe.ssc.end(), g_ctx.encode_buffer.begin(),
+                                             g_ctx.encode_buffer.begin() + out_size);
+                        }
+                    }
                     if (!ok) ++encode_errors;
                     if (initial_frames < 6) {
                         ++initial_frames;
@@ -559,6 +657,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     }
 
     if (avrt_handle) AvRevertMmThreadCharacteristics(avrt_handle);
+    if (session_transport) probe.save(*session_transport);
     return 0;
 }
 
@@ -585,7 +684,7 @@ A2dpService::A2dpService() {
 }
 
 A2dpService::~A2dpService() {
-    stop_streaming();
+    stop_streaming_and_wait();
 }
 
 void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
@@ -679,8 +778,8 @@ void A2dpService::set_stats_callback(StatsCallback cb) {
     }
 }
 
-void A2dpService::set_playback_gain(float gain) {
-    playback_gain.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
+void A2dpService::set_playback_volume(uint32_t percent) {
+    playback_percent.store(std::min(percent, 100u), std::memory_order_relaxed);
 }
 
 void A2dpService::set_device_volume(float volume) {
@@ -1075,18 +1174,13 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
 
     if (bluetooth_busy()) return false;
 
+    // Finish callbacks from the previous session before publishing a new profile.
+    if (worker_thread_.joinable()) worker_thread_.join();
     device_caps_bits_.store(0, std::memory_order_release);
     active_profile_ = profile;
     stop_requested_.store(false);
     running_.store(true);
     notify_state(State::Connecting, L("status.initializing"));
-
-    /* Join any previous thread before creating a new one */
-    if (worker_thread_.joinable()) {
-        fprintf(stderr, "A2dpService: joining previous worker thread\n");
-        fflush(stderr);
-        worker_thread_.join();
-    }
 
     {
         std::lock_guard<std::mutex> lock(ssc_error_mutex_);
@@ -1272,7 +1366,7 @@ void A2dpService::streaming_thread_func_inner() {
     auto raw_caps = transport->get_remote_caps();
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
-    const bool buds_profile = codec_policy::buds_pro_44k_profile(p.device_name);
+    const bool buds_profile = p.confirmed_sm_r190 || codec_policy::buds_pro_44k_profile(p.device_name);
     uint8_t supported_modes = 0;
     if (transport->supports_ssc(44100)) supported_modes |= 1;
     if (!buds_profile) {
@@ -1345,6 +1439,7 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     g_ctx.active_codec = selected_codec;
+    capture_ssc_probe = p.capture_ssc_probe && selected_codec == AudioCodec::SSC;
     LOG_INFO("A2dpService: codec selected: %s (caps: aac=%d sbc=%d ssc=%d)",
              codec_name_for(selected_codec), caps.aac, caps.sbc, caps.ssc);
 

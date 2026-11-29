@@ -17,6 +17,11 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         MainWindow();
         ~MainWindow();
+        void ShowAtLaunch();
+        static const wchar_t *InstanceWindowProperty() { return L"SSCOnWindows.MainWindow"; }
+        static UINT RestoreMessage() { return RegisterWindowMessageW(L"SSCOnWindows.Restore"); }
+        void OnBackgroundSettings(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnDeviceCompatibility(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
         // Event handlers
         void OnScanClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -115,7 +120,27 @@ namespace winrt::A2DPWBWinUI::implementation
         int selectedBitrateKbps_{ 0 };
         bool isStreaming_{ false };
 
-        void UpdateStats(const A2dpService::StreamStats& stats);
+        void UpdateStats(const A2dpService::StreamStats& stats, bool restoring = false);
+        void RefreshTray();
+        bool HideToTray();
+        void RestoreFromTray();
+        void ShowTrayMenu();
+        void ApplyPlaybackVolume(uint32_t percent);
+        bool ScheduleStartupRetry();
+        void StartLastAtLaunch();
+        void UpdateDeviceCompatibility();
+        static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+        HWND trayHwnd_ = nullptr;
+        bool trayRegistered_ = false;
+        bool trayHidden_ = false;
+        bool trayExit_ = false;
+        bool bindingCompatibility_ = false;
+        uint32_t muteRestore_ = 100;
+        unsigned startupRetries_ = 0;
+        bool startupConnecting_ = false;
+        std::string trayFormat_;
+        A2dpService::State trayState_ = A2dpService::State::Idle;
+        Microsoft::UI::Dispatching::DispatcherQueueTimer startupTimer_{nullptr};
         void UpdateFreshness();
         void UpdateDeviceCaps();
         void UpdateSparkline();
