@@ -283,8 +283,8 @@
                                 <ComboBox x:Uid="RateCombo" x:Name="RateCombo" Width="200"
                                           SelectionChanged="OnRateChanged"
                                           ToolTipService.ToolTip="Higher rates improve quality but use more bandwidth. 96 kHz (UHQ) needs a UHQ-capable headset and is upsampled from 48 kHz.">
-                                    <ComboBoxItem x:Uid="SscStandard48Khz" Content="48 kHz Auto" IsSelected="True"
-                                                  ToolTipService.ToolTip="SSC standard 48 kHz" />
+                                    <ComboBoxItem x:Uid="SscStandard48Khz" Content="Auto (best for device)" IsSelected="True"
+                                                  ToolTipService.ToolTip="Select the best available codec and rate when connecting." />
                                     <ComboBoxItem x:Uid="SscUhq96KhzRequires2XSrc" Content="96k"
                                                   ToolTipService.ToolTip="SSC UHQ (96 kHz, requires 2x SRC)" />
                                     <ComboBoxItem Content="44.1 kHz" />

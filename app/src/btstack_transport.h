@@ -144,6 +144,11 @@ public:
     uint32_t negotiated_rate() const {
         return negotiated_rate_.load();
     }
+    bool supports_ssc(uint32_t rate, Ssc48Mode mode = Ssc48Mode::Automatic) const {
+        const auto &seps = remote_caps_.ssc_seps;
+        return codec_policy::select_ssc_endpoint(seps.data(), seps.size(), rate, mode).seid != 0;
+    }
+    void log_audio_diagnostic(const std::string &message);
     uint32_t compatible_capture_rate(AudioCodec codec, uint32_t preferred) const;
     uint32_t negotiated_aac_bitrate() const {
         return aac_bitrate_;
@@ -212,7 +217,7 @@ public:
      * Performs full A2DP reconnect + codec config + stream start.
      * Returns true if streaming was re-established.
      */
-    bool reconnect();
+    bool reconnect(bool start_media = true);
 
     /*
      * Check if a disconnect has occurred since last check.

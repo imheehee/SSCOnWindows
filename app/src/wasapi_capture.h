@@ -47,6 +47,10 @@ public:
 
     /* Stop capturing */
     void stop();
+    bool reset();
+    uint64_t discontinuities() const {
+        return discontinuities_.load();
+    }
 
     /* Get capture format info */
     uint32_t get_mix_container_bits() const {
@@ -79,6 +83,7 @@ public:
 private:
     static DWORD WINAPI capture_thread_proc(LPVOID param);
     void capture_loop();
+    std::atomic<uint64_t> discontinuities_{0};
 
     uint32_t mix_sample_rate_ = 0;
     uint32_t capture_container_bits_ = 0;

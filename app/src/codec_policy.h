@@ -21,6 +21,7 @@
 #include "audio_encoder.h"
 
 #include <cstdint>
+#include <string_view>
 
 namespace codec_policy {
 
@@ -149,6 +150,25 @@ struct SscEndpoint {
     uint8_t seid;
     uint8_t flags;
 };
+
+inline bool buds_pro_44k_profile(std::string_view name) {
+    if (name == "Galaxy Buds Pro" || name == "Galaxy Buds Pro (SM-R190)" || name == "SM-R190") return true;
+    constexpr std::string_view prefix = "Galaxy Buds Pro (";
+    if (name.size() != prefix.size() + 5 || name.substr(0, prefix.size()) != prefix || name.back() != ')')
+        return false;
+    for (char c : name.substr(prefix.size(), 4)) {
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+struct AutomaticSscMode {
+    uint32_t rate;
+    Ssc48Mode mode;
+};
+
+inline constexpr AutomaticSscMode automatic_ssc_modes[]{
+    {96000, Ssc48Mode::Automatic}, {48000, Ssc48Mode::HiFi}, {48000, Ssc48Mode::Standard}, {44100, Ssc48Mode::Automatic}};
 
 struct SscSelection {
     uint8_t seid = 0;

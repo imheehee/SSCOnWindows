@@ -824,6 +824,10 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     return false;
 }
 
+void BtStackTransport::log_audio_diagnostic(const std::string &message) {
+    log_negotiation("%s\n", message.c_str());
+}
+
 uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t preferred) const {
     const uint32_t first = preferred == 44100 ? 44100 : 48000;
     for (auto rate : {first, first == 44100 ? 48000u : 44100u}) {
@@ -1042,7 +1046,7 @@ void BtStackTransport::cancel_pending_waits() {
     SetEvent(static_cast<HANDLE>(cancel_event_));
 }
 
-bool BtStackTransport::reconnect() {
+bool BtStackTransport::reconnect(bool start_media) {
     if (!hci_ready_.load() || !has_remote_addr_) {
         fprintf(stderr, "BTstack: Cannot reconnect — HCI not ready or no stored address\n");
         return false;
@@ -1058,6 +1062,8 @@ bool BtStackTransport::reconnect() {
         disconnect();
         return false;
     }
+
+    if (!start_media) return true;
 
     /* Re-start stream */
     if (!start_stream()) {

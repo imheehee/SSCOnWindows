@@ -99,3 +99,18 @@ TEST_CASE("PCM gain transitions smoothly with identical stereo channel gain") {
     CHECK(samples[7] == 0);
     CHECK(gain == 0);
 }
+
+TEST_CASE("A negotiated stereo stream repeats mono samples and preserves interleaving") {
+    const int16_t mono[]{3, -12, 47};
+    int16_t stereo[6]{};
+    audio_timing::normalize_pcm_channels(mono, stereo, 3, 1, 2);
+    const int16_t expected[]{3, 3, -12, -12, 47, 47};
+    CHECK(std::equal(stereo, stereo + 6, expected));
+    const int32_t surround[]{12, -3, 44, -8, 22, 5};
+    int32_t pair[4]{};
+    audio_timing::normalize_pcm_channels(surround, pair, 2, 3, 2);
+    CHECK(pair[0] == 12);
+    CHECK(pair[1] == -3);
+    CHECK(pair[2] == -8);
+    CHECK(pair[3] == 22);
+}

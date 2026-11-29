@@ -148,3 +148,12 @@ TEST_CASE("SSC selects the SEP advertising the requested mode") {
     CHECK(low.configuration == 0x28);
     CHECK(codec_policy::select_ssc_endpoint(seps, 2, 48000, Ssc48Mode::HiFi).seid == 0);
 }
+
+TEST_CASE("The tested first-generation Buds profile does not affect newer models") {
+    CHECK(codec_policy::buds_pro_44k_profile("SM-R190"));
+    CHECK(codec_policy::buds_pro_44k_profile("Galaxy Buds Pro (34F2)"));
+    CHECK_FALSE(codec_policy::buds_pro_44k_profile("Galaxy Buds2 Pro"));
+    CHECK_FALSE(codec_policy::buds_pro_44k_profile("Galaxy Buds3 Pro"));
+    CHECK(codec_policy::automatic_ssc_modes[0].rate == 96000);
+    CHECK(codec_policy::automatic_ssc_modes[3].rate == 44100);
+}

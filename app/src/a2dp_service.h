@@ -94,6 +94,8 @@ public:
         uint64_t total_sends = 0;
         uint64_t send_fails = 0;
         uint64_t queue_rejections = 0;
+        uint64_t encoder_errors = 0;
+        uint64_t pcm_gaps = 0;
         uint64_t captured_frames = 0;
         uint64_t dropped_frames = 0;
         uint64_t encode_calls = 0;
@@ -116,6 +118,7 @@ public:
         bool sbc = false;
         bool aac = false;
         bool ssc = false;
+        uint8_t supported_ssc_modes = 0;
         bool ssc_uhq = false; /* SSC UHQ2 / 96 kHz capability bit */
         uint8_t ssc_cap = 0;  /* raw SSC capability octet */
     };
@@ -246,7 +249,7 @@ private:
      * after A2DP discovery, read from the UI thread. */
     std::atomic<uint32_t> device_caps_bits_{0};
     std::atomic<uint8_t> device_ssc_cap_{0};
-    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap);
+    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0);
 
     /* ---- Callbacks ---- */
     StateCallback state_cb_;

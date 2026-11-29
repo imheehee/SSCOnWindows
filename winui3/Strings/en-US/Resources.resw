@@ -154,10 +154,10 @@
     <value>Higher rates improve quality but use more bandwidth. 96 kHz (UHQ) needs a UHQ-capable headset and is upsampled from 48 kHz.</value>
   </data>
   <data name="SscStandard48Khz.Content" xml:space="preserve">
-    <value>48 kHz Auto</value>
+    <value>Auto (best for device)</value>
   </data>
   <data name="SscStandard48Khz.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>SSC 48 kHz, prefer HiFi when advertised</value>
+    <value>Select the best available codec and rate when connecting.</value>
   </data>
   <data name="SscUhq96KhzRequires2XSrc.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>SSC UHQ (96 kHz, requires 2x SRC)</value>

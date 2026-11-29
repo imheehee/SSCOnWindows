@@ -318,6 +318,10 @@ void WasapiCapture::stop() {
     fprintf(stderr, "WasapiCapture: Capture stopped\n");
 }
 
+bool WasapiCapture::reset() {
+    return audio_client_ && !running_.load() && SUCCEEDED(audio_client_->Reset());
+}
+
 DWORD WINAPI WasapiCapture::capture_thread_proc(LPVOID param) {
     /* Initialize COM for this thread */
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -380,6 +384,7 @@ void WasapiCapture::capture_loop() {
             }
 
             if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) {
+                discontinuities_.fetch_add(1, std::memory_order_relaxed);
                 static uint32_t disc_count = 0;
                 static DWORD disc_tick = 0;
                 disc_count++;

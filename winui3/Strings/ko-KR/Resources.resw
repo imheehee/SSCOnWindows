@@ -154,10 +154,10 @@
     <value>샘플링 주파수가 높을수록 대역폭을 더 많이 사용합니다. 96 kHz(UHQ)는 48 kHz를 업샘플링하며 UHQ를 지원하는 헤드셋이 필요합니다.</value>
   </data>
   <data name="SscStandard48Khz.Content" xml:space="preserve">
-    <value>48 kHz 자동</value>
+    <value>자동 (장치별 최적 설정)</value>
   </data>
   <data name="SscStandard48Khz.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>SSC 48 kHz, 헤드셋이 광고한 HiFi 우선</value>
+    <value>연결할 때 장치에 맞는 코덱과 주파수를 선택합니다.</value>
   </data>
   <data name="SscUhq96KhzRequires2XSrc.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>SSC UHQ(96 kHz, 2배 샘플링 변환 필요)</value>

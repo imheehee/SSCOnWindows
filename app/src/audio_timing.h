@@ -25,6 +25,14 @@ struct EncodeBucket {
 };
 
 template <class Sample>
+void normalize_pcm_channels(const Sample *source, Sample *output, uint32_t frames,
+                            uint32_t source_channels, uint32_t output_channels) {
+    for (uint32_t frame = 0; frame < frames; ++frame)
+        for (uint32_t channel = 0; channel < output_channels; ++channel)
+            *output++ = source[frame * source_channels + std::min(channel, source_channels - 1)];
+}
+
+template <class Sample>
 void apply_pcm_gain(Sample *samples, uint32_t frames, uint32_t channels, float target,
                     float step, float &gain) {
     if (target == 1.0f && gain == 1.0f) return;

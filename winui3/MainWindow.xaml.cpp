@@ -503,7 +503,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 const auto hz = [](uint32_t rate) { return rate ? std::to_string(rate) + " Hz" : std::string("—"); };
                 captured->SampleRateText().Text(UiText(L"Negotiated: ", L"협상: ") + AToW(hz(info.negotiated_rate)));
                 const auto rates = std::string(UiText("Requested / Windows mix / capture / encoder: ", "설정 / Windows 믹스 / 캡처 / 인코더: ")) +
-                    hz(info.requested_rate) + " / " + hz(info.mix_rate) + " / " + hz(info.source_sample_rate) + " / " + hz(info.sample_rate);
+                    (info.requested_rate ? hz(info.requested_rate) : UiText("Auto", "자동")) + " / " + hz(info.mix_rate) + " / " + hz(info.source_sample_rate) + " / " + hz(info.sample_rate);
                 char format[256];
                 snprintf(format, sizeof(format), UiText(
                     "Windows mix %s %u valid bits / %u-bit container | capture/mix %.6f | %u samples/channel per encode",
@@ -769,7 +769,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnCodecChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedCodecIndex_ = CodecCombo().SelectedIndex();
-        if (uiReady_) { UpdateBitDepthForCodec(); MarkAudioSettingsChanged(); }
+        if (uiReady_) { UpdateBitDepthForCodec(); UpdateDeviceCaps(); MarkAudioSettingsChanged(); }
     }
 
     void MainWindow::OnQualityChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
@@ -798,7 +798,8 @@ namespace winrt::A2DPWBWinUI::implementation
         switch (selectedRateIndex_) {
         case 1: return 96000;
         case 2: return 44100;
-        default: return 48000;
+        case 3: case 4: return 48000;
+        default: return 0;
         }
     }
 
@@ -1155,6 +1156,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!isStreaming_) return;
         if (!graphStats_.empty() && stats.bucket_index <= graphStats_.back().bucket_index) return;
+        BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(stats.bitrate_kbps) + " kbps"));
         char buf[128];
         snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
         LatencyText().Text(AToW(buf));
@@ -1235,10 +1237,11 @@ namespace winrt::A2DPWBWinUI::implementation
 
         char counters[320];
         snprintf(counters, sizeof(counters), UiText(
-            "Dropped PCM frames %llu · send errors %llu · queue rejections %llu · playout delays %llu",
-            "PCM 손실 %llu프레임 · 전송 오류 %llu회 · 대기열 거부 %llu회 · 전송 지연 %llu회"),
+            "Dropped PCM frames %llu · send errors %llu · queue rejections %llu · playout delays %llu · PCM gaps %llu · encoder errors %llu",
+            "PCM 손실 %llu프레임 · 전송 오류 %llu회 · 대기열 거부 %llu회 · 전송 지연 %llu회 · PCM 공급 중단 %llu회 · 인코더 오류 %llu회"),
             (unsigned long long)stats.dropped_frames, (unsigned long long)stats.send_fails,
-            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.playout_stalls);
+            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.playout_stalls,
+            (unsigned long long)stats.pcm_gaps, (unsigned long long)stats.encoder_errors);
         TransportCountersText().Text(AToW(counters));
         graphStats_.push_back(stats);
         while (graphStats_.front().bucket_index + 240 <= stats.bucket_index) graphStats_.pop_front();
@@ -1280,8 +1283,16 @@ namespace winrt::A2DPWBWinUI::implementation
      * than rendering an all-false list. */
     void MainWindow::UpdateDeviceCaps()
     {
-        auto caps = service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
+        auto caps = isStreaming_ && service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
+        const bool ssc_options = selectedCodecIndex_ == 0;
+        for (uint32_t index = 1; index <= 4; ++index) {
+            const uint8_t flag = index == 1 ? 8 : index == 2 ? 1 : index == 3 ? 2 : 4;
+            const bool enabled = !ssc_options ? index == 2 || index == 3 :
+                                 !caps.known || (caps.supported_ssc_modes & flag);
+            RateCombo().Items().GetAt(index).as<ComboBoxItem>().IsEnabled(enabled);
+        }
         if (!caps.known) {
+            DeviceCapsHintText().Text(L"");
             DeviceCapsText().Text(UiText(L"Not known until connected.", L"장치를 연결하면 확인할 수 있습니다."));
             return;
         }
@@ -1302,18 +1313,10 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         DeviceCapsText().Text(AToW(text));
 
-        /* UHQ gets its own line because it is the one capability whose absence
-         * silently produces silence: the app then keeps the stream at 48 kHz. */
-        std::string uhq;
-        if (!caps.ssc) {
-            uhq = "UHQ 96 kHz: not applicable (this headset does not offer SSC).";
-        } else if (caps.ssc_uhq) {
-            uhq = "UHQ 96 kHz: supported - 96k can be selected in Audio settings.";
-        } else {
-            uhq = "UHQ 96 kHz: not advertised by this headset - the stream stays at 48 kHz. "
-                  "Selecting 96k anyway produces silence, so the app falls back automatically.";
-        }
-        DeviceCapsHintText().Text(AToW(uhq));
+        DeviceCapsHintText().Text(caps.ssc
+            ? UiText(L"Unavailable SSC rates are disabled based on headset capabilities and compatibility.",
+                     L"헤드셋의 지원 정보와 호환성에 따라 사용할 수 없는 SSC 항목을 비활성화했습니다.")
+            : UiText(L"This headset did not advertise SSC.", L"이 헤드셋은 SSC 지원을 광고하지 않았습니다."));
     }
 
     void MainWindow::ResetStatistics()
