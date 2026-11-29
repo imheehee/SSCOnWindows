@@ -104,7 +104,7 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content "dist\SSCOnWindows-win-x64.zip.sha256" -Encoding ascii
 
-      - name: Package and test Portable WinUI with native SSC
+      - name: Package Portable WinUI and test its native SSC core
         shell: pwsh
         run: |
           $dist = 'dist\SSCOnWindows-0.2.0'
@@ -122,13 +122,19 @@ jobs:
           # Use an empty roaming directory to detect accidental installed-mode writes.
           $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC isolated roaming'
           New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
-          $process = Start-Process "$extract\SSCOnWindows.exe" -ArgumentList '--portable-check' -WorkingDirectory $extract -PassThru
+          # Exercise the same Windows core and native DLL in the extracted directory,
+          # without depending on a graphical desktop for the CI process.
+          $probe = Join-Path $extract 'portable-smoke.exe'
+          Copy-Item "$dist\wx\SSCOnWindows-0.2.0.exe" $probe
+          $log = Join-Path $env:RUNNER_TEMP 'ssc-portable-check.txt'
+          $errorLog = Join-Path $env:RUNNER_TEMP 'ssc-portable-check-error.txt'
+          $process = Start-Process $probe -ArgumentList '--portable-check' -WorkingDirectory $extract -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
           if (!$process.WaitForExit(45000)) {
             Stop-Process -Id $process.Id -Force
-            throw 'Portable WinUI startup timed out'
+            throw 'Portable core test timed out'
           }
-          if ($process.ExitCode -ne 0 -or
-              (Get-Content "$extract\Data\portable-check.txt" -Raw).Trim() -ne 'PORTABLE_NATIVE_OK') {
+          Get-Content $log, $errorLog
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $log -SimpleMatch 'PORTABLE_NATIVE_OK' -Quiet)) {
             throw "Portable native self-test failed (exit $($process.ExitCode))"
           }
           $settings = Get-Content "$extract\Data\settings.json" -Raw | ConvertFrom-Json

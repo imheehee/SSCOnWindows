@@ -37,6 +37,8 @@
 #include "btstack_transport.h"
 #include "bt_adapter_enum.h"
 #include "a760_diagnostics.h"
+#include "app_settings.h"
+#include "ssc_runtime.h"
 #include "config_path.h"
 #include "resampler.h"
 #include "console_style.h"
@@ -908,6 +910,22 @@ int main(int argc, char *argv[]) {
     bool start_minimized = false;
     bool no_color = false;
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--portable-check") == 0) {
+            try {
+                if (!is_portable()) return 2;
+                AppSettings settings;
+                settings.load();
+                if (!settings.ssc_experimental_native || !settings.a760_auto_init ||
+                    !ssc_native_self_test(44100) || !ssc_native_self_test(48000))
+                    return 3;
+                settings.save();
+                puts("PORTABLE_NATIVE_OK");
+                return 0;
+            } catch (const std::exception &e) {
+                fprintf(stderr, "Portable check: %s\n", e.what());
+                return 4;
+            }
+        }
         if (strcmp(argv[i], "--diagnose-a760") == 0) {
             puts(diagnose_a760().c_str());
             return 0;
