@@ -7,6 +7,13 @@ Stream Windows system audio to Samsung Galaxy Buds over **Samsung Scalable Codec
 
 ---
 
+## Windows 11 x64 downloads
+
+The `SSCOnWindows-win-x64` Actions artifact contains the Inno Setup installer, portable ZIP,
+and SHA-256 checksums. See the [Korean installation and recovery guide](docs/ko/install-windows.md)
+for A760, WSL2, and first-run setup. The WinUI encoder menu also has an optional BSD-licensed
+Windows native experiment for standard 44.1/48 kHz SSC at 192 kbps.
+
 ## What this is
 
 Windows' built-in Bluetooth stack cannot stream over SSC. This project bypasses it entirely:

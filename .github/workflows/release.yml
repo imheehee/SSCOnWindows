@@ -138,8 +138,15 @@ jobs:
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          choco install innosetup --version=6.4.3 --allow-downgrade --yes --no-progress
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path $iscc)) { throw 'Inno Setup installation failed' }
+          if (!(Test-Path $iscc)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $installer
+            if ((Get-FileHash $installer).Hash -ne 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b') {
+              throw 'Inno Setup installer SHA-256 mismatch'
+            }
+            $process = Start-Process $installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -Wait -PassThru
+            if ($process.ExitCode -ne 0 -or !(Test-Path $iscc)) { throw 'Inno Setup installation failed' }
+          }
           & $iscc "/DStageDir=$PWD\dist\SSCOnWindows-0.2.0" "/O$PWD\dist" installer/SSCOnWindows.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
           ./installer/smoke.ps1 dist/SSCOnWindows-Setup-x64.exe

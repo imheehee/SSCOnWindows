@@ -1425,6 +1425,21 @@ namespace winrt::A2DPWBWinUI::implementation
                 else RunA760Diagnostics();
                 break;
             case 3: {
+                if (sscBusy_ || a760Busy_ || service_->bluetooth_busy()) break;
+                SetSscBusy(true);
+                SscResult().Text(UiText(L"Checking WSL2…", L"WSL2 상태를 확인하고 있습니다…"));
+                winrt::apartment_context ui;
+                co_await winrt::resume_background();
+                std::string report;
+                try {
+                    report = ssc_diagnose(false);
+                } catch (...) {
+                    report = "SSC_DEP_WSL2";
+                }
+                co_await ui;
+                SetSscBusy(false);
+                SscResult().Text(AToW(ExplainSsc(report, false)));
+                if (report.find("SSC_DEP_WSL2") == std::string::npos) break;
                 ContentDialog approval;
                 approval.Title(box_value(UiText(L"Install WSL2 and Ubuntu", L"WSL2 및 Ubuntu 설치")));
                 approval.Content(box_value(UiText(L"Windows may ask for administrator approval and a restart. After installation, launch Ubuntu once to create a Linux user.",
@@ -1440,14 +1455,18 @@ namespace winrt::A2DPWBWinUI::implementation
                     RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\Microsoft\Windows\CurrentVersion\RunOnce",
                         0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
                     const std::wstring command = L"\"" + std::wstring(executable, length) + L"\" --resume-setup";
-                    RegSetValueExW(key, L"SSCOnWindows.SetupResume", 0, REG_SZ,
-                        reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+                    if (RegSetValueExW(key, L"SSCOnWindows.SetupResume", 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) {
+                        AppendLog(LogTag::Warn, UiText("Reopen SSCOnWindows after reboot to continue setup.", "재부팅 후 SSCOnWindows를 다시 열어 설정을 이어가세요."));
+                    }
                     if (reinterpret_cast<INT_PTR>(ShellExecuteW(trayHwnd_, L"runas", L"wsl.exe",
                         L"--install -d Ubuntu --no-launch", nullptr, SW_SHOWNORMAL)) <= 32) {
                         RegDeleteValueW(key, L"SSCOnWindows.SetupResume");
                         AppendLog(LogTag::Warn, UiText("Could not start WSL installation.", "WSL 설치를 시작하지 못했습니다."));
                     }
                     RegCloseKey(key);
+                } else {
+                    AppendLog(LogTag::Error, UiText("Windows setup resume could not be registered.", "Windows 설정 재개를 등록하지 못했습니다."));
                 }
                 break;
             }
