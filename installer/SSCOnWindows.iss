@@ -103,9 +103,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir, FirmwareDir: String;
 begin
-  if CurUninstallStep = usPostUninstall then begin
+  if CurUninstallStep = usUninstall then begin
     RemoveOwnRunEntry;
     RemoveOwnResumeEntry;
+  end;
+  if CurUninstallStep = usPostUninstall then begin
     if not UninstallSilent then begin
       DataDir := ExpandConstant('{userappdata}\A2DPWB');
       FirmwareDir := AddBackslash(DataDir) + 'a760-firmware';

@@ -48,8 +48,16 @@ try {
     if (!(Test-Path -LiteralPath $exe)) { throw 'Reinstall did not restore the executable' }
     Assert-UserData
     Invoke-Checked (Join-Path $install 'unins000.exe') '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-    if (Test-Path -LiteralPath $exe) { throw 'Uninstall left executable behind' }
-    if ((Get-ItemProperty -Path $key).PSObject.Properties['SSCOnWindows']) { throw 'Uninstall left startup registration behind' }
+    # Inno's uninstaller can continue in a temporary child after the launcher exits.
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $appPresent = Test-Path -LiteralPath $exe
+        $startupPresent = (Get-ItemProperty -Path $key).PSObject.Properties['SSCOnWindows']
+        if (!$appPresent -and !$startupPresent) { break }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($appPresent) { throw 'Uninstall left executable behind' }
+    if ($startupPresent) { throw "Uninstall left startup registration behind: $($startupPresent.Value)" }
     Assert-UserData
 } finally {
     if ($created.Count) { Remove-Item -LiteralPath $created -ErrorAction SilentlyContinue }
