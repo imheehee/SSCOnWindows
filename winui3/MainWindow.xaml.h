@@ -17,7 +17,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         MainWindow();
         ~MainWindow();
-        void ShowAtLaunch(HWND hwnd);
+        void ShowAtLaunch(HWND hwnd, bool startInTray, bool resumeSetup);
         static const wchar_t *InstanceWindowProperty() { return L"SSCOnWindows.MainWindow"; }
         static UINT RestoreMessage() { return RegisterWindowMessageW(L"SSCOnWindows.Restore"); }
         void OnBackgroundSettings(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -93,14 +93,15 @@ namespace winrt::A2DPWBWinUI::implementation
         void StopStream();
         void SetStreamingUi(bool streaming);
         void RememberLastDevice(const std::string& mac, const std::string& name);
+        winrt::fire_and_forget ShowFirstRun();
         void ShowSetupGuide();
         void ShowDriverInstructions(bool enable_winusb);
 
         winrt::fire_and_forget RunSscCheck(bool selfTest);
-        winrt::fire_and_forget InstallSscEncoder();
+        winrt::fire_and_forget InstallSscEncoder(bool fromAdb = false);
         void SetSscBusy(bool busy);
         bool sscBusy_{ false };
-        winrt::fire_and_forget VerifyA760Firmware(std::filesystem::path directory);
+        winrt::fire_and_forget VerifyA760Firmware(std::filesystem::path directory, bool offerInitialization = false);
         winrt::fire_and_forget InitializeA760(bool atStartup = false);
         std::string diagnostic_log_;
         void SetA760Busy(bool busy);

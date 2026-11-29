@@ -1590,6 +1590,7 @@ void A2dpService::streaming_thread_func_inner() {
     case AudioCodec::SSC: {
         auto ssc = std::make_unique<SscEncoder>();
         ssc->set_native_daemon(p.ssc_native);
+        ssc->set_experimental_native(p.ssc_experimental_native);
         ssc->set_bitrate_policy(p.ssc_bitrate_mode, p.ssc_experimental_bitrate && !buds_profile);
         ssc->set_legacy_mode(codec_policy::ssc_legacy_mode(transport->ssc_config()));
         ssc->set_peer_bitrate_limited(encode_sr != 96000 && !(transport->ssc_config() & codec_policy::SSC_LIMITED));

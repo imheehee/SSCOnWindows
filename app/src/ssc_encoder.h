@@ -80,6 +80,10 @@ public:
         native_daemon_ = enabled;
     }
 
+    void set_experimental_native(bool enabled) {
+        experimental_native_ = enabled;
+    }
+
     /* Watchdog: restart the daemon and reconnect after a transport
      * failure. Internally triggered on encode() failures and rate-limited
      * (5 s cooldown). Public for diagnostics/telemetry. */
@@ -98,6 +102,7 @@ public:
 private:
     std::string last_error_;
     bool initialized_ = false;
+    bool experimental_native_ = false;
     bool native_daemon_ = false;
     uint32_t bitrate_kbps_ = 0;
     bool peer_bitrate_limited_ = false;

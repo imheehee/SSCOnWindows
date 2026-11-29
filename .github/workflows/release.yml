@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Windows x64 ZIP
+    name: Build Windows x64 ZIP and installer
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +44,17 @@ jobs:
       - name: Build CLI (SSCOnWindows-0.2.0.exe; includes wxWidgets FetchContent)
         shell: pwsh
         run: cmake --build build_msvc --config Release --target A2DPWB -j 2
+
+      - name: Build native SSC experiment and run reference conformance
+        shell: pwsh
+        run: |
+          cmake -S experiments/ssc-native -B build_ssc_native -G "Visual Studio 18 2026" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build_ssc_native --config Release -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build_ssc_native -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build_ssc_native --config Release --prefix dist/native-ssc
 
       - name: Stage release payload (no proprietary blob / firmware)
         shell: pwsh
@@ -77,7 +88,9 @@ jobs:
             Remove-Item -Force
           Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md $dist
           Copy-Item docs/setup.md, docs/compatibility.md "$dist\docs"
-          Copy-Item docs/ko/setup.md "$dist\docs\ko"
+          Copy-Item docs/ko/setup.md, docs/ko/install-windows.md "$dist\docs\ko"
+          Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
+          Copy-Item dist/native-ssc/licenses "$dist" -Recurse
           New-Item -ItemType Directory -Force -Path "$dist\tools\ssc_payload\build_blob", "$dist\tools\ssc_daemon" | Out-Null
           Copy-Item tools/ssc_setup.ps1, tools/ssc_tone.py "$dist\tools"
           foreach ($file in 'sscblobd.c', 'ssc_blob_helper', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so') {
@@ -86,16 +99,16 @@ jobs:
           Copy-Item tools/ssc_daemon/sscblobd.py, tools/ssc_daemon/qiling_patches.py "$dist\tools\ssc_daemon"
           if (Get-ChildItem $dist -Recurse -File -Filter 'libScalable_Encoder.so') { throw 'Samsung encoder must not be included.' }
           Copy-Item tools/a760_firmware.py "$dist\tools"
-          Compress-Archive -Path "$dist\*" -DestinationPath "dist\SSCOnWindows-0.2.0.zip" -Force
-          Get-FileHash "dist\SSCOnWindows-0.2.0.zip" -Algorithm SHA256 |
+          Compress-Archive -Path "$dist\*" -DestinationPath "dist\SSCOnWindows-win-x64.zip" -Force
+          Get-FileHash "dist\SSCOnWindows-win-x64.zip" -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
-            Set-Content "dist\SSCOnWindows-0.2.0.zip.sha256" -Encoding ascii
+            Set-Content "dist\SSCOnWindows-win-x64.zip.sha256" -Encoding ascii
 
       - name: Smoke test extracted x64 bundle
         shell: pwsh
         run: |
           $extract = Join-Path $env:RUNNER_TEMP 'ssc-extracted'
-          Expand-Archive 'dist\SSCOnWindows-0.2.0.zip' $extract -Force
+          Expand-Archive 'dist\SSCOnWindows-win-x64.zip' $extract -Force
           $exe = Join-Path $extract 'wx\SSCOnWindows-0.2.0.exe'
           $log = Join-Path $env:RUNNER_TEMP 'ssc-cli-help.txt'
           $process = Start-Process $exe -ArgumentList '--cli', '-h' -PassThru -RedirectStandardOutput $log
@@ -121,12 +134,27 @@ jobs:
             throw "Unexpected A760 diagnostic result. Exit code: $($process.ExitCode)"
           }
 
+      - name: Build and test Inno Setup package
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          choco install innosetup --version=6.4.3 --allow-downgrade --yes --no-progress
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $iscc)) { throw 'Inno Setup installation failed' }
+          & $iscc "/DStageDir=$PWD\dist\SSCOnWindows-0.2.0" "/O$PWD\dist" installer/SSCOnWindows.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
+          ./installer/smoke.ps1 dist/SSCOnWindows-Setup-x64.exe
+          Get-FileHash dist/SSCOnWindows-Setup-x64.exe, dist/SSCOnWindows-win-x64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ascii
+
       - uses: actions/upload-artifact@v4
         with:
           name: SSCOnWindows-win-x64
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/SSCOnWindows-Setup-x64.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
@@ -147,7 +175,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$env:RELEASE_TAG" "dist/SSCOnWindows-0.2.0.zip" "dist/SSCOnWindows-0.2.0.zip.sha256" `
+          gh release create "$env:RELEASE_TAG" "dist/SSCOnWindows-win-x64.zip" "dist/SSCOnWindows-Setup-x64.exe" "dist/SHA256SUMS.txt" `
             --repo "$env:GITHUB_REPOSITORY" --draft `
             --title "SSC On Windows $env:RELEASE_TAG" `
             --notes "Windows x64 binaries and runtime dependencies. See docs/compatibility.md for firmware and driver setup."

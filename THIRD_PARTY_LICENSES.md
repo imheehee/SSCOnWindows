@@ -210,3 +210,11 @@ License**. See [`LICENSE`](LICENSE) for the full text.
 | Samsung SSC blob | Proprietary | **Check** | Not MIT; redistribution may be restricted |
 | Qiling | GPL-2.0 | Separate process | Not linked; do not bundle unless complying with GPL |
 | Windows App SDK / Windows SDK | Proprietary | Yes (system library) | Platform dependency |
+
+### Optional Windows native SSC experiment
+
+The optional `ssc_native_experimental.dll` is built from
+[WillyBilly06/samsung-ssc-encoder](https://github.com/WillyBilly06/samsung-ssc-encoder/tree/94f1896f1b80830554b0cc8deec47ab04130e19f)
+under BSD-3-Clause. The distributor includes the full upstream license at
+`licenses/samsung-ssc-encoder.txt`. The upstream reference decoder is used
+for conformance testing only.

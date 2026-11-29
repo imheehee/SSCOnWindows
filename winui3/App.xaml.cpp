@@ -2,6 +2,7 @@
 #include "App.xaml.h"
 #include "MainWindow.xaml.h"
 #include <microsoft.ui.xaml.window.h>
+#include <shellapi.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -29,6 +30,16 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void App::OnLaunched(LaunchActivatedEventArgs const&)
     {
+        bool startInTray = false;
+        bool resumeSetup = false;
+        int argumentCount = 0;
+        if (auto arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
+            for (int i = 1; i < argumentCount; ++i) {
+                startInTray |= wcscmp(arguments[i], L"--start-in-tray") == 0;
+                resumeSetup |= wcscmp(arguments[i], L"--resume-setup") == 0;
+            }
+            LocalFree(arguments);
+        }
         instanceMutex_ = CreateMutexW(nullptr, FALSE, L"Local\\SSCOnWindows.WinUI");
         if (instanceMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
             HWND existing = nullptr;
@@ -71,6 +82,6 @@ namespace winrt::A2DPWBWinUI::implementation
 
         HWND hwnd = nullptr;
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
-        main->ShowAtLaunch(hwnd);
+        main->ShowAtLaunch(hwnd, startInTray, resumeSetup);
     }
 }

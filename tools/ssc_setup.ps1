@@ -1,10 +1,34 @@
 # SPDX-License-Identifier: MIT
 param(
     [Parameter(Mandatory)][ValidateSet('WSL2', 'Qiling')][string]$Engine,
-    [Parameter(Mandatory)][string]$Blob,
+    [string]$Blob,
+    [switch]$ImportFromAdb,
     [string]$Rootfs
 )
 $ErrorActionPreference = 'Stop'
+$adbTemp = $null
+try {
+if ($ImportFromAdb) {
+    if ($Blob) { throw 'Choose either a local file or ADB import.' }
+    if (!(Get-Command adb.exe -ErrorAction SilentlyContinue)) {
+        throw 'Install the official Android SDK Platform-Tools and put adb.exe on PATH.'
+    }
+    if ((Read-Host 'Import libScalable_Encoder.so from your own USB-debugging-authorized phone? [y/N]') -notmatch '^[yY]$') { return }
+    $devices = @(adb.exe -d get-state 2>$null)
+    if ($LASTEXITCODE -ne 0 -or ($devices -join '').Trim() -ne 'device') {
+        throw 'Connect exactly one phone over USB and approve its ADB authorization prompt.'
+    }
+    $adbTemp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+    New-Item -ItemType Directory -Path $adbTemp | Out-Null
+    $Blob = Join-Path $adbTemp 'libScalable_Encoder.so'
+    $copied = $false
+    foreach ($remote in '/vendor/lib64/libScalable_Encoder.so', '/system/lib64/libScalable_Encoder.so', '/system_ext/lib64/libScalable_Encoder.so', '/product/lib64/libScalable_Encoder.so') {
+        & adb.exe -d pull $remote $Blob
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Blob -PathType Leaf)) { $copied = $true; break }
+    }
+    if (!$copied) { throw 'The encoder was not accessible at the supported paths. Register a legally acquired local copy.' }
+}
+if (!$Blob) { throw 'Select libScalable_Encoder.so or use ADB import.' }
 $blobPath = (Get-Item -LiteralPath $Blob).FullName
 if ([IO.Path]::GetFileName($blobPath) -cne 'libScalable_Encoder.so') {
     throw 'Choose libScalable_Encoder.so from your own device image.'
@@ -20,6 +44,8 @@ try {
 } finally {
     $stream.Dispose()
 }
+$expectedHash = (Get-FileHash -LiteralPath $blobPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "Encoder SHA-256: $expectedHash"
 if ((Read-Host 'Install/replace only the SSC encoder and daemon assets for this user? [y/N]') -notmatch '^[yY]$') {
     return
 }
@@ -58,7 +84,17 @@ if ($Engine -eq 'Qiling') {
     foreach ($file in 'sscblobd.py','qiling_patches.py') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ssc_daemon\$file") -Destination $native -Force
     }
-    Copy-Item -LiteralPath $blobPath -Destination (Join-Path $blobDir 'libScalable_Encoder.so') -Force
+    $installedBlob = Join-Path $blobDir 'libScalable_Encoder.so'
+    $pendingBlob = "$installedBlob.$([guid]::NewGuid()).tmp"
+    try {
+        Copy-Item -LiteralPath $blobPath -Destination $pendingBlob
+        if ((Get-FileHash -LiteralPath $pendingBlob -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw 'Encoder SHA-256 mismatch after copy.'
+        }
+        Move-Item -LiteralPath $pendingBlob -Destination $installedBlob -Force
+    } finally {
+        Remove-Item -LiteralPath $pendingBlob -ErrorAction SilentlyContinue
+    }
     & py -3.14 (Join-Path $native 'sscblobd.py') --check-managed
     if ($LASTEXITCODE -ne 0) { throw 'Qiling could not import the managed daemon.' }
     Write-Host "Qiling installed at $native. Run the SSC self-test in WinUI."
@@ -94,16 +130,23 @@ for file in ssc_blob_helper libc.so libdl.so liblog.so libm.so; do
 done
 gcc -O2 -o "$target/sscblobd" "$payload/sscblobd.c"
 "$target/sscblobd" --check-managed
-install -m 644 "$blob" "$HOME/ssc/blob/libScalable_Encoder.so"
+pending=$(mktemp "$HOME/ssc/blob/.encoder.XXXXXX")
+trap 'rm -f -- "$pending"' EXIT
+install -m 644 "$blob" "$pending"
+printf '%s  %s\n' "$3" "$pending" | sha256sum -c -
+mv -f -- "$pending" "$HOME/ssc/blob/libScalable_Encoder.so"
 '@
     [IO.File]::WriteAllText($tmp, ($script -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
     $linuxScript = (& wsl.exe @wsl --exec wslpath -a $tmp | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or !$linuxScript) { throw 'Could not map the setup temp file into WSL.' }
     $encodedPayload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
     $encodedBlob = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($blobPath))
-    & wsl.exe @wsl --exec bash $linuxScript $encodedPayload $encodedBlob
+    & wsl.exe @wsl --exec bash $linuxScript $encodedPayload $encodedBlob $expectedHash
     if ($LASTEXITCODE -ne 0) { throw 'WSL setup failed. See the command output above.' }
 } finally {
     Remove-Item -LiteralPath $tmp -Force
 }
 Write-Host 'Installed in ~/ssc/blob and ~/ssc/openssc/build_blob. Run the SSC self-test in WinUI.'
+} finally {
+    if ($adbTemp) { Remove-Item -LiteralPath $adbTemp -Recurse -Force }
+}

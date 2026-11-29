@@ -491,7 +491,8 @@ namespace winrt::A2DPWBWinUI::implementation
         service_->set_playback_volume(settings_.playback_volume_percent);
         UpdateBufferState();
         A760AutoInitCheck().IsChecked(settings_.a760_auto_init);
-        SscEngineCombo().SelectedIndex(settings_.ssc_native ? 1 : 0);
+        ExperimentalEngineItem().Content(box_value(UiText(L"Windows native SSC (experimental)", L"Windows 네이티브 SSC (실험용)")));
+        SscEngineCombo().SelectedIndex(settings_.ssc_experimental_native ? 2 : settings_.ssc_native ? 1 : 0);
         service_->load_saved_devices();
         const auto adapter = FindRtl8761Adapter();
         const bool adapter_ready = adapter && adapter->status.mode == DongleDriverMode::WinUsbStream;
@@ -616,6 +617,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Normalize bit-depth control after UI is fully loaded
         uiReady_ = true;
+        SetSscBusy(false);
         UpdateBitDepthForCodec();
 
         /* Plan Faz 2: nothing pushes stats while the stream is stopped, so the
@@ -666,7 +668,7 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    void MainWindow::ShowAtLaunch(HWND hwnd)
+    void MainWindow::ShowAtLaunch(HWND hwnd, bool startInTray, bool resumeSetup)
     {
         trayHwnd_ = hwnd;
         if (trayHwnd_ &&
@@ -675,7 +677,13 @@ namespace winrt::A2DPWBWinUI::implementation
             RefreshTray();
         } else trayHwnd_ = nullptr;
         Activate();
-        if (settings_.start_minimized && settings_.minimize_to_tray) HideToTray();
+        if (resumeSetup || (!settings_.first_run_done && settings_.last_device_mac.empty())) {
+            dispatcher_.TryEnqueue([weak = get_weak()] {
+                if (auto self = weak.get()) self->ShowFirstRun();
+            });
+        } else if (startInTray || (settings_.start_minimized && settings_.minimize_to_tray)) {
+            HideToTray();
+        }
     }
 
     void MainWindow::RefreshTray()
@@ -924,6 +932,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                                profile.device_address) != settings_.sm_r190_addresses.end();
         profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
+        profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
         AppendLog("Connecting to " + selectedDevice_.name + " [" + profile.codec + "]...");
@@ -988,6 +997,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                                profile.device_address) != settings_.sm_r190_addresses.end();
         profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
+        profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
         AppendLog(std::string(UiText("Direct connect to ", "직접 연결 ")) + mac + " [" + profile.codec + "]");
@@ -1313,6 +1323,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                                profile.device_address) != settings_.sm_r190_addresses.end();
         profile.capture_ssc_probe = settings_.capture_ssc_probe;
         profile.ssc_native = settings_.ssc_native;
+        profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
         AppendLog(logText + " -> " + name + " [" + profile.codec + "]...");
@@ -1338,7 +1349,102 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)
     {
-        ShowSetupGuide();
+        ShowFirstRun();
+    }
+
+    winrt::fire_and_forget MainWindow::ShowFirstRun()
+    {
+        auto lifetime = get_strong();
+        try {
+            ContentDialog dialog;
+            dialog.Title(box_value(UiText(L"SSCOnWindows first-run setup", L"SSCOnWindows 최초 설정")));
+            StackPanel body;
+            body.Spacing(12);
+            TextBlock instructions;
+            instructions.TextWrapping(TextWrapping::Wrap);
+            const auto adapter = detect_dongle_driver(A760_VID, A760_PID);
+            const wchar_t *driver = adapter.mode == DongleDriverMode::WinUsbStream
+                ? UiText(L"A760 detected with WinUSB.", L"A760 WinUSB 확인 완료.")
+                : UiText(L"A760 WinUSB unavailable. Connect the dongle and check its driver.", L"A760 WinUSB를 사용할 수 없습니다. 동글을 연결하고 드라이버를 확인하세요.");
+            instructions.Text(std::wstring(driver) + L"\n" + UiText(
+                L"Set up the adapter and encoder, then place the headset in pairing mode and start discovery. Reopen Setup & Help for the next step.",
+                L"동글과 인코더를 준비한 다음 이어폰을 페어링 모드로 전환하여 검색하세요. 다음 단계는 ‘설정 및 도움말’에서 열 수 있습니다."));
+            body.Children().Append(instructions);
+            ComboBox actions;
+            actions.HorizontalAlignment(HorizontalAlignment::Stretch);
+            const wchar_t *labels[] = {
+                UiText(L"Check A760 and WinUSB", L"A760 및 WinUSB 확인"),
+                UiText(L"WinUSB setup and driver recovery instructions", L"WinUSB 설치 및 드라이버 복원 안내"),
+                UiText(L"Verify firmware and offer RAM initialization", L"펌웨어 검증 및 RAM 초기화"),
+                UiText(L"Install WSL2 and Ubuntu", L"WSL2 및 Ubuntu 설치"),
+                UiText(L"Register a local Samsung encoder file", L"삼성 인코더 파일 등록"),
+                UiText(L"Import from my authorized Android phone (ADB)", L"승인한 내 Android 스마트폰에서 가져오기 (ADB)"),
+                UiText(L"Check encoder and start self-test", L"인코더 실행 및 자체 테스트"),
+                UiText(L"Scan for headphones", L"이어폰 검색"),
+                UiText(L"Save setup as complete", L"설정 완료로 저장"),
+            };
+            for (auto label : labels) actions.Items().Append(box_value(label));
+            actions.SelectedIndex(0);
+            body.Children().Append(actions);
+            CheckBox reconnect;
+            reconnect.Content(box_value(UiText(L"Automatically connect to the last headset", L"마지막 이어폰 자동 연결")));
+            reconnect.IsChecked(settings_.auto_connect_on_start);
+            body.Children().Append(reconnect);
+            dialog.Content(body);
+            dialog.PrimaryButtonText(UiText(L"Run selected step", L"선택 단계 실행"));
+            dialog.SecondaryButtonText(UiText(L"Open guide", L"안내서 열기"));
+            dialog.CloseButtonText(UiText(L"Later", L"나중에"));
+            dialog.XamlRoot(Content().XamlRoot());
+            const auto choice = co_await dialog.ShowAsync();
+            if (choice == ContentDialogResult::Secondary) { ShowSetupGuide(); co_return; }
+            if (choice != ContentDialogResult::Primary) co_return;
+            settings_.auto_connect_on_start = reconnect.IsChecked().Value();
+            AutoConnectCheck().IsChecked(settings_.auto_connect_on_start);
+            settings_.save();
+            switch (actions.SelectedIndex()) {
+            case 0: RefreshDriverMode(); RunA760Diagnostics(); break;
+            case 1: ShowDriverInstructions(true); break;
+            case 2:
+                if (adapter.mode == DongleDriverMode::WinUsbStream && !a760Active_)
+                    VerifyA760Firmware({}, true);
+                else RunA760Diagnostics();
+                break;
+            case 3: {
+                ContentDialog approval;
+                approval.Title(box_value(UiText(L"Install WSL2 and Ubuntu", L"WSL2 및 Ubuntu 설치")));
+                approval.Content(box_value(UiText(L"Windows may ask for administrator approval and a restart. After installation, launch Ubuntu once to create a Linux user.",
+                                                  L"관리자 승인과 재부팅이 필요할 수 있습니다. 설치 후 Ubuntu를 한 번 실행하여 Linux 사용자를 만드세요.")));
+                approval.PrimaryButtonText(UiText(L"Install", L"설치"));
+                approval.CloseButtonText(UiText(L"Cancel", L"취소"));
+                approval.XamlRoot(Content().XamlRoot());
+                if (co_await approval.ShowAsync() != ContentDialogResult::Primary) break;
+                wchar_t executable[32768]{};
+                const auto length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+                HKEY key = nullptr;
+                if (length && length < ARRAYSIZE(executable) &&
+                    RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+                        0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+                    const std::wstring command = L"\"" + std::wstring(executable, length) + L"\" --resume-setup";
+                    RegSetValueExW(key, L"SSCOnWindows.SetupResume", 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+                    if (reinterpret_cast<INT_PTR>(ShellExecuteW(trayHwnd_, L"runas", L"wsl.exe",
+                        L"--install -d Ubuntu --no-launch", nullptr, SW_SHOWNORMAL)) <= 32) {
+                        RegDeleteValueW(key, L"SSCOnWindows.SetupResume");
+                        AppendLog(LogTag::Warn, UiText("Could not start WSL installation.", "WSL 설치를 시작하지 못했습니다."));
+                    }
+                    RegCloseKey(key);
+                }
+                break;
+            }
+            case 4: InstallSscEncoder(); break;
+            case 5: InstallSscEncoder(true); break;
+            case 6: RunSscCheck(true); break;
+            case 7: OnScanClick(nullptr, nullptr); break;
+            case 8: settings_.first_run_done = true; settings_.save(); break;
+            }
+        } catch (...) {
+            AppendLog(LogTag::Error, UiText("Setup could not complete this step.", "선택한 설정 단계를 진행하지 못했습니다."));
+        }
     }
 
     void MainWindow::ShowSetupGuide()
@@ -1733,7 +1839,10 @@ namespace winrt::A2DPWBWinUI::implementation
         if (state == A2dpService::State::Error && text == "error.encoder_init" && service_) {
             const auto detail = service_->ssc_error();
             if (!detail.empty()) {
-                const auto message = ExplainSsc(detail, settings_.ssc_native);
+                const auto message = settings_.ssc_experimental_native
+                    ? std::string(UiText("Native SSC needs the bundled DLL and standard stereo SSC at 44.1/48 kHz, 192 kbps. Select WSL2 to retry.",
+                                         "네이티브 SSC에는 배포 DLL과 일반 스테레오 SSC 44.1/48kHz, 192kbps가 필요합니다. WSL2를 선택해 다시 시도하세요.")) + "\n" + detail
+                    : ExplainSsc(detail, settings_.ssc_native);
                 SscResult().Text(AToW(message));
                 StatusDetailText().Text(AToW(message.substr(0, message.find('\n'))));
                 AppendLog(LogTag::Error, message);
@@ -1912,6 +2021,8 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         settings_.ssc_native = SscEngineCombo().SelectedIndex() == 1;
+        settings_.ssc_experimental_native = SscEngineCombo().SelectedIndex() == 2;
+        SetSscBusy(sscBusy_);
         settings_.save();
         SscResult().Text(L"");
         MarkAudioSettingsChanged();
@@ -1921,7 +2032,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         sscBusy_ = busy;
         SscEngineCombo().IsEnabled(!busy);
-        SscInstallButton().IsEnabled(!busy);
+        SscInstallButton().IsEnabled(!busy && !settings_.ssc_experimental_native);
         SscDiagnoseButton().IsEnabled(!busy);
         SscTestButton().IsEnabled(!busy);
     }
@@ -1931,18 +2042,23 @@ namespace winrt::A2DPWBWinUI::implementation
         InstallSscEncoder();
     }
 
-    winrt::fire_and_forget MainWindow::InstallSscEncoder()
+    winrt::fire_and_forget MainWindow::InstallSscEncoder(bool fromAdb)
     {
         if (sscBusy_ || a760Busy_ || service_->bluetooth_busy()) co_return;
+        if (settings_.ssc_experimental_native) {
+            SscResult().Text(UiText(L"The native experiment uses the packaged DLL. Select WSL2 to register a Samsung encoder.",
+                                   L"네이티브 실험은 배포 DLL을 사용합니다. 삼성 인코더를 등록하려면 WSL2를 선택하세요."));
+            co_return;
+        }
         auto lifetime = get_strong();
         try {
-            const auto blob = ChooseA760Path(false, true);
-            if (blob.empty()) co_return;
+            const auto blob = fromAdb ? std::filesystem::path{} : ChooseA760Path(false, true);
+            if (!fromAdb && blob.empty()) co_return;
             const auto tools = ssc_tools_dir();
             if (tools.empty()) throw std::runtime_error("SSC setup script missing");
             const auto args = L"-NoProfile -NoExit -File " + ssc_quote((tools / L"ssc_setup.ps1").wstring())
                 + L" -Engine " + (settings_.ssc_native ? L"Qiling" : L"WSL2")
-                + L" -Blob " + ssc_quote(blob.wstring());
+                + (fromAdb ? std::wstring(L" -ImportFromAdb") : L" -Blob " + ssc_quote(blob.wstring()));
             SHELLEXECUTEINFOW exec{};
             exec.cbSize = sizeof(exec);
             exec.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -1987,17 +2103,35 @@ namespace winrt::A2DPWBWinUI::implementation
         SetSscBusy(true);
         SscResult().Text(UiText(L"Checking the SSC encoder…", L"SSC 인코더를 확인하고 있습니다…"));
         const bool native = settings_.ssc_native;
+        const bool reference = settings_.ssc_experimental_native;
         const uint32_t rate = SelectedSampleRate() == 44100 ? 44100 : 48000;
         winrt::apartment_context ui;
         co_await winrt::resume_background();
         std::string result;
         try {
-            result = selfTest ? ssc_self_test(native, rate) : ssc_diagnose(native);
+            if (reference) {
+                SscEncoder encoder;
+                encoder.set_experimental_native(true);
+                encoder.set_legacy_mode(true);
+                int32_t pcm[864 * 2]{};
+                uint8_t output[1024]{};
+                uint32_t size = sizeof(output);
+                if (encoder.init(1000, EncoderQuality{}, rate, 2) &&
+                    encoder.encode(reinterpret_cast<const uint8_t*>(pcm), sizeof(pcm), output, &size, nullptr) && size) {
+                    result = UiText("Native SSC DLL encoded a stereo test frame. Headset playback requires hardware testing.",
+                                    "네이티브 SSC DLL이 스테레오 테스트 프레임을 인코딩했습니다. 이어폰 재생은 실물 검증이 필요합니다.");
+                } else {
+                    result = UiText("Native SSC check failed. Check the bundled DLL or select WSL2.",
+                                    "네이티브 SSC 검사에 실패했습니다. 배포 DLL을 확인하거나 WSL2를 선택하세요.");
+                }
+            } else {
+                result = selfTest ? ssc_self_test(native, rate) : ssc_diagnose(native);
+            }
         } catch (...) {
             result = "SSC_DEP_START";
         }
         co_await ui;
-        SscResult().Text(AToW(ExplainSsc(result, native)));
+        SscResult().Text(AToW(reference ? result : ExplainSsc(result, native)));
         SetSscBusy(false);
     }
 
@@ -2069,7 +2203,7 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    winrt::fire_and_forget MainWindow::VerifyA760Firmware(std::filesystem::path directory)
+    winrt::fire_and_forget MainWindow::VerifyA760Firmware(std::filesystem::path directory, bool offerInitialization)
     {
         if (a760Busy_ || sscBusy_) co_return;
         auto lifetime = get_strong();
@@ -2096,6 +2230,7 @@ namespace winrt::A2DPWBWinUI::implementation
                      "검증에 실패했습니다. 공식 원본 파일 두 개가 있는 로컬 폴더로 다시 확인하세요.");
         ShowA760Result(std::move(report));
         SetA760Busy(false);
+        if (offerInitialization && a760Firmware_) InitializeA760();
     }
 
     void MainWindow::OnA760InitializeClick(IInspectable const&, RoutedEventArgs const&)
@@ -2151,7 +2286,7 @@ namespace winrt::A2DPWBWinUI::implementation
         bool ready = false;
         try {
             if (atStartup) prepared = A760Firmware::prepare_startup(allowStartupPatch, report);
-            if (!prepared->device_path().empty())
+            if (prepared && !prepared->device_path().empty())
                 ready = service_->start_a760_experiment(std::move(*prepared), report);
         } catch (const std::exception& error) {
             report += std::string("ABORT: ") + error.what() + "\n";

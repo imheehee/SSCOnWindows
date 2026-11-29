@@ -33,7 +33,8 @@ struct ConnectionProfile {
     SscBitrateMode ssc_bitrate_mode = SscBitrateMode::Automatic;
     bool ssc_experimental_bitrate = false;
     bool capture_ssc_probe = false;
-    bool ssc_native = false;        /* runtime selection from WinUI settings */
+    bool ssc_native = false; /* runtime selection from WinUI settings */
+    bool ssc_experimental_native = false;
     bool auto_switch_device = true; /* auto-switch default for Virtual Device mode */
     std::string link_key;           /* 32-hex persistent link key (empty = not stored) */
     int link_key_type = 0;          /* link_key_type_t value (0 = combination key) */

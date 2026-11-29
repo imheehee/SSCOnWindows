@@ -43,6 +43,8 @@ void AppSettings::load() {
     mica_enabled = j.value("mica_enabled", mica_enabled);
     reduce_motion = j.value("reduce_motion", reduce_motion);
 
+    first_run_done = j.value("first_run_done", first_run_done);
+    ssc_experimental_native = j.value("ssc_experimental_native", ssc_experimental_native);
     ssc_native = j.value("ssc_native", ssc_native);
     playback_volume_percent = j.value("playback_volume_percent", playback_volume_percent);
     audio_buffer_preset = j.value("audio_buffer_preset", audio_buffer_preset);
@@ -85,6 +87,8 @@ void AppSettings::save() const {
     j["mica_enabled"] = mica_enabled;
     j["reduce_motion"] = reduce_motion;
 
+    j["first_run_done"] = first_run_done;
+    j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;
     j["playback_volume_percent"] = playback_volume_percent;
     j["audio_buffer_preset"] = audio_buffer_preset;
