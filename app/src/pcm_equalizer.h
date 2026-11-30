@@ -33,10 +33,10 @@ inline int headroom(const Settings &s, unsigned rate) {
         if (frequencies[i] < rate * .49) boosts += std::max(0, s.bands[i]);
     return std::min(s.preamp, -boosts);
 }
-inline double response(const Settings &s, unsigned rate, double hz) {
+inline double response(const Settings &s, unsigned rate, double hz, bool include_preamp = true) {
     if (!s.enabled) return 0;
     const auto z = std::polar(1., -2 * pi * hz / rate);
-    double db = headroom(s, rate);
+    double db = include_preamp ? headroom(s, rate) : 0;
     for (size_t i = 0; i < frequencies.size(); ++i) {
         const auto p = peak(rate, frequencies[i], s.bands[i]);
         db += 20 * std::log10(std::abs((p.b0 + p.b1 * z + p.b2 * z * z) /
