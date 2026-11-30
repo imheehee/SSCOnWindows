@@ -1673,6 +1673,7 @@ namespace winrt::A2DPWBWinUI::implementation
             if (eligible() && service_->buds_status().valid)
                 service_->request_buds((static_cast<unsigned>(id) << 8) | static_cast<unsigned>(value));
         };
+        std::vector<std::pair<Primitives::ToggleButton, event_token>> choiceEvents;
         const auto makeChoices = [&](auto labels, uint8_t command, int count, const wchar_t* caption) {
             title(device, caption);
             Grid grid;
@@ -1683,11 +1684,18 @@ namespace winrt::A2DPWBWinUI::implementation
                 column.Width({1, GridUnitType::Star});
                 grid.ColumnDefinitions().Append(column);
             }
-            std::vector<Button> choices;
+            std::vector<Primitives::ToggleButton> choices;
             const int columns = count == 6 ? 2 : 3;
             for (int i = 0; i < count; ++i) {
                 if (i % columns == 0) grid.RowDefinitions().Append(RowDefinition());
-                auto child = button(grid, labels[i], [&, command, i](auto const&, auto const&) { apply(command, i); });
+                Primitives::ToggleButton child;
+                child.Content(box_value(labels[i]));
+                choiceEvents.emplace_back(child, child.Click([&, command, i, child](auto const&, auto const&) {
+                    const auto state = service_->buds_status();
+                    child.IsChecked((command == buds::equalizer ? state.eq : state.noise_mode) == i);
+                    apply(command, i);
+                }));
+                grid.Children().Append(child);
                 child.HorizontalAlignment(HorizontalAlignment::Stretch);
                 Grid::SetColumn(child, i % columns);
                 Grid::SetRow(child, i / columns);
@@ -1717,7 +1725,12 @@ namespace winrt::A2DPWBWinUI::implementation
         auto conversationEvent = conversation.Toggled([&](auto const&, auto const&) {
             if (!applying && service_->buds_status().detect >= 0) apply(buds::conversation, conversation.IsOn());
         });
+        unsigned drawnRate = activeEncodedRate_;
         const auto refresh = [&] {
+            if (drawnRate != activeEncodedRate_) {
+                drawnRate = activeEncodedRate_;
+                update();
+            }
             const auto clips = service_->equalizer_clips();
             clipStatus.Text(isStreaming_ ? std::wstring(UiText(L"Clipped ", L"클리핑 ")) + std::to_wstring(clips)
                                          : UiText(L"Clipping —", L"클리핑 —"));
@@ -1754,8 +1767,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     const auto& item = group[i];
                     const bool active = state.valid && static_cast<int>(i) == selected;
                     item.IsEnabled(state.valid);
-                    if (auto style = Application::Current().Resources().TryLookup(box_value(
-                        active ? L"AccentButtonStyle" : L"DefaultButtonStyle")).try_as<Style>()) item.Style(style);
+                    item.IsChecked(active);
                 }
             };
             highlight(eqButtons, state.eq);
@@ -1787,7 +1799,7 @@ namespace winrt::A2DPWBWinUI::implementation
             SetEvent(signal);
         });
         auto bounds = panel.AppWindow();
-        const auto area = Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(bounds.Id(),
+        const auto area = Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(AppWindow().Id(),
             Microsoft::UI::Windowing::DisplayAreaFallback::Primary).WorkArea();
         const auto dpi = trayHwnd_ ? GetDpiForWindow(trayHwnd_) : 96;
         const int width = std::min(MulDiv(1050, dpi, 96), area.Width);
@@ -1805,6 +1817,7 @@ namespace winrt::A2DPWBWinUI::implementation
         touchLock.Toggled(touchEvent);
         conversation.Toggled(conversationEvent);
         for (const auto& [control, event] : buttons) control.Click(event);
+        for (const auto& [control, event] : choiceEvents) control.Click(event);
         layout.SizeChanged(sizeEvent);
         chart.SizeChanged(chartEvent);
         for (size_t i = 0; i < sliders.size(); ++i) {
