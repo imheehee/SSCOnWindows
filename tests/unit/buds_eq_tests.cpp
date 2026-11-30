@@ -1,6 +1,6 @@
 #include "buds_protocol.h"
 #include "pcm_equalizer.h"
-#include "doctest.h"
+#include "doctest/doctest.h"
 
 TEST_CASE("Buds framing accepts split messages and rejects an invalid checksum") {
     buds::Decoder decoder;

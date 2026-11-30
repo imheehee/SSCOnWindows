@@ -547,6 +547,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 captured->appliedBufferMs_ = info.applied_playout_ms;
                 captured->UpdateBufferState();
                 captured->activeRequestRate_ = info.requested_rate;
+                captured->activeEncodedRate_ = info.sample_rate;
                 if (captured->SelectedSampleRate() != info.requested_rate) captured->MarkAudioSettingsChanged();
                 captured->ChannelsText().Text(UiText(L"Channels: ", L"채널: ") + AToW(std::to_string(info.channels)));
 
@@ -1293,6 +1294,7 @@ namespace winrt::A2DPWBWinUI::implementation
         isStreaming_ = streaming;
         if (!streaming) {
             activeRequestRate_ = 0;
+            activeEncodedRate_ = 0;
             if (ReconnectSettingsText()) ReconnectSettingsText().Text(L"");
             ApplyAudioSettings().Visibility(Visibility::Collapsed);
             appliedBufferMs_ = 0;
@@ -1447,7 +1449,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                        std::to_wstring(eq.preamp) + L" dB"));
             settings_.device_equalizers[address] = values;
             if (settings_.last_device_mac == address) service_->set_equalizer(eq);
-            const unsigned rate = activeRequestRate_ >= 44100 ? activeRequestRate_ : 48000;
+            const unsigned rate = activeEncodedRate_ ? activeEncodedRate_ : 48000;
             graphLabel.Text(std::wstring(UiText(L"20 Hz – 20 kHz · effective preamp ", L"20 Hz – 20 kHz · 실제 프리앰프 ")) +
                             std::to_wstring(eq.enabled ? pcm_eq::headroom(eq, rate) : 0) +
                             UiText(L" dB · chart +12 to −60 dB", L" dB · 그래프 +12 ~ −60 dB"));
@@ -1466,17 +1468,20 @@ namespace winrt::A2DPWBWinUI::implementation
             applying = false;
             update();
         };
-        for (auto& slider : sliders) slider.ValueChanged([&](auto const&, auto const&) { update(); });
-        enabled.Checked([&](auto const&, auto const&) { update(); });
-        enabled.Unchecked([&](auto const&, auto const&) { update(); });
+        std::array<event_token, 11> sliderEvents{};
+        for (size_t i = 0; i < sliders.size(); ++i)
+            sliderEvents[i] = sliders[i].ValueChanged([&](auto const&, auto const&) { update(); });
+        auto enableEvent = enabled.Checked([&](auto const&, auto const&) { update(); });
+        auto disableEvent = enabled.Unchecked([&](auto const&, auto const&) { update(); });
         load(settings_.device_equalizers[address]);
         TextBox preset;
         preset.PlaceholderText(UiText(L"Preset name", L"프리셋 이름"));
         body.Children().Append(preset);
+        std::vector<std::pair<Button, event_token>> buttons;
         const auto button = [&](const wchar_t* text, auto handler) {
             Button b;
             b.Content(box_value(text));
-            b.Click(handler);
+            buttons.emplace_back(b, b.Click(handler));
             body.Children().Append(b);
         };
         button(UiText(L"Save preset", L"프리셋 저장"), [&](auto const&, auto const&) {
@@ -1497,7 +1502,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const auto eligible = [&] { return supported && isStreaming_ && settings_.last_device_mac == address; };
         Button open;
         open.Content(box_value(UiText(L"Open Buds control channel", L"버즈 자체 제어 연결")));
-        open.Click([&](auto const&, auto const&) { if (eligible()) service_->request_buds(buds::open); });
+        auto openEvent = open.Click([&](auto const&, auto const&) { if (eligible()) service_->request_buds(buds::open); });
         body.Children().Append(open);
         ComboBox deviceEq, noise;
         const wchar_t* eqNames[] = {UiText(L"Normal", L"일반"), UiText(L"Bass boost", L"저음 강조"),
@@ -1519,16 +1524,16 @@ namespace winrt::A2DPWBWinUI::implementation
             if (eligible() && service_->buds_status().valid && value >= 0)
                 service_->request_buds((static_cast<unsigned>(id) << 8) | static_cast<unsigned>(value));
         };
-        deviceEq.SelectionChanged([&](auto const&, auto const&) {
+        auto deviceEqEvent = deviceEq.SelectionChanged([&](auto const&, auto const&) {
             if (!applying) apply(buds::equalizer, deviceEq.SelectedIndex());
         });
-        noise.SelectionChanged([&](auto const&, auto const&) {
+        auto noiseEvent = noise.SelectionChanged([&](auto const&, auto const&) {
             if (!applying) apply(buds::noise, noise.SelectedIndex());
         });
-        touchLock.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 1); });
-        touchLock.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 0); });
-        conversation.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 1); });
-        conversation.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 0); });
+        auto touchChecked = touchLock.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 1); });
+        auto touchUnchecked = touchLock.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 0); });
+        auto detectChecked = conversation.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 1); });
+        auto detectUnchecked = conversation.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 0); });
         const auto refresh = [&] {
             const auto state = eligible() ? service_->buds_status() : buds::Status{};
             open.IsEnabled(eligible() && !state.valid);
@@ -1561,6 +1566,17 @@ namespace winrt::A2DPWBWinUI::implementation
         try { co_await dialog.ShowAsync(); } catch (...) {}
         timer.Stop();
         timer.Tick(subscription);
+        open.Click(openEvent);
+        deviceEq.SelectionChanged(deviceEqEvent);
+        noise.SelectionChanged(noiseEvent);
+        touchLock.Checked(touchChecked);
+        touchLock.Unchecked(touchUnchecked);
+        conversation.Checked(detectChecked);
+        conversation.Unchecked(detectUnchecked);
+        for (const auto& [control, event] : buttons) control.Click(event);
+        for (size_t i = 0; i < sliders.size(); ++i) sliders[i].ValueChanged(sliderEvents[i]);
+        enabled.Checked(enableEvent);
+        enabled.Unchecked(disableEvent);
         settings_.save();
     }
 

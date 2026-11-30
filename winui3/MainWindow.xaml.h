@@ -120,6 +120,7 @@ namespace winrt::A2DPWBWinUI::implementation
         int selectedCodecIndex_{ 0 };
         int selectedQualityIndex_{ 0 };
         uint32_t activeRequestRate_ = 0;
+        uint32_t activeEncodedRate_ = 0;
         void MarkAudioSettingsChanged();
         int selectedRateIndex_{ 0 };
         int selectedBitDepthIndex_{ 0 };
