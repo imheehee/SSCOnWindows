@@ -1429,6 +1429,8 @@ namespace winrt::A2DPWBWinUI::implementation
             eq.preamp = std::clamp(values[1], -12, 12);
             for (size_t i = 0; i < eq.bands.size(); ++i) eq.bands[i] = std::clamp(values[i + 2], -12, 12);
         }
+        eq.protection = static_cast<pcm_eq::Protection>(std::clamp(settings_.equalizer_protection, 0, 2));
+        eq.compensate = settings_.equalizer_compensation;
         service_->set_equalizer(eq);
     }
 
@@ -1483,8 +1485,31 @@ namespace winrt::A2DPWBWinUI::implementation
         StackPanel sidebar, device, body, quickPresets;
         sidebar.Spacing(8);
         quickPresets.Spacing(6);
+        StackPanel tabs;
+        tabs.Orientation(Orientation::Horizontal);
+        tabs.Spacing(8);
+        RadioButton softwareTab, budsTab;
+        softwareTab.GroupName(L"EqTabs");
+        budsTab.GroupName(L"EqTabs");
+        softwareTab.Content(box_value(UiText(L"Software EQ", L"프로그램 EQ")));
+        budsTab.Content(box_value(UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")));
+        Automation::AutomationProperties::SetAutomationId(softwareTab, L"EqSoftwareTab");
+        Automation::AutomationProperties::SetAutomationId(budsTab, L"EqBudsTab");
+        tabs.Children().Append(softwareTab);
+        tabs.Children().Append(budsTab);
+        sidebar.Children().Append(tabs);
         sidebar.Children().Append(quickPresets);
         sidebar.Children().Append(device);
+        device.Visibility(Visibility::Collapsed);
+        softwareTab.IsChecked(true);
+        auto softwareTabEvent = softwareTab.Checked(guard("EQ software tab", [&](auto const&, auto const&) {
+            device.Visibility(Visibility::Collapsed);
+            quickPresets.Visibility(Visibility::Visible);
+        }));
+        auto budsTabEvent = budsTab.Checked(guard("EQ Buds tab", [&](auto const&, auto const&) {
+            device.Visibility(Visibility::Visible);
+            quickPresets.Visibility(Visibility::Collapsed);
+        }));
         device.Spacing(8);
         body.Spacing(8);
         const auto card = [&](const StackPanel& content) {
@@ -1513,12 +1538,31 @@ namespace winrt::A2DPWBWinUI::implementation
         ToggleSwitch enabled;
         enabled.Header(box_value(UiText(L"PCM equalizer", L"PCM 이퀄라이저")));
         Automation::AutomationProperties::SetAutomationId(enabled, L"EqEnabled");
-        body.Children().Append(enabled);
+        StackPanel options;
+        options.Orientation(Orientation::Horizontal);
+        options.Spacing(12);
+        enabled.MinWidth(0);
+        options.Children().Append(enabled);
+        ComboBox protection;
+        protection.Header(box_value(UiText(L"Peak protection", L"클리핑 방지")));
+        Automation::AutomationProperties::SetAutomationId(protection, L"EqProtection");
+        for (const auto label : {UiText(L"Automatic", L"자동"), UiText(L"Limiter", L"리미터"), UiText(L"Manual", L"수동")})
+            protection.Items().Append(box_value(label));
+        protection.SelectedIndex(std::clamp(settings_.equalizer_protection, 0, 2));
+        options.Children().Append(protection);
+        ToggleSwitch compensate;
+        compensate.Header(box_value(UiText(L"Loudness compensation", L"음량 보상")));
+        compensate.MinWidth(0);
+        compensate.IsOn(settings_.equalizer_compensation);
+        options.Children().Append(compensate);
+        body.Children().Append(options);
         TextBlock graphLabel, clipStatus;
+        clipStatus.FontSize(12);
+        graphLabel.FontSize(12);
         graphLabel.TextWrapping(TextWrapping::Wrap);
         StackPanel meter;
-        meter.Orientation(Orientation::Horizontal);
-        meter.Spacing(10);
+        meter.Orientation(Orientation::Vertical);
+        meter.Spacing(2);
         meter.Children().Append(graphLabel);
         meter.Children().Append(clipStatus);
         body.Children().Append(meter);
@@ -1621,7 +1665,8 @@ namespace winrt::A2DPWBWinUI::implementation
         TextBlock hover;
         hover.Text(UiText(L"Amber: filters · Blue: with preamp", L"주황: 필터 · 파랑: 프리앰프 포함"));
         body.Children().Append(hover);
-        pcm_eq::Settings plotted;
+        pcm_eq::FilterBank plottedFilters{};
+        pcm_eq::GainPlan plottedPlan;
         unsigned plottedRate = 48000;
         bool applying = false;
         int activePreset = -1;
@@ -1629,13 +1674,15 @@ namespace winrt::A2DPWBWinUI::implementation
         std::vector<Primitives::ToggleButton> presetTiles;
         TextBlock presetStatus;
         ComboBox presets;
-        bool syncingPicker = false;
         const auto update = [&] {
             if (applying) return;
             AppSettings::EqualizerValues values{};
             values[0] = enabled.IsOn();
             pcm_eq::Settings eq;
             eq.enabled = values[0];
+            eq.protection = static_cast<pcm_eq::Protection>(std::max(0, protection.SelectedIndex()));
+            eq.compensate = compensate.IsOn();
+            compensate.IsEnabled(eq.protection != pcm_eq::Protection::Manual);
             eq.preamp = static_cast<int>(sliders[0].Value());
             values[1] = eq.preamp;
             for (size_t i = 0; i < eq.bands.size(); ++i) {
@@ -1649,18 +1696,21 @@ namespace winrt::A2DPWBWinUI::implementation
             settings_.device_equalizers[address] = values;
             if (settings_.last_device_mac == address) service_->set_equalizer(eq);
             const unsigned rate = activeEncodedRate_ ? activeEncodedRate_ : 48000;
-            graphLabel.Text(std::wstring(UiText(L"20 Hz – 20 kHz · effective preamp ", L"20 Hz – 20 kHz · 실제 프리앰프 ")) +
-                            std::to_wstring(eq.enabled ? pcm_eq::headroom(eq, rate) : 0) +
-                            L" dB");
-            plotted = eq;
+            plottedFilters = eq.enabled ? pcm_eq::filter_bank(eq, rate) : pcm_eq::FilterBank{};
+            plottedPlan = pcm_eq::gain_plan(eq, rate, plottedFilters);
+            wchar_t gainLabel[200];
+            swprintf_s(gainLabel, UiText(L"Set %+d · Auto −%.1f · Match %+.1f · Applied %+.1f dB",
+                L"설정 %+d · 자동 −%.1f · 보상 %+.1f · 적용 %+.1f dB"),
+                eq.preamp, plottedPlan.automatic_db, plottedPlan.compensation_db, plottedPlan.applied_db);
+            graphLabel.Text(gainLabel);
             plottedRate = rate;
             const double width = std::max(1., chart.ActualWidth() - 38.);
             double limit = 12.;
             std::array<double, 81> adjusted{}, raw{};
             for (unsigned i = 0; i <= 80; ++i) {
                 const double hz = 20 * std::pow(1000., i / 80.);
-                adjusted[i] = pcm_eq::response(eq, rate, hz);
-                raw[i] = pcm_eq::response(eq, rate, hz, false);
+                raw[i] = pcm_eq::filter_response(plottedFilters, rate, hz);
+                adjusted[i] = raw[i] + plottedPlan.applied_db;
                 limit = std::max({limit, std::abs(raw[i]), std::abs(adjusted[i])});
             }
             limit = std::ceil(limit / 6.) * 6.;
@@ -1695,17 +1745,26 @@ namespace winrt::A2DPWBWinUI::implementation
             curve.Points(wet);
             rawCurve.Points(dry);
             syncingTiles = true;
-            for (size_t i = 0; i < presetTiles.size(); ++i)
-                presetTiles[i].IsChecked(static_cast<int>(i) == (activePreset < 0 ? pcm_eq::preset_count : activePreset));
-            syncingTiles = false;
-            if (activePreset >= 0 && static_cast<uint32_t>(activePreset) < presets.Items().Size() &&
-                presets.SelectedIndex() != activePreset) {
-                syncingPicker = true;
-                presets.SelectedIndex(activePreset);
-                syncingPicker = false;
+            for (size_t i = 0; i < presetTiles.size(); ++i) {
+                const bool selected = static_cast<int>(i) == (activePreset < 0 ? pcm_eq::preset_count : activePreset);
+                const auto& tile = presetTiles[i];
+                tile.IsChecked(selected);
+                if (selected) {
+                    tile.Background(Media::SolidColorBrush(Windows::UI::Color{255, 0, 92, 168}));
+                    tile.Foreground(Media::SolidColorBrush(Windows::UI::Color{255, 255, 255, 255}));
+                } else {
+                    tile.ClearValue(Control::BackgroundProperty());
+                    tile.ClearValue(Control::ForegroundProperty());
+                }
             }
+            syncingTiles = false;
             presetStatus.Text(activePreset < 0 ? UiText(L"Custom", L"사용자 정의") :
                 UiText(pcm_eq::presets[activePreset].english, pcm_eq::presets[activePreset].korean));
+        };
+        const auto factoryValues = [&](int index) {
+            auto values = pcm_eq::presets[index].values;
+            if (protection.SelectedIndex() == static_cast<int>(pcm_eq::Protection::Limiter)) values[1] = 0;
+            return values;
         };
         const auto load = [&](const AppSettings::EqualizerValues& values, int index = -1) {
             activePreset = index;
@@ -1725,6 +1784,14 @@ namespace winrt::A2DPWBWinUI::implementation
                 }
             }));
         auto enableEvent = enabled.Toggled(guard("EQ enable", [&](auto const&, auto const&) { update(); }));
+        auto protectionEvent = protection.SelectionChanged(guard("EQ mode", [&](auto const&, auto const&) {
+            settings_.equalizer_protection = protection.SelectedIndex();
+            update();
+        }));
+        auto compensationEvent = compensate.Toggled(guard("EQ compensation", [&](auto const&, auto const&) {
+            settings_.equalizer_compensation = compensate.IsOn();
+            update();
+        }));
         auto sizeEvent = scroll.SizeChanged(guard("EQ resize", [&](auto const&, auto const&) { reflow(); }));
         auto chartEvent = chart.SizeChanged(guard("EQ graph resize", [&](auto const&, auto const&) { update(); }));
         auto hoverEvent = chart.PointerMoved(guard("EQ chart hover", [&](auto const&, auto const& e) {
@@ -1732,7 +1799,8 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto f = 20. * std::pow(1000., std::clamp((x - 34.) / std::max(1., chart.ActualWidth() - 38.), 0., 1.));
             wchar_t label[100];
             swprintf_s(label, L"%.0f Hz  ·  %.1f / %.1f dB", f,
-                pcm_eq::response(plotted, plottedRate, f, false), pcm_eq::response(plotted, plottedRate, f));
+                pcm_eq::filter_response(plottedFilters, plottedRate, f),
+                pcm_eq::filter_response(plottedFilters, plottedRate, f) + plottedPlan.applied_db);
             hover.Text(label);
         }));
         const auto loadDevice = [&] {
@@ -1741,7 +1809,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto values = found != settings_.device_equalizers.end() ? found->second : AppSettings::EqualizerValues{};
             int index = -1;
             for (int i = 0; i < pcm_eq::preset_count; ++i)
-                if (pcm_eq::presets[i].values == values) { index = i; break; }
+                if (factoryValues(i) == values) { index = i; break; }
             load(values, index);
         };
         loadDevice();
@@ -1760,9 +1828,7 @@ namespace winrt::A2DPWBWinUI::implementation
         presetBar.Children().Append(preset);
         const auto fillPresets = [&](const winrt::hstring& selected) {
             presets.Items().Clear();
-            for (const auto& builtin : pcm_eq::presets)
-                presets.Items().Append(box_value(UiText(builtin.english, builtin.korean)));
-            int index = pcm_eq::preset_count;
+            int index = 0;
             for (const auto& [name, values] : settings_.equalizer_presets) {
                 const auto label = winrt::to_hstring(name);
                 presets.Items().Append(box_value(label));
@@ -1771,14 +1837,7 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         };
         fillPresets({});
-        if (activePreset >= 0) presets.SelectedIndex(activePreset);
         auto presetEvent = presets.SelectionChanged(guard("EQ preset selection", [&](auto const&, auto const&) {
-            if (syncingPicker) return;
-            const int index = presets.SelectedIndex();
-            if (index >= 0 && index < pcm_eq::preset_count) {
-                load(pcm_eq::presets[index].values, index);
-                return;
-            }
             if (auto item = presets.SelectedItem()) {
                 const auto label = unbox_value<hstring>(item);
                 preset.Text(label);
@@ -1802,7 +1861,7 @@ namespace winrt::A2DPWBWinUI::implementation
             fillPresets(label);
         });
         button(presetBar, UiText(L"Delete", L"삭제"), [&](auto const&, auto const&) {
-            if (presets.SelectedIndex() >= pcm_eq::preset_count)
+            if (presets.SelectedIndex() >= 0)
                 settings_.equalizer_presets.erase(winrt::to_string(unbox_value<hstring>(presets.SelectedItem())));
             fillPresets({});
             preset.Text(L"");
@@ -1836,7 +1895,7 @@ namespace winrt::A2DPWBWinUI::implementation
             Automation::AutomationProperties::SetAutomationId(tile, L"EqPreset" + std::to_wstring(i));
             tileEvents.push_back(tile.Checked(guard("EQ preset button", [&, i](auto const&, auto const&) {
                 if (syncingTiles) return;
-                if (i < pcm_eq::preset_count) load(pcm_eq::presets[i].values, i);
+                if (i < pcm_eq::preset_count) load(factoryValues(i), i);
                 else { activePreset = -1; presets.SelectedIndex(-1); update(); }
             })));
             tileClickEvents.push_back(tile.Click(guard("EQ preset indicator", [&, i](auto const& sender, auto const&) {
@@ -1947,8 +2006,13 @@ namespace winrt::A2DPWBWinUI::implementation
                 update();
             }
             const auto clips = service_->equalizer_clips();
-            clipStatus.Text(isStreaming_ ? std::wstring(UiText(L"Clipped ", L"클리핑 ")) + std::to_wstring(clips)
-                                         : UiText(L"Clipping —", L"클리핑 —"));
+            auto attenuation = service_->equalizer_limiter_db();
+            wchar_t meterLabel[160];
+            if (isStreaming_) {
+                swprintf_s(meterLabel, UiText(L"Peak reduction %.1f dB · Clipped %llu", L"피크 감쇄 %.1f dB · 클리핑 %llu"),
+                           attenuation, static_cast<unsigned long long>(clips));
+                clipStatus.Text(meterLabel);
+            } else clipStatus.Text(UiText(L"Peak reduction — · Clipping —", L"피크 감쇄 — · 클리핑 —"));
             if (address != settings_.last_device_mac) {
                 address = settings_.last_device_mac;
                 loadDevice();
@@ -1957,8 +2021,6 @@ namespace winrt::A2DPWBWinUI::implementation
             model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
                 hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
                     std::wstring(AToW(settings_.last_device_name))));
-            device.Visibility(controlCommand() ? Visibility::Visible : Visibility::Collapsed);
-            quickPresets.Visibility(controlCommand() ? Visibility::Collapsed : Visibility::Visible);
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
                 : UiText(L"Buds filters are separate and are not plotted.", L"버즈 내부 필터는 별도이며 그래프에 표시되지 않습니다."));
@@ -2070,6 +2132,10 @@ namespace winrt::A2DPWBWinUI::implementation
             sliders[i].PointerWheelChanged(wheels[i]);
         }
         enabled.Toggled(enableEvent);
+        protection.SelectionChanged(protectionEvent);
+        compensate.Toggled(compensationEvent);
+        softwareTab.Checked(softwareTabEvent);
+        budsTab.Checked(budsTabEvent);
         } catch (...) {
             eq_diagnostics::current_exception("EQ open or teardown");
             AppendLog(LogTag::Error, UiText("Audio EQ error. See the diagnostic logs.", "오디오 EQ 오류. 진단 로그를 확인하세요."));

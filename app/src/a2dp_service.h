@@ -146,6 +146,7 @@ public:
     buds::Status buds_status();
     void request_buds(unsigned command);
     uint64_t equalizer_clips() const;
+    double equalizer_limiter_db() const;
     void set_equalizer(const pcm_eq::Settings &settings);
     void set_playback_volume(uint32_t percent);
     float get_device_volume() const;

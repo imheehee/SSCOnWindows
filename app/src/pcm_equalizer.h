@@ -10,10 +10,15 @@
 namespace pcm_eq {
 inline constexpr std::array<int, 10> frequencies{31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 inline constexpr double pi = 3.14159265358979323846;
+enum class Protection { Automatic,
+                        Limiter,
+                        Manual };
 struct Settings {
     bool enabled = false;
     int preamp = 0;
     std::array<int, 10> bands{};
+    Protection protection = Protection::Automatic;
+    bool compensate = false;
 };
 struct Peak {
     double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
@@ -27,36 +32,93 @@ inline Peak peak(double rate, int hz, int gain) {
     return {(1 + alpha * a) / denom, mid / denom, (1 - alpha * a) / denom,
             mid / denom, (1 - alpha / a) / denom};
 }
-inline int headroom(const Settings &s, unsigned rate) {
-    int boosts = 0;
-    for (size_t i = 0; i < frequencies.size(); ++i)
-        if (frequencies[i] < rate * .49) boosts += std::max(0, s.bands[i]);
-    return std::min(s.preamp, -boosts);
+using FilterBank = std::array<Peak, 10>;
+
+inline FilterBank filter_bank(const Settings &s, unsigned rate) {
+    FilterBank filters;
+    for (size_t i = 0; i < filters.size(); ++i) filters[i] = peak(rate, frequencies[i], s.bands[i]);
+    return filters;
 }
-inline double response(const Settings &s, unsigned rate, double hz, bool include_preamp = true) {
-    if (!s.enabled) return 0;
+
+inline double filter_response(const FilterBank &filters, unsigned rate, double hz) {
     const auto z = std::polar(1., -2 * pi * hz / rate);
-    double db = include_preamp ? headroom(s, rate) : 0;
-    for (size_t i = 0; i < frequencies.size(); ++i) {
-        const auto p = peak(rate, frequencies[i], s.bands[i]);
-        db += 20 * std::log10(std::abs((p.b0 + p.b1 * z + p.b2 * z * z) /
-                                       (1. + p.a1 * z + p.a2 * z * z)));
+    const auto z2 = z * z;
+    double power = 1;
+    for (const auto &p : filters) {
+        if (p.b0 == 1. && !p.b1 && !p.b2 && !p.a1 && !p.a2) continue;
+        power *= std::norm(p.b0 + p.b1 * z + p.b2 * z2) /
+                 std::norm(1. + p.a1 * z + p.a2 * z2);
     }
-    return db;
+    return 10 * std::log10(power);
+}
+
+struct GainPlan {
+    double automatic_db = 0, compensation_db = 0, applied_db = 0;
+};
+
+inline GainPlan gain_plan(const Settings &s, unsigned rate, const FilterBank &filters) {
+    if (!s.enabled) return {};
+    GainPlan plan;
+    plan.applied_db = s.preamp;
+    if (s.protection == Protection::Manual ||
+        (s.protection == Protection::Limiter && !s.compensate)) return plan;
+    double peak_db = std::max(filter_response(filters, rate, 0.), filter_response(filters, rate, rate / 2.));
+    constexpr int points = 240;
+    const double base = std::pow(rate / 20., 1. / points);
+    double energy = 0.;
+    const double audible_limit = std::min(20000., rate / 2.);
+    int energy_points = 0;
+    for (double hz = 10.; hz <= rate / 2.; hz *= base) {
+        const double db = filter_response(filters, rate, hz);
+        peak_db = std::max(peak_db, db);
+        if (s.compensate && hz >= 40. && hz <= audible_limit) {
+            energy += std::pow(10., db / 10.);
+            ++energy_points;
+        }
+    }
+    for (auto hz : frequencies)
+        if (hz < rate / 2.) peak_db = std::max(peak_db, filter_response(filters, rate, hz));
+    if (energy_points)
+        plan.compensation_db = std::clamp(-10. * std::log10(energy / energy_points), -3., 3.);
+    plan.applied_db += plan.compensation_db;
+    if (s.protection == Protection::Automatic) {
+        // Round the estimated peak upward to a tenth of a dB. A preamp that
+        // already accommodates it is preserved instead of subtracting twice.
+        const double safe_db = -std::ceil(std::max(0., peak_db) * 10. - 1e-8) / 10.;
+        plan.automatic_db = std::max(0., plan.applied_db - safe_db);
+        plan.applied_db -= plan.automatic_db;
+    }
+    return plan;
+}
+
+inline double headroom(const Settings &s, unsigned rate) {
+    return gain_plan(s, rate, filter_bank(s, rate)).applied_db;
+}
+
+inline double response(const Settings &s, unsigned rate, double hz, bool include_preamp = true) {
+    if (!s.enabled) return 0.;
+    const auto filters = filter_bank(s, rate);
+    return filter_response(filters, rate, hz) +
+           (include_preamp ? gain_plan(s, rate, filters).applied_db : 0.);
 }
 
 class Processor {
 public:
     void configure(const Settings &s, unsigned rate) {
-        if (rate == rate_ && s.enabled == config_.enabled && s.preamp == config_.preamp && s.bands == config_.bands)
+        if (rate == rate_ && s.enabled == config_.enabled && s.preamp == config_.preamp && s.bands == config_.bands &&
+            s.protection == config_.protection && s.compensate == config_.compensate)
             return;
         rate_ = rate;
         config_ = s;
-        for (size_t i = 0; i < target_.size(); ++i)
-            target_[i] = s.enabled ? peak(rate, frequencies[i], s.bands[i]) : Peak{};
-        gain_target_ = s.enabled ? std::pow(10., headroom(s, rate) / 20.) : 1.;
+        target_ = s.enabled ? filter_bank(s, rate) : FilterBank{};
+        gain_target_ = std::pow(10., gain_plan(s, rate, target_).applied_db / 20.);
+        release_ = 1. - std::exp(-1. / (.08 * rate));
         mix_target_ = s.enabled ? 1. : 0.;
         remaining_ = std::max(1u, rate / 50);
+    }
+
+    double limiter_gain() const {
+        return limiter_gain_;
     }
 
     uint64_t clipped_samples() const {
@@ -86,10 +148,13 @@ public:
                     mix_ = mix_target_;
                     if (!mix_) {
                         state_ = {};
+                        limiter_gain_ = 1.;
                         return;
                     }
                 }
             }
+            double output[2]{};
+            double peak_sample = 0.;
             for (unsigned ch = 0; ch < channels; ++ch) {
                 const double dry = pcm[i * channels + ch] / full_scale;
                 double x = dry * gain_;
@@ -101,7 +166,22 @@ public:
                     d[1] = p.b2 * x - p.a2 * y;
                     x = y;
                 }
-                const auto sample = dry + mix_ * (x - dry);
+                output[ch] = dry + mix_ * (x - dry);
+                peak_sample = std::max(peak_sample, std::abs(output[ch]));
+            }
+            if (config_.enabled && config_.protection != Protection::Manual) {
+                const double knee = config_.protection == Protection::Limiter ? .891250938 : .999;
+                const double span = .9999 - knee;
+                const double excess = std::max(0., peak_sample - knee);
+                const double target = excess > 0. ? (knee + span * excess / (span + excess)) / peak_sample : 1.;
+                limiter_gain_ = std::min(target, limiter_gain_ + (1. - limiter_gain_) * release_);
+            } else if (remaining_) {
+                limiter_gain_ += (1. - limiter_gain_) / (remaining_ + 1.);
+            } else {
+                limiter_gain_ = 1.;
+            }
+            for (unsigned ch = 0; ch < channels; ++ch) {
+                const auto sample = output[ch] * limiter_gain_;
                 if (sample < -1. || sample > 1.) ++clipped_samples_;
                 pcm[i * channels + ch] = static_cast<Sample>(
                     std::lround(std::clamp(sample, -1., 1.) * full_scale));
@@ -115,6 +195,7 @@ private:
     unsigned rate_ = 0, remaining_ = 0;
     std::array<Peak, 10> current_{}, target_{};
     std::array<std::array<std::array<double, 2>, 10>, 2> state_{};
+    double limiter_gain_ = 1., release_ = 0.;
     double gain_ = 1., gain_target_ = 1., mix_ = 0., mix_target_ = 0.;
 };
 } // namespace pcm_eq

@@ -22,6 +22,8 @@ public:
     uint32_t audio_buffer_ms = 40;
     // Values: enabled, preamp, then ten band gains.
     using EqualizerValues = std::array<int, 12>;
+    int equalizer_protection = 1;
+    bool equalizer_compensation = false;
     std::map<std::string, EqualizerValues> device_equalizers;
     std::map<std::string, EqualizerValues> equalizer_presets;
     bool first_run_done = false;

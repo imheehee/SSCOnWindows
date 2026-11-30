@@ -49,6 +49,8 @@ void AppSettings::load() {
 
     try {
         device_equalizers = j.value("device_equalizers", device_equalizers);
+        equalizer_protection = j.value("equalizer_protection", device_equalizers.empty() ? 1 : 0);
+        equalizer_compensation = j.value("equalizer_compensation", false);
         equalizer_presets = j.value("equalizer_presets", equalizer_presets);
     } catch (const json::exception &) {
         device_equalizers.clear();
@@ -99,6 +101,8 @@ void AppSettings::save() const {
     j["reduce_motion"] = reduce_motion;
 
     j["device_equalizers"] = device_equalizers;
+    j["equalizer_protection"] = equalizer_protection;
+    j["equalizer_compensation"] = equalizer_compensation;
     j["equalizer_presets"] = equalizer_presets;
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;

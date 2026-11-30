@@ -221,6 +221,7 @@ static std::atomic<uint64_t> diag_capture_bytes{0};
 static std::atomic<uint32_t> playback_percent{100};
 static std::atomic<uint64_t> equalizer_values{0};
 static std::atomic<uint64_t> eq_clips{0};
+static std::atomic<float> eq_limiter_gain{1.f};
 
 static constexpr size_t probe_frame_limit = 128;
 static bool capture_ssc_probe = false;
@@ -295,6 +296,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     audio_timing::EncodeWindow timing;
     pcm_eq::Processor equalizer;
     eq_clips.store(0, std::memory_order_relaxed);
+    eq_limiter_gain.store(1.f, std::memory_order_relaxed);
     uint64_t applied_eq = 0;
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -553,6 +555,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         settings.preamp = static_cast<int>((eq >> 1) & 31) - 12;
                         for (size_t i = 0; i < settings.bands.size(); ++i)
                             settings.bands[i] = static_cast<int>((eq >> (6 + 5 * i)) & 31) - 12;
+                        settings.protection = static_cast<pcm_eq::Protection>((eq >> 56) & 3);
+                        settings.compensate = (eq & (uint64_t{1} << 58)) != 0;
                         equalizer.configure(settings, encode_sr);
                         applied_eq = eq;
                     }
@@ -562,6 +566,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         equalizer.process(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, 32767.);
 
                     eq_clips.store(equalizer.clipped_samples(), std::memory_order_relaxed);
+                    eq_limiter_gain.store(static_cast<float>(equalizer.limiter_gain()), std::memory_order_relaxed);
 
                     if (measure_volume) {
                         char gain_trace[220];
@@ -816,12 +821,18 @@ uint64_t A2dpService::equalizer_clips() const {
     return eq_clips.load(std::memory_order_relaxed);
 }
 
+double A2dpService::equalizer_limiter_db() const {
+    return -20. * std::log10(eq_limiter_gain.load(std::memory_order_relaxed));
+}
+
 void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {
     const auto pack = [](int value) { return static_cast<uint64_t>(std::clamp(value, -12, 12) + 12); };
     uint64_t bits = settings.enabled ? 1 : 0;
     bits |= pack(settings.preamp) << 1;
     for (size_t i = 0; i < settings.bands.size(); ++i)
         bits |= pack(settings.bands[i]) << (6 + 5 * i);
+    bits |= static_cast<uint64_t>(settings.protection) << 56;
+    if (settings.compensate) bits |= uint64_t{1} << 58;
     equalizer_values.store(bits, std::memory_order_relaxed);
 }
 
