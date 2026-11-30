@@ -170,7 +170,7 @@ public:
                 peak_sample = std::max(peak_sample, std::abs(output[ch]));
             }
             if (config_.enabled && config_.protection != Protection::Manual) {
-                const double knee = config_.protection == Protection::Limiter ? .891250938 : .999;
+                const double knee = config_.protection == Protection::Limiter ? .97 : .999;
                 const double span = .9999 - knee;
                 const double excess = std::max(0., peak_sample - knee);
                 const double target = excess > 0. ? (knee + span * excess / (span + excess)) / peak_sample : 1.;

@@ -1488,6 +1488,11 @@ namespace winrt::A2DPWBWinUI::implementation
         StackPanel tabs;
         tabs.Orientation(Orientation::Horizontal);
         tabs.Spacing(8);
+        const auto controlCommand = [&] {
+            const auto& addresses = settings_.sm_r190_addresses;
+            return BudsControlCommand(settings_.last_device_name,
+                std::find(addresses.begin(), addresses.end(), settings_.last_device_mac) != addresses.end());
+        };
         RadioButton softwareTab, budsTab;
         softwareTab.GroupName(L"EqTabs");
         budsTab.GroupName(L"EqTabs");
@@ -1495,13 +1500,16 @@ namespace winrt::A2DPWBWinUI::implementation
         budsTab.Content(box_value(UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")));
         Automation::AutomationProperties::SetAutomationId(softwareTab, L"EqSoftwareTab");
         Automation::AutomationProperties::SetAutomationId(budsTab, L"EqBudsTab");
-        tabs.Children().Append(softwareTab);
         tabs.Children().Append(budsTab);
+        tabs.Children().Append(softwareTab);
         sidebar.Children().Append(tabs);
         sidebar.Children().Append(quickPresets);
         sidebar.Children().Append(device);
-        device.Visibility(Visibility::Collapsed);
-        softwareTab.IsChecked(true);
+        const bool showBudsFirst = trayState_ == A2dpService::State::Streaming && controlCommand();
+        device.Visibility(showBudsFirst ? Visibility::Visible : Visibility::Collapsed);
+        quickPresets.Visibility(showBudsFirst ? Visibility::Collapsed : Visibility::Visible);
+        budsTab.IsChecked(showBudsFirst);
+        softwareTab.IsChecked(!showBudsFirst);
         auto softwareTabEvent = softwareTab.Checked(guard("EQ software tab", [&](auto const&, auto const&) {
             device.Visibility(Visibility::Collapsed);
             quickPresets.Visibility(Visibility::Visible);
@@ -1546,7 +1554,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ComboBox protection;
         protection.Header(box_value(UiText(L"Peak protection", L"클리핑 방지")));
         Automation::AutomationProperties::SetAutomationId(protection, L"EqProtection");
-        for (const auto label : {UiText(L"Automatic", L"자동"), UiText(L"Limiter", L"리미터"), UiText(L"Manual", L"수동")})
+        for (const auto label : {UiText(L"Automatic", L"자동"), UiText(L"Limiter · loudness", L"리미터 · 음량 우선"), UiText(L"Manual", L"수동")})
             protection.Items().Append(box_value(label));
         protection.SelectedIndex(std::clamp(settings_.equalizer_protection, 0, 2));
         options.Children().Append(protection);
@@ -1761,11 +1769,6 @@ namespace winrt::A2DPWBWinUI::implementation
             presetStatus.Text(activePreset < 0 ? UiText(L"Custom", L"사용자 정의") :
                 UiText(pcm_eq::presets[activePreset].english, pcm_eq::presets[activePreset].korean));
         };
-        const auto factoryValues = [&](int index) {
-            auto values = pcm_eq::presets[index].values;
-            if (protection.SelectedIndex() == static_cast<int>(pcm_eq::Protection::Limiter)) values[1] = 0;
-            return values;
-        };
         const auto load = [&](const AppSettings::EqualizerValues& values, int index = -1) {
             activePreset = index;
             applying = true;
@@ -1786,6 +1789,7 @@ namespace winrt::A2DPWBWinUI::implementation
         auto enableEvent = enabled.Toggled(guard("EQ enable", [&](auto const&, auto const&) { update(); }));
         auto protectionEvent = protection.SelectionChanged(guard("EQ mode", [&](auto const&, auto const&) {
             settings_.equalizer_protection = protection.SelectedIndex();
+            settings_.equalizer_protection_confirmed = true;
             update();
         }));
         auto compensationEvent = compensate.Toggled(guard("EQ compensation", [&](auto const&, auto const&) {
@@ -1809,7 +1813,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto values = found != settings_.device_equalizers.end() ? found->second : AppSettings::EqualizerValues{};
             int index = -1;
             for (int i = 0; i < pcm_eq::preset_count; ++i)
-                if (factoryValues(i) == values) { index = i; break; }
+                if (pcm_eq::presets[i].values == values) { index = i; break; }
             load(values, index);
         };
         loadDevice();
@@ -1866,6 +1870,28 @@ namespace winrt::A2DPWBWinUI::implementation
             fillPresets({});
             preset.Text(L"");
         });
+        if (!settings_.equalizer_protection_confirmed) {
+            StackPanel review;
+            review.Spacing(4);
+            TextBlock explanation;
+            explanation.TextWrapping(TextWrapping::Wrap);
+            explanation.Text(UiText(L"Automatic was saved by an earlier version. Choose a mode to confirm it.",
+                                     L"이전 버전에 자동 모드가 저장되어 있습니다. 사용할 모드를 확인하세요."));
+            review.Children().Append(explanation);
+            StackPanel choices;
+            choices.Orientation(Orientation::Horizontal);
+            choices.Spacing(6);
+            review.Children().Append(choices);
+            button(choices, UiText(L"Use limiter", L"리미터 사용"), [&, review](auto const&, auto const&) {
+                protection.SelectedIndex(static_cast<int>(pcm_eq::Protection::Limiter));
+                review.Visibility(Visibility::Collapsed);
+            });
+            button(choices, UiText(L"Keep automatic", L"자동 유지"), [&, review](auto const&, auto const&) {
+                settings_.equalizer_protection_confirmed = true;
+                review.Visibility(Visibility::Collapsed);
+            });
+            body.Children().Append(review);
+        }
         button(presetBar, UiText(L"Reset", L"초기화"), [&](auto const&, auto const&) { presets.SelectedIndex(-1); load({}); });
         button(body, UiText(L"Open diagnostic logs", L"진단 로그 폴더 열기"), [&](auto const&, auto const&) {
             if (!eq_diagnostics::directory.empty())
@@ -1895,7 +1921,7 @@ namespace winrt::A2DPWBWinUI::implementation
             Automation::AutomationProperties::SetAutomationId(tile, L"EqPreset" + std::to_wstring(i));
             tileEvents.push_back(tile.Checked(guard("EQ preset button", [&, i](auto const&, auto const&) {
                 if (syncingTiles) return;
-                if (i < pcm_eq::preset_count) load(factoryValues(i), i);
+                if (i < pcm_eq::preset_count) load(pcm_eq::presets[i].values, i);
                 else { activePreset = -1; presets.SelectedIndex(-1); update(); }
             })));
             tileClickEvents.push_back(tile.Click(guard("EQ preset indicator", [&, i](auto const& sender, auto const&) {
@@ -1914,11 +1940,6 @@ namespace winrt::A2DPWBWinUI::implementation
         model.FontSize(14);
         budsStatus.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(budsStatus);
-        const auto controlCommand = [&] {
-            const auto& addresses = settings_.sm_r190_addresses;
-            return BudsControlCommand(settings_.last_device_name,
-                std::find(addresses.begin(), addresses.end(), settings_.last_device_mac) != addresses.end());
-        };
         const auto eligible = [&] { return isStreaming_ && controlCommand(); };
         auto open = button(device, UiText(L"Reconnect controls", L"제어 채널 다시 연결"),
             [&](auto const&, auto const&) { if (eligible()) service_->request_buds(controlCommand()); });
@@ -2011,7 +2032,9 @@ namespace winrt::A2DPWBWinUI::implementation
             if (isStreaming_) {
                 swprintf_s(meterLabel, UiText(L"Peak reduction %.1f dB · Clipped %llu", L"피크 감쇄 %.1f dB · 클리핑 %llu"),
                            attenuation, static_cast<unsigned long long>(clips));
-                clipStatus.Text(meterLabel);
+                clipStatus.Text(protection.SelectedIndex() == static_cast<int>(pcm_eq::Protection::Manual) && clips
+                    ? std::wstring(UiText(L"Clipping detected · ", L"클리핑 감지 · ")) + meterLabel
+                    : std::wstring(meterLabel));
             } else clipStatus.Text(UiText(L"Peak reduction — · Clipping —", L"피크 감쇄 — · 클리핑 —"));
             if (address != settings_.last_device_mac) {
                 address = settings_.last_device_mac;

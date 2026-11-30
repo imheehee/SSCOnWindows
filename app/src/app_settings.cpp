@@ -49,7 +49,10 @@ void AppSettings::load() {
 
     try {
         device_equalizers = j.value("device_equalizers", device_equalizers);
-        equalizer_protection = j.value("equalizer_protection", device_equalizers.empty() ? 1 : 0);
+        // Old settings could save an automatic default without recording intent.
+        // Preserve ambiguous stored Auto until the owner confirms or changes it.
+        equalizer_protection = j.value("equalizer_protection", 1);
+        equalizer_protection_confirmed = j.value("equalizer_protection_confirmed", equalizer_protection != 0);
         equalizer_compensation = j.value("equalizer_compensation", false);
         equalizer_presets = j.value("equalizer_presets", equalizer_presets);
     } catch (const json::exception &) {
@@ -102,6 +105,7 @@ void AppSettings::save() const {
 
     j["device_equalizers"] = device_equalizers;
     j["equalizer_protection"] = equalizer_protection;
+    j["equalizer_protection_confirmed"] = equalizer_protection_confirmed;
     j["equalizer_compensation"] = equalizer_compensation;
     j["equalizer_presets"] = equalizer_presets;
     j["first_run_done"] = first_run_done;

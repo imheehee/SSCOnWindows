@@ -23,6 +23,7 @@ public:
     // Values: enabled, preamp, then ten band gains.
     using EqualizerValues = std::array<int, 12>;
     int equalizer_protection = 1;
+    bool equalizer_protection_confirmed = true;
     bool equalizer_compensation = false;
     std::map<std::string, EqualizerValues> device_equalizers;
     std::map<std::string, EqualizerValues> equalizer_presets;

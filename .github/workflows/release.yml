@@ -215,19 +215,43 @@ jobs:
         run: |
           ./tools/test-eq-window.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check') (Join-Path $PWD 'dist/eq-evidence')
 
+      - name: Exercise the EQ window from the Setup installation
+        shell: powershell
+        id: eq_installed
+        continue-on-error: true
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'SSC GUI installed'
+          $setup = Resolve-Path dist/SSCOnWindows-Setup-x64.exe
+          $originalAppData = $env:APPDATA
+          try {
+            $process = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`" /TASKS= /LANG=english" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
+            $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC installed profile'
+            New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+            ./tools/test-eq-window.ps1 (Join-Path $install 'winui') (Join-Path $PWD 'dist/eq-installed') -Installed -Cycles 3
+          } finally {
+            $env:APPDATA = $originalAppData
+            $uninstall = Join-Path $install 'unins000.exe'
+            if (Test-Path $uninstall) {
+              Start-Process $uninstall -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+            }
+          }
+
       - name: Record GUI verification outcome in the Test ZIP artifact
         shell: pwsh
         run: |
-          "EQ GUI automation: ${{ steps.eq_gui.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
+          "Portable EQ GUI: ${{ steps.eq_gui.outcome }}; Setup EQ GUI: ${{ steps.eq_installed.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
             Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
 
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('dist/eq-evidence/*') != ''
+        if: always() && hashFiles('dist/eq-evidence/*', 'dist/eq-installed/*') != ''
         with:
           name: SSCOnWindows-EQ-diagnostics
           path: |
             dist/eq-evidence/*.txt
             dist/eq-evidence/*.log
+            dist/eq-installed/*.txt
+            dist/eq-installed/*.log
 
       - name: Capture the actual WinUI EQ window
         if: steps.eq_gui.outcome == 'success'

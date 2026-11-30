@@ -72,9 +72,12 @@ TEST_CASE("Built-in presets use the PCM path with bounded gain and consistent gr
         pcm_eq::Settings settings;
         settings.enabled = preset.values[0] != 0;
         settings.preamp = preset.values[1];
+        CHECK(settings.preamp == 0);
+        settings.protection = pcm_eq::Protection::Limiter;
         std::copy_n(preset.values.begin() + 2, settings.bands.size(), settings.bands.begin());
         for (const auto gain : settings.bands) CHECK(std::abs(gain) <= 12);
         for (unsigned rate : {44100u, 48000u, 96000u}) {
+            CHECK(pcm_eq::gain_plan(settings, rate, pcm_eq::filter_bank(settings, rate)).applied_db == 0.);
             const auto raw = pcm_eq::response(settings, rate, 1000, false);
             const auto wet = pcm_eq::response(settings, rate, 1000);
             CHECK(wet == doctest::Approx(raw + pcm_eq::headroom(settings, rate)));
@@ -142,7 +145,7 @@ TEST_CASE("Linked limiter protects full-scale boosted stereo without reducing lo
     s.protection = pcm_eq::Protection::Limiter;
     pcm_eq::Processor quiet;
     quiet.configure(s, 48000);
-    samples.fill(100000);
+    samples.fill(510027366); // About -0.45 dBFS, below the limiter knee.
     const auto original = samples;
     quiet.process(samples.data(), samples.size()/2, 2, 536870912.);
     CHECK(samples == original);
