@@ -191,6 +191,13 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ascii
 
+      - name: Capture the actual WinUI EQ window
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $portable = Join-Path $env:RUNNER_TEMP 'SSC Portable check'
+          ./tools/capture-eq.ps1 $portable (Join-Path $PWD 'dist/SSCOnWindows-EQ.png')
+
       - uses: actions/upload-artifact@v4
         with:
           name: SSCOnWindows-win-x64
@@ -199,6 +206,7 @@ jobs:
             dist/*.sha256
             dist/SSCOnWindows-Setup-x64.exe
             dist/SHA256SUMS.txt
+            dist/SSCOnWindows-EQ.png
           if-no-files-found: error
 
   release:

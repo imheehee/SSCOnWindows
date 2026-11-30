@@ -1399,9 +1399,11 @@ namespace winrt::A2DPWBWinUI::implementation
         equalizerWindow_ = panel;
         panel.Title(UiText(L"SSCOnWindows — Audio EQ", L"SSCOnWindows — 오디오 EQ"));
         ScrollViewer scroll;
-        scroll.HorizontalScrollMode(ScrollMode::Disabled);
+        scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         Grid layout;
+        layout.MinWidth(488);
         layout.Padding({16, 14, 16, 14});
         layout.ColumnSpacing(14);
         layout.RowSpacing(14);
@@ -1412,23 +1414,22 @@ namespace winrt::A2DPWBWinUI::implementation
         layout.RowDefinitions().Append(firstRow);
         layout.RowDefinitions().Append(secondRow);
         scroll.Content(layout);
-        panel.Content(scroll);
 
-        const auto brush = [](const wchar_t *key) {
-            return Application::Current().Resources().TryLookup(box_value(key)).try_as<Media::Brush>();
+        const auto themedBorder = [](const wchar_t* markup) {
+            return Markup::XamlReader::Load(markup).as<Border>();
         };
-        if (const auto background = brush(L"SolidBackgroundFillColorBaseBrush")) layout.Background(background);
+        auto back = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"/>)");
+        back.Child(scroll);
+        panel.Content(back);
         StackPanel device, body;
         device.Spacing(8);
         body.Spacing(8);
         const auto card = [&](const StackPanel& content) {
-            Border border;
+            auto border = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"/>)");
             border.Padding({14, 12, 14, 12});
             border.CornerRadius({8, 8, 8, 8});
             border.BorderThickness({1, 1, 1, 1});
             border.VerticalAlignment(VerticalAlignment::Top);
-            if (const auto fill = brush(L"CardBackgroundFillColorDefaultBrush")) border.Background(fill);
-            if (const auto stroke = brush(L"CardStrokeColorDefaultBrush")) border.BorderBrush(stroke);
             border.Child(content);
             layout.Children().Append(border);
             return border;
@@ -1459,7 +1460,8 @@ namespace winrt::A2DPWBWinUI::implementation
         body.Children().Append(meter);
         Grid chart;
         chart.Height(134);
-        if (const auto fill = brush(L"ControlFillColorDefaultBrush")) chart.Background(fill);
+        auto chartBackground = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource ControlFillColorDefaultBrush}"/>)");
+        chart.Children().Append(chartBackground);
         Shapes::Polyline curve;
         curve.Stretch(Media::Stretch::None);
         curve.HorizontalAlignment(HorizontalAlignment::Left);
@@ -1468,9 +1470,19 @@ namespace winrt::A2DPWBWinUI::implementation
         curve.StrokeThickness(2);
         chart.Children().Append(curve);
         body.Children().Append(chart);
-        TextBlock axis;
-        axis.Text(L"20 Hz                      200 Hz                      2 kHz                    20 kHz");
-        axis.FontSize(11);
+        Grid axis;
+        const wchar_t* ticks[] = {L"20 Hz", L"200 Hz", L"2 kHz", L"20 kHz"};
+        for (int i = 0; i < 4; ++i) {
+            ColumnDefinition column;
+            column.Width({1, GridUnitType::Star});
+            axis.ColumnDefinitions().Append(column);
+            TextBlock tick;
+            tick.Text(ticks[i]);
+            tick.FontSize(11);
+            tick.HorizontalAlignment(i == 0 ? HorizontalAlignment::Left : i == 3 ? HorizontalAlignment::Right : HorizontalAlignment::Center);
+            Grid::SetColumn(tick, i);
+            axis.Children().Append(tick);
+        }
         body.Children().Append(axis);
 
         Grid bands;
@@ -1770,7 +1782,10 @@ namespace winrt::A2DPWBWinUI::implementation
         timer.Start();
 
         winrt::handle closed{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-        auto closeEvent = panel.Closed([signal = closed.get()](auto const&, auto const&) { SetEvent(signal); });
+        auto closeEvent = panel.Closed([signal = closed.get(), weak = get_weak()](auto const&, auto const&) {
+            if (auto self = weak.get()) self->settings_.save();
+            SetEvent(signal);
+        });
         auto bounds = panel.AppWindow();
         const auto area = Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(bounds.Id(),
             Microsoft::UI::Windowing::DisplayAreaFallback::Primary).WorkArea();

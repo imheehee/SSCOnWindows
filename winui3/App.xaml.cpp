@@ -36,9 +36,11 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         bool startInTray = false;
         bool resumeSetup = false;
+        bool showEqualizer = false;
         int argumentCount = 0;
         if (auto arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount)) {
             for (int i = 1; i < argumentCount; ++i) {
+                showEqualizer |= wcscmp(arguments[i], L"--show-eq") == 0;
                 startInTray |= wcscmp(arguments[i], L"--start-in-tray") == 0;
                 resumeSetup |= wcscmp(arguments[i], L"--resume-setup") == 0;
             }
@@ -47,7 +49,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (is_portable()) {
             try {
                 const auto directory = get_config_dir();
-                std::ofstream log(directory + "\winui_debug.log", std::ios::app);
+                std::ofstream log(directory + "\\winui_debug.log", std::ios::app);
                 if (!log) throw std::runtime_error("Portable Data is not writable");
             } catch (...) {
                 MessageBoxW(nullptr,
@@ -79,7 +81,7 @@ namespace winrt::A2DPWBWinUI::implementation
             return;
         }
         // Redirect stderr to log file for BTstack/debug output
-        const auto logPath = get_config_dir() + "\winui_debug.log";
+        const auto logPath = get_config_dir() + "\\winui_debug.log";
         freopen(logPath.c_str(), "w", stderr);
 
         auto main = make_self<MainWindow>();
@@ -94,5 +96,6 @@ namespace winrt::A2DPWBWinUI::implementation
         HWND hwnd = nullptr;
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
         main->ShowAtLaunch(hwnd, startInTray, resumeSetup);
+        if (showEqualizer) main->OnEqualizerClick(nullptr, nullptr);
     }
 }
