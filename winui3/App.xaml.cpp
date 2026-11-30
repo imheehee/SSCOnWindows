@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "App.xaml.h"
+#include "eq_diagnostics.h"
 #include "MainWindow.xaml.h"
 #include <microsoft.ui.xaml.window.h>
 #include <shellapi.h>
@@ -16,16 +17,11 @@ namespace winrt::A2DPWBWinUI::implementation
 {
     App::App()
     {
-#if defined _DEBUG && !defined DISABLE_XAML_GENERATED_BREAK_ON_UNHANDLED_EXCEPTION
-        UnhandledException([](IInspectable const&, UnhandledExceptionEventArgs const& e)
-        {
-            if (IsDebuggerPresent())
-            {
-                auto errorMessage = e.Message();
-                __debugbreak();
-            }
+        UnhandledException([](IInspectable const&, UnhandledExceptionEventArgs const& e) noexcept {
+            try { eq_diagnostics::log("XAML unhandled", static_cast<unsigned long>(e.Exception().value),
+                                     winrt::to_string(e.Message()).c_str()); }
+            catch (...) {}
         });
-#endif
     }
 
     App::~App()
@@ -76,11 +72,12 @@ namespace winrt::A2DPWBWinUI::implementation
                 DWORD pid = 0;
                 GetWindowThreadProcessId(existing, &pid);
                 AllowSetForegroundWindow(pid);
-                PostMessageW(existing, MainWindow::RestoreMessage(), resumeSetup ? 1 : 0, 0);
+                PostMessageW(existing, MainWindow::RestoreMessage(), (resumeSetup ? 1 : 0) | (showEqualizer ? 2 : 0), 0);
             }
             Exit();
             return;
         }
+        eq_diagnostics::initialize();
         // Redirect stderr to log file for BTstack/debug output
         const auto logPath = get_config_dir() + "\\winui_debug.log";
         freopen(logPath.c_str(), "w", stderr);

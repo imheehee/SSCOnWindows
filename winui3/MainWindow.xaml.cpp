@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include "eq_diagnostics.h"
 #if __has_include("MainWindow.g.cpp")
 #include "MainWindow.g.cpp"
 #endif
@@ -832,7 +833,8 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (message == RestoreMessage()) {
             self.RestoreFromTray();
-            if (wp) self.ShowFirstRun();
+            if (wp & 1) self.ShowFirstRun();
+            if (wp & 2) self.OnEqualizerClick(nullptr, nullptr);
             return 0;
         }
         if (message == taskbarCreated) {
@@ -1422,6 +1424,14 @@ namespace winrt::A2DPWBWinUI::implementation
 
     winrt::fire_and_forget MainWindow::OnEqualizerClick(IInspectable const&, RoutedEventArgs const&)
     {
+        const auto guard = [](const char* phase, auto handler) {
+            return [phase, handler](auto const& sender, auto const& args) noexcept {
+                try { handler(sender, args); }
+                catch (...) { eq_diagnostics::current_exception(phase); }
+            };
+        };
+        try {
+        eq_diagnostics::log("EQ open requested");
         if (equalizerWindow_) {
             equalizerWindow_.Activate();
             co_return;
@@ -1429,10 +1439,10 @@ namespace winrt::A2DPWBWinUI::implementation
         auto lifetime = get_strong();
         std::string address = settings_.last_device_mac;
         Window panel;
-        equalizerWindow_ = panel;
+        eq_diagnostics::log("EQ Window constructed");
         panel.Title(UiText(L"SSCOnWindows — Audio EQ", L"SSCOnWindows — 오디오 EQ"));
         ScrollViewer scroll;
-        scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
         scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         Grid layout;
@@ -1453,7 +1463,7 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         auto back = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"/>)");
         back.Child(scroll);
-        panel.Content(back);
+        eq_diagnostics::log("EQ resource root created");
         StackPanel device, body;
         device.Spacing(8);
         body.Spacing(8);
@@ -1501,7 +1511,9 @@ namespace winrt::A2DPWBWinUI::implementation
         curve.VerticalAlignment(VerticalAlignment::Top);
         curve.Stroke(Media::SolidColorBrush(Windows::UI::Color{255, 53, 156, 235}));
         curve.StrokeThickness(2);
-        chart.Children().Append(curve);
+        Canvas plot;
+        plot.Children().Append(curve);
+        chart.Children().Append(plot);
         body.Children().Append(chart);
         Grid axis;
         const wchar_t* ticks[] = {L"20 Hz", L"200 Hz", L"2 kHz", L"20 kHz"};
@@ -1545,6 +1557,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto frequency = i == 0 ? 0 : pcm_eq::frequencies[i - 1];
             const std::wstring name = i == 0 ? UiText(L"Preamp", L"프리앰프")
                 : frequency >= 1000 ? std::to_wstring(frequency / 1000) + L"k" : std::to_wstring(frequency);
+            Automation::AutomationProperties::SetAutomationId(slider, L"EqBand" + std::to_wstring(i));
             Automation::AutomationProperties::SetName(slider, i ? name + L" Hz" : name);
             doubleTaps[i] = slider.DoubleTapped([slider](auto const&, auto const& e) {
                 slider.Value(0);
@@ -1562,8 +1575,11 @@ namespace winrt::A2DPWBWinUI::implementation
             caption.Text(name);
             band.Children().Append(caption);
         }
+        std::optional<bool> lastWide;
         const auto reflow = [&] {
-            const bool wide = layout.ActualWidth() >= 860;
+            const bool wide = scroll.ActualWidth() >= 860;
+            if (lastWide == wide) return;
+            lastWide = wide;
             leftColumn.Width(wide ? GridLength{304, GridUnitType::Pixel} : GridLength{1, GridUnitType::Star});
             rightColumn.Width(wide ? GridLength{1, GridUnitType::Star} : GridLength{0, GridUnitType::Pixel});
             Grid::SetColumn(rightCard, wide ? 1 : 0);
@@ -1610,10 +1626,10 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         std::array<event_token, 11> sliderEvents{};
         for (size_t i = 0; i < sliders.size(); ++i)
-            sliderEvents[i] = sliders[i].ValueChanged([&](auto const&, auto const&) { update(); });
-        auto enableEvent = enabled.Toggled([&](auto const&, auto const&) { update(); });
-        auto sizeEvent = layout.SizeChanged([&](auto const&, auto const&) { reflow(); });
-        auto chartEvent = chart.SizeChanged([&](auto const&, auto const&) { update(); });
+            sliderEvents[i] = sliders[i].ValueChanged(guard("EQ gain", [&](auto const&, auto const&) { update(); }));
+        auto enableEvent = enabled.Toggled(guard("EQ enable", [&](auto const&, auto const&) { update(); }));
+        auto sizeEvent = scroll.SizeChanged(guard("EQ resize", [&](auto const&, auto const&) { reflow(); }));
+        auto chartEvent = chart.SizeChanged(guard("EQ graph resize", [&](auto const&, auto const&) { update(); }));
         const auto loadDevice = [&] {
             const auto values = settings_.device_equalizers.find(address);
             if (values != settings_.device_equalizers.end()) load(values->second);
@@ -1657,7 +1673,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const auto button = [&](const auto& parent, const wchar_t* text, auto handler) {
             Button b;
             b.Content(box_value(text));
-            buttons.emplace_back(b, b.Click(handler));
+            buttons.emplace_back(b, b.Click(guard("EQ command", handler)));
             parent.Children().Append(b);
             return b;
         };
@@ -1674,6 +1690,10 @@ namespace winrt::A2DPWBWinUI::implementation
             preset.Text(L"");
         });
         button(presetBar, UiText(L"Reset", L"초기화"), [&](auto const&, auto const&) { load({}); });
+        button(body, UiText(L"Open diagnostic logs", L"진단 로그 폴더 열기"), [&](auto const&, auto const&) {
+            if (!eq_diagnostics::directory.empty())
+                ShellExecuteW(nullptr, L"open", eq_diagnostics::directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
 
         TextBlock model, budsStatus;
         model.FontSize(14);
@@ -1825,13 +1845,21 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         auto timer = dispatcher_.CreateTimer();
         timer.Interval(std::chrono::milliseconds(500));
-        auto subscription = timer.Tick([&](auto const&, auto const&) { refresh(); });
+        auto subscription = timer.Tick(guard("EQ status refresh", [&](auto const&, auto const&) { refresh(); }));
         refresh();
-        timer.Start();
+
 
         winrt::handle closed{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-        auto closeEvent = panel.Closed([signal = closed.get(), weak = get_weak()](auto const&, auto const&) {
-            if (auto self = weak.get()) self->settings_.save();
+        if (!closed) winrt::throw_last_error();
+        auto closeEvent = panel.Closed([signal = closed.get(), weak = get_weak(), timer](auto const&, auto const&) noexcept {
+            try {
+                timer.Stop();
+                if (auto self = weak.get()) {
+                    self->equalizerWindow_ = nullptr;
+                    self->settings_.save();
+                }
+            } catch (...) { eq_diagnostics::current_exception("EQ close"); }
+            eq_diagnostics::log("EQ closed");
             SetEvent(signal);
         });
         auto bounds = panel.AppWindow();
@@ -1841,8 +1869,20 @@ namespace winrt::A2DPWBWinUI::implementation
         const int width = std::min(MulDiv(1050, dpi, 96), area.Width);
         const int height = std::min(MulDiv(760, dpi, 96), area.Height);
         bounds.MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height});
-        reflow();
-        panel.Activate();
+        eq_diagnostics::log("EQ controls constructed");
+        panel.Content(back);
+        equalizerWindow_ = panel;
+        try {
+            panel.Activate();
+            eq_diagnostics::log("EQ activated");
+        } catch (...) {
+            equalizerWindow_ = nullptr;
+            timer.Stop();
+            panel.Closed(closeEvent);
+            try { panel.Close(); } catch (...) {}
+            throw;
+        }
+        timer.Start();
         if (!equalizerCapturePath_.empty()) CaptureEqualizer(back, std::exchange(equalizerCapturePath_, {}));
         winrt::apartment_context ui;
         co_await winrt::resume_on_signal(closed.get());
@@ -1855,7 +1895,7 @@ namespace winrt::A2DPWBWinUI::implementation
         conversation.Toggled(conversationEvent);
         for (const auto& [control, event] : buttons) control.Click(event);
         for (const auto& [control, event] : choiceEvents) control.Click(event);
-        layout.SizeChanged(sizeEvent);
+        scroll.SizeChanged(sizeEvent);
         chart.SizeChanged(chartEvent);
         for (size_t i = 0; i < sliders.size(); ++i) {
             sliders[i].ValueChanged(sliderEvents[i]);
@@ -1863,8 +1903,10 @@ namespace winrt::A2DPWBWinUI::implementation
             sliders[i].PointerWheelChanged(wheels[i]);
         }
         enabled.Toggled(enableEvent);
-        equalizerWindow_ = nullptr;
-        settings_.save();
+        } catch (...) {
+            eq_diagnostics::current_exception("EQ open or teardown");
+            AppendLog(LogTag::Error, UiText("Audio EQ error. See the diagnostic logs.", "오디오 EQ 오류. 진단 로그를 확인하세요."));
+        }
     }
 
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)

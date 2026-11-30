@@ -191,6 +191,19 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ascii
 
+      - name: Exercise the packaged WinUI EQ window
+        shell: powershell
+        id: eq_gui
+        continue-on-error: true
+        run: |
+          ./tools/test-eq-window.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check') (Join-Path $PWD 'dist/eq-evidence')
+
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('dist/eq-evidence/*') != ''
+        with:
+          name: SSCOnWindows-EQ-diagnostics
+          path: dist/eq-evidence
+
       - name: Capture the actual WinUI EQ window
         shell: pwsh
         continue-on-error: true
