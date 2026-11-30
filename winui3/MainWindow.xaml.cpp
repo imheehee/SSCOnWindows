@@ -1499,6 +1499,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         ToggleSwitch enabled;
         enabled.Header(box_value(UiText(L"PCM equalizer", L"PCM 이퀄라이저")));
+        Automation::AutomationProperties::SetAutomationId(enabled, L"EqEnabled");
         body.Children().Append(enabled);
         TextBlock graphLabel, clipStatus;
         graphLabel.TextWrapping(TextWrapping::Wrap);
@@ -1510,6 +1511,7 @@ namespace winrt::A2DPWBWinUI::implementation
         body.Children().Append(meter);
         Grid chart;
         chart.Height(134);
+        Automation::AutomationProperties::SetAutomationId(chart, L"EqResponse");
         auto chartBackground = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource ControlFillColorDefaultBrush}"/>)");
         chart.Children().Append(chartBackground);
         Shapes::Polyline curve;

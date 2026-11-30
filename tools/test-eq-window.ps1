@@ -6,6 +6,10 @@ $startedAt = Get-Date
 $process = Start-Process $exe -ArgumentList '--show-eq' -WorkingDirectory $PortableDir -PassThru
 $ae = [Windows.Automation.AutomationElement]
 $scope = [Windows.Automation.TreeScope]
+function Find-Control($window, [string]$Id) {
+    $condition = [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, $Id)
+    return $window.FindFirst($scope::Descendants, $condition)
+}
 function Find-Window {
     foreach ($window in $ae::RootElement.FindAll($scope::Children, [Windows.Automation.Condition]::TrueCondition)) {
         if ($window.Current.ProcessId -eq $process.Id -and $window.Current.Name -match 'Audio EQ|오디오 EQ') {
@@ -26,11 +30,10 @@ function Wait-Window([bool]$Open) {
 try {
     for ($cycle = 1; $cycle -le 20; $cycle++) {
         $window = Wait-Window $true
-        $condition = [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, 'EqBand5')
         $slider = $null
         for ($attempt = 0; $attempt -lt 30 -and !$slider; $attempt++) {
             if ($process.HasExited) { throw "EQ process exited while waiting for controls, code $($process.ExitCode)" }
-            $slider = $window.FindFirst($scope::Descendants, $condition)
+            $slider = Find-Control $window 'EqBand5'
             if (!$slider) { Start-Sleep -Milliseconds 200 }
         }
         if (!$slider) { throw 'EQ window exists but slider did not appear in the accessibility tree' }
@@ -38,6 +41,23 @@ try {
         $value = if ($cycle % 2) { 4.0 } else { -4.0 }
         $range.SetValue($value)
         if ($range.Current.Value -ne $value) { throw 'EQ slider value did not change' }
+        if ($cycle -eq 1) {
+            $toggle = Find-Control $window 'EqEnabled'
+            if (!$toggle) { throw 'The unpaired software EQ toggle was not exposed' }
+            $togglePattern = $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            $before = $togglePattern.Current.ToggleState
+            $togglePattern.Toggle()
+            if ($togglePattern.Current.ToggleState -eq $before) { throw 'EQ toggle did not change' }
+            foreach ($band in 0..10) {
+                $control = Find-Control $window "EqBand$band"
+                if (!$control) { throw "Band $band missing" }
+                $bandRange = $control.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+                $bandRange.SetValue(3.0)
+                if ($bandRange.Current.Value -ne 3.0) { throw "Band $band did not change" }
+            }
+            $togglePattern.Toggle()
+            Write-Host 'EQ on/off, all 10 bands and preamp passed'
+        }
         Start-Sleep -Milliseconds 250
         $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         Wait-Window $false

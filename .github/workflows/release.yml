@@ -15,6 +15,8 @@ jobs:
   build:
     name: Build Windows x64 ZIP and installer
     runs-on: windows-2025-vs2026
+    outputs:
+      eq_verified: ${{ steps.eq_gui.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -212,6 +214,12 @@ jobs:
         run: |
           ./tools/test-eq-window.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check') (Join-Path $PWD 'dist/eq-evidence')
 
+      - name: Record GUI verification outcome in the Test ZIP artifact
+        shell: pwsh
+        run: |
+          "EQ GUI automation: ${{ steps.eq_gui.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
+            Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('dist/eq-evidence/*') != ''
         with:
@@ -240,12 +248,13 @@ jobs:
             dist/*.sha256
             dist/SSCOnWindows-Setup-x64.exe
             dist/SHA256SUMS.txt
+            dist/EQ-VERIFICATION.txt
             dist/SSCOnWindows-EQ.png
           if-no-files-found: error
 
   release:
     name: Create draft release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.eq_verified == 'success'
     needs: build
     runs-on: windows-2022
     permissions:
