@@ -63,6 +63,8 @@
                         ToolTipService.ToolTip="Reconnect to the device used most recently" />
                 <Button x:Uid="ClearButton" x:Name="ClearButton" Content="Clear Log" Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}" Click="OnClearLogClick"
                         ToolTipService.ToolTip="Empty the activity log" />
+                <Button x:Name="EqualizerButton" Content="Audio EQ" Click="OnEqualizerClick"
+                        Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}" />
                 <Button x:Uid="SetupButton" x:Name="SetupButton" Content="Setup &amp; Help" Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}" Click="OnSetupClick"
                         ToolTipService.ToolTip="First-time pairing steps and troubleshooting FAQ" />
             </VariableSizedWrapGrid>

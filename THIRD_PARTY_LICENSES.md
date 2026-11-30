@@ -218,3 +218,11 @@ The optional `ssc_native_experimental.dll` is built from
 under BSD-3-Clause. The distributor includes the full upstream license at
 `licenses/samsung-ssc-encoder.txt`. The upstream reference decoder is used
 for conformance testing only.
+
+### Galaxy Buds control protocol reference
+
+[GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient/tree/da9da2783f865b97c560e78c5153bc0228c72674)
+(GPL-3.0) was consulted for the publicly documented SM-R190 Bluetooth
+message identifiers and wire formats. This project implements its own
+serialization, parsing and BTstack transport, and does not bundle or link
+GalaxyBudsClient code or binaries.

@@ -12,6 +12,7 @@ if(BUILD_TESTING)
         unit/codec_policy_tests.cpp
         unit/audio_timing_tests.cpp
         unit/a760_payload_tests.cpp
+        unit/buds_eq_tests.cpp
         ${CMAKE_SOURCE_DIR}/app/src/a760_payload.cpp
         integration/negotiation_tests.cpp
     )

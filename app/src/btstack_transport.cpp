@@ -30,6 +30,9 @@ extern "C" {
 #include "classic/avrcp_controller.h"
 #include "classic/avrcp_target.h"
 #include "classic/sdp_server.h"
+#include "classic/sdp_client.h"
+#include "classic/sdp_client_rfcomm.h"
+#include "classic/rfcomm.h"
 #include "classic/btstack_link_key_db_memory.h"
 #include "btstack_link_key_db_file.h"
 #include "hci_dump.h"
@@ -427,6 +430,7 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
 
     /* Initialize SDP server (needed for remote devices querying our services) */
     sdp_init();
+    rfcomm_init();
 
     /* Register HCI event handler (for BTSTACK_EVENT_STATE, pairing events, etc.) */
     hci_event_callback_registration.callback = &packet_handler_trampoline;
@@ -484,7 +488,12 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
     }
 
     /* Run the event loop (blocks until shutdown) */
+    btstack_timer_source_t buds_timer{};
+    btstack_run_loop_set_timer_handler(&buds_timer, &buds_tick);
+    btstack_run_loop_set_timer(&buds_timer, 100);
+    btstack_run_loop_add_timer(&buds_timer);
     btstack_run_loop_execute();
+    btstack_run_loop_remove_timer(&buds_timer);
     self->reset_media_playout();
     if (self->media_waitable_timer_) {
         btstack_run_loop_remove_data_source(&media_source);
@@ -627,6 +636,8 @@ void BtStackTransport::shutdown() {
         avrcp_controller_deinit();
         avrcp_deinit();
         a2dp_source_deinit();
+        rfcomm_deinit();
+        sdp_client_deinit();
         sdp_deinit();
         l2cap_deinit();
         btstack_run_loop_deinit();
@@ -1736,6 +1747,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
         if (a2dp_subevent_signaling_connection_released_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         reset_media_playout();
+        close_buds();
         fprintf(stderr, "BTstack: Signaling connection released\n");
         connected_.store(false);
         streaming_.store(false);
@@ -1889,4 +1901,119 @@ bool BtStackTransport::wait_for_event(void *event_handle, uint32_t timeout_ms) {
             event_handle, result, elapsed);
     fflush(stderr);
     return (result == WAIT_OBJECT_0); /* only first handle = success */
+}
+
+buds::Status BtStackTransport::buds_status() {
+    std::lock_guard<std::mutex> guard(buds_mutex_);
+    return buds_status_;
+}
+
+void BtStackTransport::close_buds() {
+    buds_request_.store(0);
+    buds_outgoing_ = 0;
+    buds_open_ = false;
+    buds_channel_ = 0;
+    buds_decoder_ = {};
+    {
+        std::lock_guard<std::mutex> guard(buds_mutex_);
+        buds_status_ = {};
+    }
+    const auto cid = buds_cid_;
+    buds_cid_ = 0;
+    if (cid) rfcomm_disconnect(cid);
+}
+
+void BtStackTransport::buds_tick(btstack_timer_source *timer) {
+    auto &self = *instance_;
+    btstack_run_loop_set_timer(timer, 100);
+    btstack_run_loop_add_timer(timer);
+    const unsigned request = self.buds_request_.exchange(0);
+    if (!request || !self.streaming_.load() || !self.has_remote_addr_) return;
+    if (request == buds::open) {
+        if (self.buds_cid_ || self.buds_query_) return;
+        self.buds_channel_ = 0;
+        self.buds_query_ = true;
+        if (sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(
+                &buds_packet, self.remote_addr_be_, 0x1101) != ERROR_CODE_SUCCESS)
+            self.buds_query_ = false;
+        return;
+    }
+    if (!self.buds_open_ || !self.buds_status().valid) return;
+    const auto value = request & 255;
+    switch (request >> 8) {
+    case buds::equalizer:
+        if (value > 5) return;
+        break;
+    case buds::noise:
+        if (value > 2) return;
+        break;
+    case buds::touch_lock:
+        if (value > 1) return;
+        break;
+    case buds::conversation:
+        if (value > 1 || self.buds_status().detect < 0) return;
+        break;
+    default:
+        return;
+    }
+    self.buds_outgoing_ = request;
+    if (rfcomm_request_can_send_now_event(self.buds_cid_)) self.buds_outgoing_ = 0;
+}
+
+void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    auto &self = *instance_;
+    if (type == RFCOMM_DATA_PACKET && self.buds_open_ && channel == self.buds_cid_) {
+        self.buds_decoder_.append(packet, size, [&self](uint8_t id, const uint8_t *data, size_t length) {
+            std::lock_guard<std::mutex> guard(self.buds_mutex_);
+            auto &status = self.buds_status_;
+            if (id == buds::extended_status) buds::parse_status(data, length, status);
+            if (!status.valid) return;
+            if (id == 96 && length >= 7) {
+                status.left = data[1] <= 100 ? data[1] : -1;
+                status.right = data[2] <= 100 ? data[2] : -1;
+                status.battery_case = data[6] <= 100 ? data[6] : -1;
+            }
+            if (id == buds::noise_update && length && data[0] <= 2) status.noise_mode = data[0];
+            if (id != 66 || length < 2) return;
+            if (data[0] == buds::equalizer && data[1] <= 5) status.eq = data[1];
+            if (data[0] == buds::noise && data[1] <= 2) status.noise_mode = data[1];
+            if (data[0] == buds::touch_lock && data[1] <= 1) status.touch = data[1];
+            if (data[0] == buds::conversation && data[1] <= 1) status.detect = data[1];
+        });
+        return;
+    }
+    if (type != HCI_EVENT_PACKET || !size) return;
+    switch (hci_event_packet_get_type(packet)) {
+    case SDP_EVENT_QUERY_RFCOMM_SERVICE:
+        if (self.buds_query_ && !self.buds_channel_)
+            self.buds_channel_ = sdp_event_query_rfcomm_service_get_rfcomm_channel(packet);
+        break;
+    case SDP_EVENT_QUERY_COMPLETE:
+        self.buds_query_ = false;
+        if (!self.streaming_.load() || !self.buds_channel_ || sdp_event_query_complete_get_status(packet)) break;
+        if (rfcomm_create_channel(&buds_packet, self.remote_addr_be_, self.buds_channel_, &self.buds_cid_))
+            self.buds_cid_ = 0;
+        break;
+    case RFCOMM_EVENT_CHANNEL_OPENED:
+        if (rfcomm_event_channel_opened_get_rfcomm_cid(packet) != self.buds_cid_) break;
+        if (rfcomm_event_channel_opened_get_status(packet))
+            self.buds_cid_ = 0;
+        else
+            self.buds_open_ = true;
+        break;
+    case RFCOMM_EVENT_CHANNEL_CLOSED:
+        if (rfcomm_event_channel_closed_get_rfcomm_cid(packet) == self.buds_cid_) {
+            self.buds_cid_ = 0;
+            self.close_buds();
+        }
+        break;
+    case RFCOMM_EVENT_CAN_SEND_NOW:
+        if (self.buds_open_ && self.buds_outgoing_ &&
+            rfcomm_event_can_send_now_get_rfcomm_cid(packet) == self.buds_cid_) {
+            auto frame = buds::command(self.buds_outgoing_ >> 8, self.buds_outgoing_ & 255);
+            self.buds_outgoing_ = 0;
+            rfcomm_send(self.buds_cid_, frame.data(), static_cast<uint16_t>(frame.size()));
+        }
+        break;
+    }
 }

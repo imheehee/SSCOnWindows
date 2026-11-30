@@ -462,6 +462,8 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        EqualizerButton().Content(box_value(UiText(L"Audio EQ", L"오디오 EQ")));
+        ApplyDeviceEqualizer(settings_.last_device_mac);
         SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
         SscStableBitrate().Content(box_value(UiText(L"Stability first", L"안정성 우선")));
         SscQualityBitrate().Content(box_value(UiText(L"Quality first", L"음질 우선")));
@@ -1268,6 +1270,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
+        ApplyDeviceEqualizer(mac);
         auto &devices = settings_.sm_r190_addresses;
         if (codec_policy::buds_pro_44k_profile(name) && std::find(devices.begin(), devices.end(), mac) == devices.end())
             devices.push_back(mac);
@@ -1364,6 +1367,201 @@ namespace winrt::A2DPWBWinUI::implementation
             return;
         }
         StartStream(settings_.last_device_mac, settings_.last_device_name, "Reconnecting");
+    }
+
+    void MainWindow::ApplyDeviceEqualizer(const std::string& address)
+    {
+        pcm_eq::Settings eq;
+        const auto found = settings_.device_equalizers.find(address);
+        if (found != settings_.device_equalizers.end()) {
+            const auto& values = found->second;
+            eq.enabled = values[0] != 0;
+            eq.preamp = std::clamp(values[1], -12, 12);
+            for (size_t i = 0; i < eq.bands.size(); ++i) eq.bands[i] = std::clamp(values[i + 2], -12, 12);
+        }
+        service_->set_equalizer(eq);
+    }
+
+    winrt::fire_and_forget MainWindow::OnEqualizerClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
+        const auto address = settings_.last_device_mac;
+        if (address.empty()) {
+            AppendLog(LogTag::Info, UiText("Connect an audio device to set its EQ.", "이어폰을 연결하면 장치별 EQ를 설정할 수 있습니다."));
+            co_return;
+        }
+        ContentDialog dialog;
+        dialog.Title(box_value(UiText(L"Audio EQ and Galaxy Buds", L"오디오 EQ 및 갤럭시 버즈")));
+        dialog.CloseButtonText(UiText(L"Close", L"닫기"));
+        dialog.XamlRoot(Content().XamlRoot());
+        ScrollViewer scroll;
+        scroll.MaxHeight(560);
+        StackPanel body;
+        body.Spacing(8);
+        scroll.Content(body);
+        dialog.Content(scroll);
+        TextBlock label;
+        label.Text(UiText(L"Software EQ · PCM before encoding", L"프로그램 EQ · 인코딩 전 PCM"));
+        body.Children().Append(label);
+        CheckBox enabled;
+        enabled.Content(box_value(UiText(L"Enable software EQ", L"프로그램 EQ 켜기")));
+        body.Children().Append(enabled);
+        std::array<Slider, 11> sliders;
+        for (size_t i = 0; i < sliders.size(); ++i) {
+            auto& slider = sliders[i];
+            slider.Minimum(-12);
+            slider.Maximum(12);
+            slider.StepFrequency(1);
+            slider.Header(box_value(i ? std::to_wstring(pcm_eq::frequencies[i - 1]) + L" Hz (dB)" :
+                std::wstring(UiText(L"Preamp (dB)", L"프리앰프(dB)"))));
+            body.Children().Append(slider);
+        }
+        TextBlock graphLabel;
+        graphLabel.TextWrapping(TextWrapping::Wrap);
+        body.Children().Append(graphLabel);
+        Microsoft::UI::Xaml::Shapes::Polyline curve;
+        curve.Height(85);
+        curve.Width(320);
+        curve.Stretch(Microsoft::UI::Xaml::Media::Stretch::None);
+        curve.HorizontalAlignment(HorizontalAlignment::Left);
+        curve.Stroke(Microsoft::UI::Xaml::Media::SolidColorBrush(winrt::Windows::UI::Color{255, 80, 165, 240}));
+        curve.StrokeThickness(2);
+        body.Children().Append(curve);
+
+        bool applying = false;
+        const auto update = [&] {
+            if (applying) return;
+            AppSettings::EqualizerValues values{};
+            values[0] = enabled.IsChecked().Value();
+            pcm_eq::Settings eq;
+            eq.enabled = values[0];
+            eq.preamp = static_cast<int>(sliders[0].Value());
+            values[1] = eq.preamp;
+            for (size_t i = 0; i < eq.bands.size(); ++i) {
+                eq.bands[i] = static_cast<int>(sliders[i + 1].Value());
+                values[i + 2] = eq.bands[i];
+                sliders[i + 1].Header(box_value(std::to_wstring(pcm_eq::frequencies[i]) + L" Hz · " +
+                                              std::to_wstring(eq.bands[i]) + L" dB"));
+            }
+            sliders[0].Header(box_value(std::wstring(UiText(L"Preamp · ", L"프리앰프 · ")) +
+                                       std::to_wstring(eq.preamp) + L" dB"));
+            settings_.device_equalizers[address] = values;
+            if (settings_.last_device_mac == address) service_->set_equalizer(eq);
+            const unsigned rate = activeRequestRate_ >= 44100 ? activeRequestRate_ : 48000;
+            graphLabel.Text(std::wstring(UiText(L"20 Hz – 20 kHz · effective preamp ", L"20 Hz – 20 kHz · 실제 프리앰프 ")) +
+                            std::to_wstring(eq.enabled ? pcm_eq::headroom(eq, rate) : 0) +
+                            UiText(L" dB · chart +12 to −60 dB", L" dB · 그래프 +12 ~ −60 dB"));
+            auto points = Microsoft::UI::Xaml::Media::PointCollection();
+            for (unsigned i = 0; i <= 80; ++i) {
+                const double hz = 20 * std::pow(1000., i / 80.);
+                const double db = std::clamp(pcm_eq::response(eq, rate, hz), -60., 12.);
+                points.Append({i * 4.f, static_cast<float>((12. - db) * 84. / 72.)});
+            }
+            curve.Points(points);
+        };
+        const auto load = [&](const AppSettings::EqualizerValues& values) {
+            applying = true;
+            enabled.IsChecked(values[0] != 0);
+            for (size_t i = 0; i < sliders.size(); ++i) sliders[i].Value(std::clamp(values[i + 1], -12, 12));
+            applying = false;
+            update();
+        };
+        for (auto& slider : sliders) slider.ValueChanged([&](auto const&, auto const&) { update(); });
+        enabled.Checked([&](auto const&, auto const&) { update(); });
+        enabled.Unchecked([&](auto const&, auto const&) { update(); });
+        load(settings_.device_equalizers[address]);
+        TextBox preset;
+        preset.PlaceholderText(UiText(L"Preset name", L"프리셋 이름"));
+        body.Children().Append(preset);
+        const auto button = [&](const wchar_t* text, auto handler) {
+            Button b;
+            b.Content(box_value(text));
+            b.Click(handler);
+            body.Children().Append(b);
+        };
+        button(UiText(L"Save preset", L"프리셋 저장"), [&](auto const&, auto const&) {
+            const auto name = winrt::to_string(preset.Text());
+            if (!name.empty()) settings_.equalizer_presets[name] = settings_.device_equalizers[address];
+        });
+        button(UiText(L"Load preset", L"프리셋 불러오기"), [&](auto const&, auto const&) {
+            const auto found = settings_.equalizer_presets.find(winrt::to_string(preset.Text()));
+            if (found != settings_.equalizer_presets.end()) load(found->second);
+        });
+        button(UiText(L"Reset EQ", L"EQ 초기화"), [&](auto const&, auto const&) { load({}); });
+
+        TextBlock budsStatus;
+        budsStatus.TextWrapping(TextWrapping::Wrap);
+        body.Children().Append(budsStatus);
+        const bool supported = codec_policy::buds_pro_44k_profile(settings_.last_device_name) ||
+            std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(), address) != settings_.sm_r190_addresses.end();
+        const auto eligible = [&] { return supported && isStreaming_ && settings_.last_device_mac == address; };
+        Button open;
+        open.Content(box_value(UiText(L"Open Buds control channel", L"버즈 자체 제어 연결")));
+        open.Click([&](auto const&, auto const&) { if (eligible()) service_->request_buds(buds::open); });
+        body.Children().Append(open);
+        ComboBox deviceEq, noise;
+        const wchar_t* eqNames[] = {UiText(L"Normal", L"일반"), UiText(L"Bass boost", L"저음 강조"),
+            UiText(L"Soft", L"부드러운"), UiText(L"Dynamic", L"풍성한"), UiText(L"Clear", L"선명한"),
+            UiText(L"Treble boost", L"고음 강조")};
+        for (auto name : eqNames) deviceEq.Items().Append(box_value(name));
+        for (auto name : {UiText(L"Off", L"소음 제어 끄기"), UiText(L"ANC", L"액티브 노이즈 캔슬링"),
+                          UiText(L"Ambient", L"주변 소리 듣기")}) noise.Items().Append(box_value(name));
+        deviceEq.Header(box_value(UiText(L"Buds built-in EQ", L"버즈 자체 EQ")));
+        noise.Header(box_value(UiText(L"Buds noise control", L"버즈 소음 제어")));
+        body.Children().Append(deviceEq);
+        body.Children().Append(noise);
+        CheckBox touchLock, conversation;
+        touchLock.Content(box_value(UiText(L"Lock touch controls", L"터치 조작 잠금")));
+        conversation.Content(box_value(UiText(L"Conversation detection", L"대화 감지")));
+        body.Children().Append(touchLock);
+        body.Children().Append(conversation);
+        const auto apply = [&](uint8_t id, int value) {
+            if (eligible() && service_->buds_status().valid && value >= 0)
+                service_->request_buds((static_cast<unsigned>(id) << 8) | static_cast<unsigned>(value));
+        };
+        deviceEq.SelectionChanged([&](auto const&, auto const&) {
+            if (!applying) apply(buds::equalizer, deviceEq.SelectedIndex());
+        });
+        noise.SelectionChanged([&](auto const&, auto const&) {
+            if (!applying) apply(buds::noise, noise.SelectedIndex());
+        });
+        touchLock.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 1); });
+        touchLock.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::touch_lock, 0); });
+        conversation.Checked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 1); });
+        conversation.Unchecked([&](auto const&, auto const&) { if (!applying) apply(buds::conversation, 0); });
+        const auto refresh = [&] {
+            const auto state = eligible() ? service_->buds_status() : buds::Status{};
+            open.IsEnabled(eligible() && !state.valid);
+            deviceEq.IsEnabled(state.valid);
+            noise.IsEnabled(state.valid);
+            touchLock.IsEnabled(state.valid && state.touch >= 0);
+            conversation.IsEnabled(state.valid && state.detect >= 0);
+            applying = true;
+            deviceEq.SelectedIndex(state.eq < 6 ? state.eq : -1);
+            noise.SelectedIndex(state.noise_mode);
+            touchLock.IsChecked(state.touch == 1);
+            conversation.IsChecked(state.detect == 1);
+            applying = false;
+            const auto battery = [](int value) {
+                return value < 0 ? std::wstring(L"—") : std::to_wstring(value) + L"%";
+            };
+            budsStatus.Text(state.valid
+                ? std::wstring(UiText(L"Buds · left ", L"버즈 · 왼쪽 ")) + battery(state.left) +
+                  UiText(L" · right ", L" · 오른쪽 ") + battery(state.right) +
+                  UiText(L" · case ", L" · 케이스 ") + battery(state.battery_case)
+                : std::wstring(eligible()
+                    ? UiText(L"Buds control · waiting for headset status", L"버즈 제어 · 이어폰 상태 수신 대기")
+                    : UiText(L"Buds control · SM-R190 streaming session required", L"버즈 제어 · SM-R190 재생 세션 필요")));
+        };
+        auto timer = dispatcher_.CreateTimer();
+        timer.Interval(std::chrono::milliseconds(500));
+        auto subscription = timer.Tick([&](auto const&, auto const&) { refresh(); });
+        refresh();
+        timer.Start();
+        try { co_await dialog.ShowAsync(); } catch (...) {}
+        timer.Stop();
+        timer.Tick(subscription);
+        settings_.save();
     }
 
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)

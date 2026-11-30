@@ -12,6 +12,7 @@
 #define BTSTACK_TRANSPORT_H
 
 #include "audio_encoder.h"
+#include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
 #include "audio_timing.h"
@@ -186,6 +187,10 @@ public:
 
     /* Check if connected and stream is active */
     bool is_connected() const;
+    void request_buds(unsigned command) {
+        buds_request_.store(command);
+    }
+    buds::Status buds_status();
     bool is_streaming() const;
 
     /*
@@ -348,6 +353,18 @@ private:
     uint8_t channels_ = 2;
 
     /* Stored remote address for reconnection (big-endian / BTstack format) */
+    static void buds_tick(btstack_timer_source *timer);
+    static void buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
+    void close_buds();
+    std::atomic<unsigned> buds_request_{0};
+    std::mutex buds_mutex_;
+    buds::Status buds_status_{};
+    buds::Decoder buds_decoder_;
+    uint16_t buds_cid_ = 0;
+    uint8_t buds_channel_ = 0;
+    bool buds_query_ = false, buds_open_ = false;
+    unsigned buds_outgoing_ = 0;
+
     uint8_t remote_addr_be_[6] = {};
     bool has_remote_addr_ = false;
 

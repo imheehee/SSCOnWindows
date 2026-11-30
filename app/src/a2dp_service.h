@@ -11,6 +11,8 @@
 #ifndef A2DP_SERVICE_H
 #define A2DP_SERVICE_H
 
+#include "pcm_equalizer.h"
+#include "buds_protocol.h"
 #include "audio_encoder.h"
 #include "audio_device_enum.h"
 #include "bt_device.h"
@@ -141,6 +143,9 @@ public:
     /* ---- Device volume (AVRCP absolute volume, drives the headphones) ----
      * 0.0 = mute .. 1.0 = max. Requires an active AVRCP connection. */
     void set_device_volume(float volume);
+    buds::Status buds_status();
+    void request_buds(unsigned command);
+    void set_equalizer(const pcm_eq::Settings &settings);
     void set_playback_volume(uint32_t percent);
     float get_device_volume() const;
     uint8_t get_absolute_volume() const; /* 0-127, 0 = unknown */

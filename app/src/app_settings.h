@@ -7,6 +7,8 @@
 #define APP_SETTINGS_H
 
 #include <string>
+#include <array>
+#include <map>
 #include <vector>
 #include <cstdint>
 
@@ -18,6 +20,10 @@ public:
     uint32_t playback_volume_percent = 100;
     int audio_buffer_preset = -1; // infer preset from legacy settings
     uint32_t audio_buffer_ms = 40;
+    // Values: enabled, preamp, then ten band gains.
+    using EqualizerValues = std::array<int, 12>;
+    std::map<std::string, EqualizerValues> device_equalizers;
+    std::map<std::string, EqualizerValues> equalizer_presets;
     bool first_run_done = false;
     bool a760_auto_init = false;
     void load();

@@ -219,6 +219,16 @@ static void convert_f32_to_i32(const float *src, int32_t *dst, uint32_t n) {
 static std::atomic<uint32_t> ring_overflow_count{0};
 static std::atomic<uint64_t> diag_capture_bytes{0};
 static std::atomic<uint32_t> playback_percent{100};
+static std::atomic<uint64_t> equalizer_values{0};
+
+void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {
+    const auto pack = [](int value) { return static_cast<uint64_t>(std::clamp(value, -12, 12) + 12); };
+    uint64_t bits = settings.enabled ? 1 : 0;
+    bits |= pack(settings.preamp) << 1;
+    for (size_t i = 0; i < settings.bands.size(); ++i)
+        bits |= pack(settings.bands[i]) << (6 + 5 * i);
+    equalizer_values.store(bits, std::memory_order_relaxed);
+}
 static constexpr size_t probe_frame_limit = 128;
 static bool capture_ssc_probe = false;
 
@@ -290,6 +300,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     std::vector<float> previous_float;
     std::vector<int16_t> previous_int;
     audio_timing::EncodeWindow timing;
+    pcm_eq::Processor equalizer;
+    uint64_t applied_eq = 0;
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     uint8_t accum[2048];
@@ -539,6 +551,21 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         audio_timing::apply_pcm_gain(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
                     else
                         audio_timing::apply_pcm_gain(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
+
+                    const auto eq = equalizer_values.load(std::memory_order_relaxed);
+                    if (eq != applied_eq) {
+                        pcm_eq::Settings settings;
+                        settings.enabled = (eq & 1) != 0;
+                        settings.preamp = static_cast<int>((eq >> 1) & 31) - 12;
+                        for (size_t i = 0; i < settings.bands.size(); ++i)
+                            settings.bands[i] = static_cast<int>((eq >> (6 + 5 * i)) & 31) - 12;
+                        equalizer.configure(settings, encode_sr);
+                        applied_eq = eq;
+                    }
+                    if (bps == 4)
+                        equalizer.process(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, g_pcm_int32_scale);
+                    else
+                        equalizer.process(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, 32767.);
 
                     if (measure_volume) {
                         char gain_trace[220];
@@ -1907,4 +1934,14 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     CoUninitialize();
+}
+
+buds::Status A2dpService::buds_status() {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    return transport_ ? transport_->buds_status() : buds::Status{};
+}
+
+void A2dpService::request_buds(unsigned command) {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    if (transport_) transport_->request_buds(command);
 }

@@ -47,6 +47,13 @@ void AppSettings::load() {
     mica_enabled = j.value("mica_enabled", mica_enabled);
     reduce_motion = j.value("reduce_motion", reduce_motion);
 
+    try {
+        device_equalizers = j.value("device_equalizers", device_equalizers);
+        equalizer_presets = j.value("equalizer_presets", equalizer_presets);
+    } catch (const json::exception &) {
+        device_equalizers.clear();
+        equalizer_presets.clear();
+    }
     first_run_done = j.value("first_run_done", first_run_done);
     ssc_experimental_native = j.value("ssc_experimental_native", ssc_experimental_native);
     ssc_native = j.value("ssc_native", ssc_native);
@@ -91,6 +98,8 @@ void AppSettings::save() const {
     j["mica_enabled"] = mica_enabled;
     j["reduce_motion"] = reduce_motion;
 
+    j["device_equalizers"] = device_equalizers;
+    j["equalizer_presets"] = equalizer_presets;
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;
