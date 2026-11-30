@@ -110,6 +110,12 @@ try {
             if ($custom.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
                 throw 'Manual adjustment did not select Custom'
             }
+            Write-Host 'All 13 factory presets and the manual Custom transition passed'
+        }
+        Start-Sleep -Milliseconds 250
+        $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        Wait-Window $false
+        if ($cycle -eq 1) {
             $settings = (Get-Content $settingsPath -Raw) -replace '(?m)^(\s*)""\s*:', '$1"default_device":' | ConvertFrom-Json
             if ($settings.equalizer_protection -ne $expectedMode -or !$settings.equalizer_protection_confirmed) {
                 throw 'Upgrade or preset selection did not preserve the expected protection mode'
@@ -118,11 +124,7 @@ try {
                 throw 'Upgrade changed the saved preset preamp'
             }
             Write-Host "First tab order, disconnected selection, and protection migration to mode $expectedMode passed"
-            Write-Host 'All 13 factory presets and the manual Custom transition passed'
         }
-        Start-Sleep -Milliseconds 250
-        $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        Wait-Window $false
         if ($cycle -lt $Cycles) {
             $secondary = Start-Process $exe -ArgumentList '--show-eq' -WorkingDirectory $AppDir -PassThru
             if (!$secondary.WaitForExit(15000)) { throw 'Second process did not forward EQ activation' }
