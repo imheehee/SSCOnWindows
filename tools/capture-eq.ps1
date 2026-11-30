@@ -1,7 +1,6 @@
 param([string]$PortableDir, [string]$Output)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -14,6 +13,7 @@ public static class CaptureEq {
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr wnd);
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr wnd);
     [DllImport("user32")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32")] public static extern bool GetWindowRect(IntPtr wnd, out Rect rect);
     [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr wnd, int attribute, out Rect rect, int size);
     public struct Rect { public int Left, Top, Right, Bottom; }
     public static IntPtr Find(uint owner) {
@@ -36,6 +36,9 @@ public static class CaptureEq {
 '@
 [void][CaptureEq]::SetProcessDPIAware()
 $exe = Join-Path $PortableDir 'SSCOnWindows.exe'
+$rendered = Join-Path $env:RUNNER_TEMP 'ssc-eq-render.png'
+New-Item -Path $rendered -ItemType File -Force | Out-Null
+$env:SSCONWINDOWS_EQ_CAPTURE = $rendered
 $process = Start-Process $exe -ArgumentList '--show-eq' -WorkingDirectory $PortableDir -PassThru
 try {
     for ($i = 0; $i -lt 40; $i++) {
@@ -46,9 +49,16 @@ try {
     }
     if ($hwnd -eq [IntPtr]::Zero) { throw 'No interactive EQ window was available.' }
     [void][CaptureEq]::SetForegroundWindow($hwnd)
-    Start-Sleep -Seconds 2
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 300
+        if ((Get-Item $rendered).Length -gt 4096) {
+            Copy-Item $rendered $Output -Force
+            return
+        }
+    }
     $rect = New-Object CaptureEq+Rect
-    if ([CaptureEq]::DwmGetWindowAttribute($hwnd, 9, [ref]$rect, 16) -ne 0) { throw 'EQ window bounds unavailable' }
+    if ([CaptureEq]::DwmGetWindowAttribute($hwnd, 9, [ref]$rect, 16) -ne 0 -and
+        ![CaptureEq]::GetWindowRect($hwnd, [ref]$rect)) { throw 'EQ window bounds unavailable' }
     $size = New-Object Drawing.Size(($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top))
     $bitmap = New-Object Drawing.Bitmap($size.Width, $size.Height)
     try {

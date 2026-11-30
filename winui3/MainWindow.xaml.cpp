@@ -28,6 +28,10 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -49,6 +53,33 @@ namespace
     const wchar_t* UiText(const wchar_t* english, const wchar_t* korean)
     {
         return IsKorean() ? korean : english;
+    }
+
+    winrt::fire_and_forget CaptureEqualizer(FrameworkElement element, std::wstring path)
+    {
+        try {
+            winrt::apartment_context ui;
+            co_await winrt::resume_after(std::chrono::seconds(1));
+            co_await ui;
+            Microsoft::UI::Xaml::Media::Imaging::RenderTargetBitmap render;
+            co_await render.RenderAsync(element);
+            const auto width = render.PixelWidth(), height = render.PixelHeight();
+            if (width < 400 || height < 300) co_return;
+            const auto buffer = co_await render.GetPixelsAsync();
+            std::vector<uint8_t> pixels(buffer.Length());
+            Windows::Storage::Streams::DataReader::FromBuffer(buffer).ReadBytes(pixels);
+            const auto file = co_await Windows::Storage::StorageFile::GetFileFromPathAsync(path);
+            const auto stream = co_await file.OpenAsync(Windows::Storage::FileAccessMode::ReadWrite);
+            stream.Size(0);
+            using namespace Windows::Graphics::Imaging;
+            const auto encoder = co_await BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId(), stream);
+            encoder.SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied,
+                                 width, height, 96., 96., pixels);
+            co_await encoder.FlushAsync();
+            stream.Close();
+        } catch (const winrt::hresult_error& error) {
+            fprintf(stderr, "EQ screenshot: %s\n", winrt::to_string(error.message()).c_str());
+        }
     }
 
     std::filesystem::path ChooseA760Path(bool saveLog, bool encoder = false, const wchar_t* logName = L"a760-session.txt")
@@ -1812,6 +1843,7 @@ namespace winrt::A2DPWBWinUI::implementation
         bounds.MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height});
         reflow();
         panel.Activate();
+        if (!equalizerCapturePath_.empty()) CaptureEqualizer(back, std::exchange(equalizerCapturePath_, {}));
         winrt::apartment_context ui;
         co_await winrt::resume_on_signal(closed.get());
         co_await ui;

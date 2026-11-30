@@ -4,6 +4,7 @@
 #include <microsoft.ui.xaml.window.h>
 #include <shellapi.h>
 #include <fstream>
+#include <cstdlib>
 #include <stdexcept>
 #include <stdexcept>
 #include "config_path.h"
@@ -96,6 +97,9 @@ namespace winrt::A2DPWBWinUI::implementation
         HWND hwnd = nullptr;
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
         main->ShowAtLaunch(hwnd, startInTray, resumeSetup);
-        if (showEqualizer) main->OnEqualizerClick(nullptr, nullptr);
+        if (showEqualizer) {
+            if (const auto path = _wgetenv(L"SSCONWINDOWS_EQ_CAPTURE")) main->SetEqualizerCapturePath(path);
+            main->OnEqualizerClick(nullptr, nullptr);
+        }
     }
 }

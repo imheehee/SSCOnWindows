@@ -44,6 +44,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void OnAppearanceChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ApplyBackdrop();
         void OnReconnectLastClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void SetEqualizerCapturePath(std::wstring path) { equalizerCapturePath_ = std::move(path); }
         winrt::fire_and_forget OnEqualizerClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ApplyDeviceEqualizer(const std::string& address);
         void OnSetupClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -137,6 +138,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void StartLastAtLaunch();
         void UpdateDeviceCompatibility();
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+        std::wstring equalizerCapturePath_;
         Microsoft::UI::Xaml::Window equalizerWindow_{nullptr};
         HWND trayHwnd_ = nullptr;
         bool trayRegistered_ = false;
