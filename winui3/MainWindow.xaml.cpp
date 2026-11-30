@@ -1528,8 +1528,10 @@ namespace winrt::A2DPWBWinUI::implementation
         Shapes::Polyline rawCurve;
         rawCurve.Stroke(Media::SolidColorBrush(Windows::UI::Color{255, 200, 130, 56}));
         rawCurve.StrokeThickness(1);
-        rawCurve.StrokeDashArray().Append(4);
-        rawCurve.StrokeDashArray().Append(3);
+        Media::DoubleCollection dashes;
+        dashes.Append(4);
+        dashes.Append(3);
+        rawCurve.StrokeDashArray(dashes);
         Canvas plot;
         Canvas gridLines;
         plot.Children().Append(gridLines);
@@ -1709,10 +1711,13 @@ namespace winrt::A2DPWBWinUI::implementation
             hover.Text(label);
         }));
         const auto loadDevice = [&] {
-            const auto values = settings_.device_equalizers.find(address);
-            if (values != settings_.device_equalizers.end()) load(values->second);
-            else if (const auto defaults = settings_.device_equalizers.find(""); defaults != settings_.device_equalizers.end()) load(defaults->second);
-            else load({});
+            auto found = settings_.device_equalizers.find(address);
+            if (found == settings_.device_equalizers.end()) found = settings_.device_equalizers.find("");
+            const auto values = found != settings_.device_equalizers.end() ? found->second : AppSettings::EqualizerValues{};
+            int index = -1;
+            for (int i = 0; i < pcm_eq::preset_count; ++i)
+                if (pcm_eq::presets[i].values == values) { index = i; break; }
+            load(values, index);
         };
         loadDevice();
         StackPanel presetBar;
@@ -1721,7 +1726,8 @@ namespace winrt::A2DPWBWinUI::implementation
         body.Children().Append(presetStatus);
         body.Children().Append(presetBar);
         ComboBox presets;
-        presets.Width(112);
+        presets.Width(135);
+        Automation::AutomationProperties::SetAutomationId(presets, L"EqPresetPicker");
         presets.PlaceholderText(UiText(L"Presets", L"프리셋"));
         presetBar.Children().Append(presets);
         TextBox preset;
@@ -1915,8 +1921,9 @@ namespace winrt::A2DPWBWinUI::implementation
                 loadDevice();
             }
             const auto state = eligible() ? service_->buds_status() : buds::Status{};
-            model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"No audio device", L"오디오 장치 없음")) :
-                hstring(AToW(settings_.last_device_name)));
+            model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
+                hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
+                    std::wstring(AToW(settings_.last_device_name))));
             device.Visibility(supportsBuds() ? Visibility::Visible : Visibility::Collapsed);
             quickPresets.Visibility(supportsBuds() ? Visibility::Collapsed : Visibility::Visible);
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()

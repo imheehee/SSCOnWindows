@@ -1,5 +1,6 @@
 #include "buds_protocol.h"
 #include "pcm_equalizer.h"
+#include "eq_presets.h"
 #include "doctest/doctest.h"
 
 TEST_CASE("Buds framing accepts split messages and rejects an invalid checksum") {
@@ -64,4 +65,26 @@ TEST_CASE("PCM EQ bypass is exact, preamp reserves headroom and channels stay se
     pcm = original;
     processor.process(pcm.data(), pcm.size() / 2, 2, 32767.);
     CHECK(pcm == original);
+}
+
+TEST_CASE("Built-in presets use the PCM path with bounded gain and consistent graph headroom") {
+    for (const auto &preset : pcm_eq::presets) {
+        pcm_eq::Settings settings;
+        settings.enabled = preset.values[0] != 0;
+        settings.preamp = preset.values[1];
+        std::copy_n(preset.values.begin() + 2, settings.bands.size(), settings.bands.begin());
+        for (const auto gain : settings.bands) CHECK(std::abs(gain) <= 12);
+        for (unsigned rate : {44100u, 48000u, 96000u}) {
+            const auto raw = pcm_eq::response(settings, rate, 1000, false);
+            const auto wet = pcm_eq::response(settings, rate, 1000);
+            CHECK(wet == doctest::Approx(raw + pcm_eq::headroom(settings, rate)));
+            pcm_eq::Processor processor;
+            processor.configure(settings, rate);
+            std::array<int32_t, 4096> samples{};
+            for (size_t i = 0; i < samples.size(); ++i)
+                samples[i] = static_cast<int32_t>(0.35 * 536870912 * std::sin(i * .143));
+            processor.process(samples.data(), samples.size() / 2, 2, 536870912.);
+            CHECK(processor.clipped_samples() == 0);
+        }
+    }
 }
