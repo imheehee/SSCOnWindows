@@ -356,6 +356,7 @@ private:
     static void buds_tick(btstack_timer_source *timer);
     static void buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     void close_buds();
+    void buds_failed(const char *phase, unsigned error);
     std::atomic<unsigned> buds_request_{0};
     std::mutex buds_mutex_;
     buds::Status buds_status_{};
@@ -364,6 +365,7 @@ private:
     uint8_t buds_channel_ = 0;
     bool buds_query_ = false, buds_open_ = false;
     unsigned buds_outgoing_ = 0;
+    uint64_t buds_deadline_ = 0;
 
     uint8_t remote_addr_be_[6] = {};
     bool has_remote_addr_ = false;

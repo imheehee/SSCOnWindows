@@ -1555,7 +1555,9 @@ namespace winrt::A2DPWBWinUI::implementation
                   UiText(L" · right ", L" · 오른쪽 ") + battery(state.right) +
                   UiText(L" · case ", L" · 케이스 ") + battery(state.battery_case)
                 : std::wstring(eligible()
-                    ? UiText(L"Buds control · waiting for headset status", L"버즈 제어 · 이어폰 상태 수신 대기")
+                    ? (state.unavailable
+                        ? UiText(L"Buds control unavailable. Audio can continue.", L"버즈 제어 연결에 실패했습니다. 음악은 계속 재생할 수 있습니다.")
+                        : UiText(L"Buds control · waiting for headset status", L"버즈 제어 · 이어폰 상태 수신 대기"))
                     : UiText(L"Buds control · SM-R190 streaming session required", L"버즈 제어 · SM-R190 재생 세션 필요")));
         };
         auto timer = dispatcher_.CreateTimer();

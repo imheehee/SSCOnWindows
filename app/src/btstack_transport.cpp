@@ -1911,6 +1911,7 @@ buds::Status BtStackTransport::buds_status() {
 void BtStackTransport::close_buds() {
     buds_request_.store(0);
     buds_outgoing_ = 0;
+    buds_deadline_ = 0;
     buds_open_ = false;
     buds_channel_ = 0;
     buds_decoder_ = {};
@@ -1923,19 +1924,37 @@ void BtStackTransport::close_buds() {
     if (cid) rfcomm_disconnect(cid);
 }
 
+void BtStackTransport::buds_failed(const char *phase, unsigned error) {
+    fprintf(stderr, "Buds RFCOMM: %s (%u); audio transport remains active\n", phase, error);
+    close_buds();
+    std::lock_guard<std::mutex> guard(buds_mutex_);
+    buds_status_.unavailable = true;
+}
+
 void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     auto &self = *instance_;
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
+    if (self.buds_deadline_ && GetTickCount64() >= self.buds_deadline_) {
+        if (!self.buds_status().valid) self.buds_failed("status timeout", 0);
+        self.buds_deadline_ = 0;
+    }
     const unsigned request = self.buds_request_.exchange(0);
     if (!request || !self.streaming_.load() || !self.has_remote_addr_) return;
     if (request == buds::open) {
         if (self.buds_cid_ || self.buds_query_) return;
         self.buds_channel_ = 0;
+        {
+            std::lock_guard<std::mutex> guard(self.buds_mutex_);
+            self.buds_status_ = {};
+        }
         self.buds_query_ = true;
-        if (sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(
-                &buds_packet, self.remote_addr_be_, 0x1101) != ERROR_CODE_SUCCESS)
+        const auto result = sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(
+            &buds_packet, self.remote_addr_be_, 0x1101);
+        if (result != ERROR_CODE_SUCCESS) {
             self.buds_query_ = false;
+            self.buds_failed("SDP start", result);
+        }
         return;
     }
     if (!self.buds_open_ || !self.buds_status().valid) return;
@@ -1988,19 +2007,34 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
         if (self.buds_query_ && !self.buds_channel_)
             self.buds_channel_ = sdp_event_query_rfcomm_service_get_rfcomm_channel(packet);
         break;
-    case SDP_EVENT_QUERY_COMPLETE:
+    case SDP_EVENT_QUERY_COMPLETE: {
         self.buds_query_ = false;
-        if (!self.streaming_.load() || !self.buds_channel_ || sdp_event_query_complete_get_status(packet)) break;
-        if (rfcomm_create_channel(&buds_packet, self.remote_addr_be_, self.buds_channel_, &self.buds_cid_))
-            self.buds_cid_ = 0;
-        break;
-    case RFCOMM_EVENT_CHANNEL_OPENED:
-        if (rfcomm_event_channel_opened_get_rfcomm_cid(packet) != self.buds_cid_) break;
-        if (rfcomm_event_channel_opened_get_status(packet))
-            self.buds_cid_ = 0;
+        if (!self.streaming_.load() || !self.buds_channel_) {
+            if (self.streaming_.load() && !self.buds_cid_) self.buds_failed("SPP service absent", 0);
+            break;
+        }
+        const auto status = sdp_event_query_complete_get_status(packet);
+        if (status) {
+            self.buds_failed("SDP query", status);
+            break;
+        }
+        const auto result = rfcomm_create_channel(&buds_packet, self.remote_addr_be_, self.buds_channel_, &self.buds_cid_);
+        if (result)
+            self.buds_failed("RFCOMM create", result);
         else
+            self.buds_deadline_ = GetTickCount64() + 8000;
+        break;
+    }
+    case RFCOMM_EVENT_CHANNEL_OPENED: {
+        if (rfcomm_event_channel_opened_get_rfcomm_cid(packet) != self.buds_cid_) break;
+        const auto status = rfcomm_event_channel_opened_get_status(packet);
+        if (status) {
+            self.buds_cid_ = 0;
+            self.buds_failed("RFCOMM open", status);
+        } else
             self.buds_open_ = true;
         break;
+    }
     case RFCOMM_EVENT_CHANNEL_CLOSED:
         if (rfcomm_event_channel_closed_get_rfcomm_cid(packet) == self.buds_cid_) {
             self.buds_cid_ = 0;

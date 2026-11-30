@@ -30,6 +30,7 @@ inline std::array<uint8_t, 8> command(uint8_t id, uint8_t value) {
 struct Status {
     int left = -1, right = -1, battery_case = -1, eq = -1, noise_mode = -1, touch = -1, detect = -1;
     bool valid = false;
+    bool unavailable = false;
 };
 inline bool parse_status(const uint8_t *data, size_t size, Status &status) {
     if (size < 18 || data[9] > 6 || data[12] > 2 || data[10] > 1) return false;
