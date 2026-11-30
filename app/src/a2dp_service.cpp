@@ -221,14 +221,6 @@ static std::atomic<uint64_t> diag_capture_bytes{0};
 static std::atomic<uint32_t> playback_percent{100};
 static std::atomic<uint64_t> equalizer_values{0};
 
-void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {
-    const auto pack = [](int value) { return static_cast<uint64_t>(std::clamp(value, -12, 12) + 12); };
-    uint64_t bits = settings.enabled ? 1 : 0;
-    bits |= pack(settings.preamp) << 1;
-    for (size_t i = 0; i < settings.bands.size(); ++i)
-        bits |= pack(settings.bands[i]) << (6 + 5 * i);
-    equalizer_values.store(bits, std::memory_order_relaxed);
-}
 static constexpr size_t probe_frame_limit = 128;
 static bool capture_ssc_probe = false;
 
@@ -814,6 +806,15 @@ void A2dpService::set_stats_callback(StatsCallback cb) {
     } else {
         g_stats_notify = {};
     }
+}
+
+void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {
+    const auto pack = [](int value) { return static_cast<uint64_t>(std::clamp(value, -12, 12) + 12); };
+    uint64_t bits = settings.enabled ? 1 : 0;
+    bits |= pack(settings.preamp) << 1;
+    for (size_t i = 0; i < settings.bands.size(); ++i)
+        bits |= pack(settings.bands[i]) << (6 + 5 * i);
+    equalizer_values.store(bits, std::memory_order_relaxed);
 }
 
 void A2dpService::set_playback_volume(uint32_t percent) {

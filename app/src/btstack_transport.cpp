@@ -1910,6 +1910,7 @@ buds::Status BtStackTransport::buds_status() {
 
 void BtStackTransport::close_buds() {
     buds_request_.store(0);
+    buds_query_stale_ = buds_query_;
     buds_outgoing_ = 0;
     buds_deadline_ = 0;
     buds_open_ = false;
@@ -1948,6 +1949,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
             std::lock_guard<std::mutex> guard(self.buds_mutex_);
             self.buds_status_ = {};
         }
+        self.buds_query_stale_ = false;
         self.buds_query_ = true;
         const auto result = sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(
             &buds_packet, self.remote_addr_be_, 0x1101);
@@ -2004,11 +2006,12 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
     if (type != HCI_EVENT_PACKET || !size) return;
     switch (hci_event_packet_get_type(packet)) {
     case SDP_EVENT_QUERY_RFCOMM_SERVICE:
-        if (self.buds_query_ && !self.buds_channel_)
+        if (self.buds_query_ && !self.buds_query_stale_ && !self.buds_channel_)
             self.buds_channel_ = sdp_event_query_rfcomm_service_get_rfcomm_channel(packet);
         break;
     case SDP_EVENT_QUERY_COMPLETE: {
         self.buds_query_ = false;
+        if (self.buds_query_stale_) break;
         if (!self.streaming_.load() || !self.buds_channel_) {
             if (self.streaming_.load() && !self.buds_cid_) self.buds_failed("SPP service absent", 0);
             break;

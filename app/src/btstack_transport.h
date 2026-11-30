@@ -363,7 +363,7 @@ private:
     buds::Decoder buds_decoder_;
     uint16_t buds_cid_ = 0;
     uint8_t buds_channel_ = 0;
-    bool buds_query_ = false, buds_open_ = false;
+    bool buds_query_ = false, buds_query_stale_ = false, buds_open_ = false;
     unsigned buds_outgoing_ = 0;
     uint64_t buds_deadline_ = 0;
 
