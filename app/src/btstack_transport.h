@@ -366,6 +366,7 @@ private:
     bool buds_query_ = false, buds_query_stale_ = false, buds_open_ = false;
     unsigned buds_outgoing_ = 0;
     uint64_t buds_deadline_ = 0;
+    bool buds_vendor_spp_ = false;
 
     uint8_t remote_addr_be_[6] = {};
     bool has_remote_addr_ = false;

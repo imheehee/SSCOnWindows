@@ -1944,7 +1944,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     }
     const unsigned request = self.buds_request_.exchange(0);
     if (!request || !self.streaming_.load() || !self.has_remote_addr_) return;
-    if (request == buds::open) {
+    if (request == buds::open || request == buds::open_vendor) {
         if (self.buds_cid_ || self.buds_query_) return;
         self.buds_channel_ = 0;
         {
@@ -1953,8 +1953,10 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         }
         self.buds_query_stale_ = false;
         self.buds_query_ = true;
-        const auto result = sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(
-            &buds_packet, self.remote_addr_be_, 0x1101);
+        self.buds_vendor_spp_ = request == buds::open_vendor;
+        const auto result = self.buds_vendor_spp_
+                                ? sdp_client_query_rfcomm_channel_and_name_for_uuid128(&buds_packet, self.remote_addr_be_, buds::vendor_spp_uuid)
+                                : sdp_client_query_rfcomm_channel_and_name_for_service_class_uuid(&buds_packet, self.remote_addr_be_, 0x1101);
         if (result != ERROR_CODE_SUCCESS) {
             self.buds_query_ = false;
             self.buds_failed(buds::Failure::Sdp, result);
@@ -1971,7 +1973,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         if (value > 2) return;
         break;
     case buds::touch_lock:
-        if (value > 1) return;
+        if (value > 1 || self.buds_vendor_spp_) return;
         break;
     case buds::conversation:
         if (value > 1 || self.buds_status().detect < 0) return;
@@ -1989,7 +1991,7 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
         self.buds_decoder_.append(packet, size, [&self](uint8_t id, const uint8_t *data, size_t length) {
             std::lock_guard<std::mutex> guard(self.buds_mutex_);
             auto &status = self.buds_status_;
-            if (id == buds::extended_status) buds::parse_status(data, length, status);
+            if (id == buds::extended_status) buds::parse_status(data, length, status, self.buds_vendor_spp_);
             if (!status.valid) return;
             if (id == 96 && length >= 7) {
                 status.left = data[1] <= 100 ? data[1] : -1;
@@ -2000,8 +2002,8 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
             if (id != 66 || length < 2) return;
             if (data[0] == buds::equalizer && data[1] <= 5) status.eq = data[1];
             if (data[0] == buds::noise && data[1] <= 2) status.noise_mode = data[1];
-            if (data[0] == buds::touch_lock && data[1] <= 1) status.touch = data[1];
-            if (data[0] == buds::conversation && data[1] <= 1) status.detect = data[1];
+            if (!self.buds_vendor_spp_ && data[0] == buds::touch_lock && data[1] <= 1) status.touch = data[1];
+            if (!self.buds_vendor_spp_ && data[0] == buds::conversation && data[1] <= 1) status.detect = data[1];
         });
         return;
     }

@@ -13,6 +13,25 @@ enum : uint8_t { extended_status = 97,
                  equalizer = 134,
                  touch_lock = 144 };
 inline constexpr unsigned open = 0x10000;
+inline constexpr unsigned open_vendor = 0x10001;
+inline constexpr uint8_t vendor_spp_uuid[] = {
+    0x2e,
+    0x73,
+    0xa4,
+    0xad,
+    0x33,
+    0x2d,
+    0x41,
+    0xfc,
+    0x90,
+    0xe2,
+    0x16,
+    0xbe,
+    0xf0,
+    0x65,
+    0x23,
+    0xf2,
+};
 inline uint16_t checksum(const uint8_t *data, size_t size) {
     uint16_t crc = 0;
     while (size--) {
@@ -40,11 +59,11 @@ struct Status {
     Failure failure = Failure::None;
     unsigned error = 0;
 };
-inline bool parse_status(const uint8_t *data, size_t size, Status &status) {
-    if (size < 18 || data[9] > 6 || data[12] > 2 || data[10] > 1) return false;
+inline bool parse_status(const uint8_t *data, size_t size, Status &status, bool vendor_spp = false) {
+    if (size < 18 || data[12] > 2 || (!vendor_spp && (data[9] > 6 || data[10] > 1))) return false;
     const auto battery = [](int value) { return value <= 100 ? value : -1; };
-    status = {battery(data[2]), battery(data[3]), battery(data[7]), data[9], data[12], data[10],
-              size > 26 && data[26] <= 1 ? data[26] : -1, true};
+    status = {battery(data[2]), battery(data[3]), battery(data[7]), data[9], data[12], vendor_spp ? -1 : data[10],
+              !vendor_spp && size > 26 && data[26] <= 1 ? data[26] : -1, true};
     return true;
 }
 class Decoder {

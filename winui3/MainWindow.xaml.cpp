@@ -57,6 +57,14 @@ namespace
         return IsKorean() ? korean : english;
     }
 
+    unsigned BudsControlCommand(std::string_view name, bool knownR190)
+    {
+        if (knownR190 || codec_policy::buds_pro_44k_profile(name)) return buds::open;
+        if (name == "Galaxy Buds2" || name == "SM-R177" ||
+            name == "Galaxy Buds2 Pro" || name == "SM-R510") return buds::open_vendor;
+        return 0;
+    }
+
     winrt::fire_and_forget CaptureEqualizer(FrameworkElement element, std::wstring path)
     {
         try {
@@ -1847,14 +1855,14 @@ namespace winrt::A2DPWBWinUI::implementation
         model.FontSize(14);
         budsStatus.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(budsStatus);
-        const auto supportsBuds = [&] {
+        const auto controlCommand = [&] {
             const auto& addresses = settings_.sm_r190_addresses;
-            return codec_policy::buds_pro_44k_profile(settings_.last_device_name) ||
-                std::find(addresses.begin(), addresses.end(), settings_.last_device_mac) != addresses.end();
+            return BudsControlCommand(settings_.last_device_name,
+                std::find(addresses.begin(), addresses.end(), settings_.last_device_mac) != addresses.end());
         };
-        const auto eligible = [&] { return isStreaming_ && supportsBuds(); };
+        const auto eligible = [&] { return isStreaming_ && controlCommand(); };
         auto open = button(device, UiText(L"Reconnect controls", L"제어 채널 다시 연결"),
-            [&](auto const&, auto const&) { if (eligible()) service_->request_buds(buds::open); });
+            [&](auto const&, auto const&) { if (eligible()) service_->request_buds(controlCommand()); });
 
         Grid batteries;
         std::array<TextBlock, 3> batteryValues;
@@ -1949,8 +1957,8 @@ namespace winrt::A2DPWBWinUI::implementation
             model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
                 hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
                     std::wstring(AToW(settings_.last_device_name))));
-            device.Visibility(supportsBuds() ? Visibility::Visible : Visibility::Collapsed);
-            quickPresets.Visibility(supportsBuds() ? Visibility::Collapsed : Visibility::Visible);
+            device.Visibility(controlCommand() ? Visibility::Visible : Visibility::Collapsed);
+            quickPresets.Visibility(controlCommand() ? Visibility::Collapsed : Visibility::Visible);
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
                 : UiText(L"Buds filters are separate and are not plotted.", L"버즈 내부 필터는 별도이며 그래프에 표시되지 않습니다."));
@@ -1968,7 +1976,7 @@ namespace winrt::A2DPWBWinUI::implementation
             budsStatus.Text(state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
                 : std::wstring(state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
-                    UiText(L"Control requires active SM-R190 audio", L"SM-R190 재생 시 제어할 수 있습니다")));
+                    UiText(L"Control requires an active Buds stream", L"버즈 재생 시 제어할 수 있습니다")));
             const int values[] = {state.left, state.right, state.battery_case};
             for (size_t i = 0; i < batteryValues.size(); ++i)
                 batteryValues[i].Text(values[i] < 0 ? std::wstring(L"—") : std::to_wstring(values[i]) + L"%");
@@ -2549,9 +2557,9 @@ namespace winrt::A2DPWBWinUI::implementation
         if (state == A2dpService::State::Streaming) {
             startupConnecting_ = false;
             const auto& known = settings_.sm_r190_addresses;
-            if (previousState != state && (codec_policy::buds_pro_44k_profile(settings_.last_device_name) ||
-                std::find(known.begin(), known.end(), settings_.last_device_mac) != known.end()))
-                service_->request_buds(buds::open);
+            const auto command = BudsControlCommand(settings_.last_device_name,
+                std::find(known.begin(), known.end(), settings_.last_device_mac) != known.end());
+            if (previousState != state && command) service_->request_buds(command);
         }
         if (state == A2dpService::State::Error && startupConnecting_) {
             startupConnecting_ = false;
