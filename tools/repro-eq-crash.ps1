@@ -22,7 +22,7 @@ Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=$started; Id=1
 $dbg = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
 foreach ($dump in Get-ChildItem $EvidenceDirectory -Filter '*.dmp') {
     if (Test-Path $dbg) {
-        & $dbg -z $dump.FullName -c '.exr -1; .ecxr; kb; q' |
+        & $dbg -z $dump.FullName -c '!analyze -v; .exr -1; .ecxr; kb; q' |
             Tee-Object -FilePath (Join-Path $EvidenceDirectory 'baseline-stack.txt')
     }
 }
