@@ -26,6 +26,8 @@
 #include <utility>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Input.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -1581,7 +1583,13 @@ namespace winrt::A2DPWBWinUI::implementation
         auto enableEvent = enabled.Toggled([&](auto const&, auto const&) { update(); });
         auto sizeEvent = layout.SizeChanged([&](auto const&, auto const&) { reflow(); });
         auto chartEvent = chart.SizeChanged([&](auto const&, auto const&) { update(); });
-        load(settings_.device_equalizers[address]);
+        const auto loadDevice = [&] {
+            const auto values = settings_.device_equalizers.find(address);
+            if (values != settings_.device_equalizers.end()) load(values->second);
+            else if (const auto defaults = settings_.device_equalizers.find(""); defaults != settings_.device_equalizers.end()) load(defaults->second);
+            else load({});
+        };
+        loadDevice();
         StackPanel presetBar;
         presetBar.Orientation(Orientation::Horizontal);
         presetBar.Spacing(5);
@@ -1736,10 +1744,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                          : UiText(L"Clipping —", L"클리핑 —"));
             if (address != settings_.last_device_mac) {
                 address = settings_.last_device_mac;
-                const auto values = settings_.device_equalizers.find(address);
-                if (values != settings_.device_equalizers.end()) load(values->second);
-                else if (const auto defaults = settings_.device_equalizers.find(""); defaults != settings_.device_equalizers.end()) load(defaults->second);
-                else load({});
+                loadDevice();
             }
             const auto state = eligible() ? service_->buds_status() : buds::Status{};
             model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"No audio device", L"오디오 장치 없음")) :
