@@ -59,6 +59,10 @@ public:
         remaining_ = std::max(1u, rate / 50);
     }
 
+    uint64_t clipped_samples() const {
+        return clipped_samples_;
+    }
+
     template <typename Sample>
     void process(Sample *pcm, unsigned frames, unsigned channels, double full_scale) {
         if ((!mix_ && !mix_target_) || channels > 2) return;
@@ -97,14 +101,17 @@ public:
                     d[1] = p.b2 * x - p.a2 * y;
                     x = y;
                 }
+                const auto sample = dry + mix_ * (x - dry);
+                if (sample < -1. || sample > 1.) ++clipped_samples_;
                 pcm[i * channels + ch] = static_cast<Sample>(
-                    std::lround(std::clamp(dry + mix_ * (x - dry), -1., 1.) * full_scale));
+                    std::lround(std::clamp(sample, -1., 1.) * full_scale));
             }
         }
     }
 
 private:
     Settings config_{};
+    uint64_t clipped_samples_ = 0;
     unsigned rate_ = 0, remaining_ = 0;
     std::array<Peak, 10> current_{}, target_{};
     std::array<std::array<std::array<double, 2>, 10>, 2> state_{};

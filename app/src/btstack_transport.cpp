@@ -1925,11 +1925,13 @@ void BtStackTransport::close_buds() {
     if (cid) rfcomm_disconnect(cid);
 }
 
-void BtStackTransport::buds_failed(const char *phase, unsigned error) {
-    fprintf(stderr, "Buds RFCOMM: %s (%u); audio transport remains active\n", phase, error);
+void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
+    fprintf(stderr, "Buds RFCOMM: phase=%u error=%u; audio transport remains active\n", static_cast<unsigned>(failure), error);
     close_buds();
     std::lock_guard<std::mutex> guard(buds_mutex_);
     buds_status_.unavailable = true;
+    buds_status_.failure = failure;
+    buds_status_.error = error;
 }
 
 void BtStackTransport::buds_tick(btstack_timer_source *timer) {
@@ -1937,7 +1939,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
     if (self.buds_deadline_ && GetTickCount64() >= self.buds_deadline_) {
-        if (!self.buds_status().valid) self.buds_failed("status timeout", 0);
+        if (!self.buds_status().valid) self.buds_failed(buds::Failure::StatusTimeout, 0);
         self.buds_deadline_ = 0;
     }
     const unsigned request = self.buds_request_.exchange(0);
@@ -1955,7 +1957,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
             &buds_packet, self.remote_addr_be_, 0x1101);
         if (result != ERROR_CODE_SUCCESS) {
             self.buds_query_ = false;
-            self.buds_failed("SDP start", result);
+            self.buds_failed(buds::Failure::Sdp, result);
         }
         return;
     }
@@ -2013,17 +2015,17 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
         self.buds_query_ = false;
         if (self.buds_query_stale_) break;
         if (!self.streaming_.load() || !self.buds_channel_) {
-            if (self.streaming_.load() && !self.buds_cid_) self.buds_failed("SPP service absent", 0);
+            if (self.streaming_.load() && !self.buds_cid_) self.buds_failed(buds::Failure::ServiceAbsent, 0);
             break;
         }
         const auto status = sdp_event_query_complete_get_status(packet);
         if (status) {
-            self.buds_failed("SDP query", status);
+            self.buds_failed(buds::Failure::Sdp, status);
             break;
         }
         const auto result = rfcomm_create_channel(&buds_packet, self.remote_addr_be_, self.buds_channel_, &self.buds_cid_);
         if (result)
-            self.buds_failed("RFCOMM create", result);
+            self.buds_failed(buds::Failure::Open, result);
         else
             self.buds_deadline_ = GetTickCount64() + 8000;
         break;
@@ -2033,7 +2035,7 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
         const auto status = rfcomm_event_channel_opened_get_status(packet);
         if (status) {
             self.buds_cid_ = 0;
-            self.buds_failed("RFCOMM open", status);
+            self.buds_failed(buds::Failure::Open, status);
         } else
             self.buds_open_ = true;
         break;
@@ -2041,7 +2043,7 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
     case RFCOMM_EVENT_CHANNEL_CLOSED:
         if (rfcomm_event_channel_closed_get_rfcomm_cid(packet) == self.buds_cid_) {
             self.buds_cid_ = 0;
-            self.close_buds();
+            self.buds_failed(buds::Failure::ChannelClosed, 0);
         }
         break;
     case RFCOMM_EVENT_CAN_SEND_NOW:

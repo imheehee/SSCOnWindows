@@ -356,7 +356,7 @@ private:
     static void buds_tick(btstack_timer_source *timer);
     static void buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     void close_buds();
-    void buds_failed(const char *phase, unsigned error);
+    void buds_failed(buds::Failure failure, unsigned error);
     std::atomic<unsigned> buds_request_{0};
     std::mutex buds_mutex_;
     buds::Status buds_status_{};

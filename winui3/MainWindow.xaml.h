@@ -137,6 +137,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void StartLastAtLaunch();
         void UpdateDeviceCompatibility();
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+        Microsoft::UI::Xaml::Window equalizerWindow_{nullptr};
         HWND trayHwnd_ = nullptr;
         bool trayRegistered_ = false;
         bool trayHidden_ = false;

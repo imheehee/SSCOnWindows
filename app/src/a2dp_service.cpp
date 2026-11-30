@@ -220,6 +220,7 @@ static std::atomic<uint32_t> ring_overflow_count{0};
 static std::atomic<uint64_t> diag_capture_bytes{0};
 static std::atomic<uint32_t> playback_percent{100};
 static std::atomic<uint64_t> equalizer_values{0};
+static std::atomic<uint64_t> eq_clips{0};
 
 static constexpr size_t probe_frame_limit = 128;
 static bool capture_ssc_probe = false;
@@ -293,6 +294,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     std::vector<int16_t> previous_int;
     audio_timing::EncodeWindow timing;
     pcm_eq::Processor equalizer;
+    eq_clips.store(0, std::memory_order_relaxed);
     uint64_t applied_eq = 0;
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
@@ -559,6 +561,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     else
                         equalizer.process(reinterpret_cast<int16_t *>(frame), pcm_frames_per_encode, use_channels, 32767.);
 
+                    eq_clips.store(equalizer.clipped_samples(), std::memory_order_relaxed);
+
                     if (measure_volume) {
                         char gain_trace[220];
                         snprintf(gain_trace, sizeof(gain_trace),
@@ -806,6 +810,10 @@ void A2dpService::set_stats_callback(StatsCallback cb) {
     } else {
         g_stats_notify = {};
     }
+}
+
+uint64_t A2dpService::equalizer_clips() const {
+    return eq_clips.load(std::memory_order_relaxed);
 }
 
 void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {

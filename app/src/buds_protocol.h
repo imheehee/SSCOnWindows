@@ -27,10 +27,18 @@ inline std::array<uint8_t, 8> command(uint8_t id, uint8_t value) {
     const auto crc = checksum(body, sizeof(body));
     return {0xfd, 4, 0, id, value, static_cast<uint8_t>(crc), static_cast<uint8_t>(crc >> 8), 0xdd};
 }
+enum class Failure { None,
+                     Sdp,
+                     ServiceAbsent,
+                     Open,
+                     StatusTimeout,
+                     ChannelClosed };
 struct Status {
     int left = -1, right = -1, battery_case = -1, eq = -1, noise_mode = -1, touch = -1, detect = -1;
     bool valid = false;
     bool unavailable = false;
+    Failure failure = Failure::None;
+    unsigned error = 0;
 };
 inline bool parse_status(const uint8_t *data, size_t size, Status &status) {
     if (size < 18 || data[9] > 6 || data[12] > 2 || data[10] > 1) return false;
