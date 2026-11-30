@@ -228,6 +228,9 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
             $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC installed profile'
             New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+            $installedExe = Get-FileHash (Join-Path $install 'winui/SSCOnWindows.exe')
+            $portableExe = Get-FileHash (Join-Path $env:RUNNER_TEMP 'SSC Portable check/SSCOnWindows.exe')
+            if ($installedExe.Hash -ne $portableExe.Hash) { throw 'Installed and Portable WinUI executables differ' }
             ./tools/test-eq-window.ps1 (Join-Path $install 'winui') (Join-Path $PWD 'dist/eq-installed') -Installed -Cycles 3
           } finally {
             $env:APPDATA = $originalAppData
@@ -240,8 +243,9 @@ jobs:
       - name: Record GUI verification outcome in the Test ZIP artifact
         shell: pwsh
         run: |
+          "Source commit: $(git rev-parse HEAD)" | Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
           "Portable EQ GUI: ${{ steps.eq_gui.outcome }}; Setup EQ GUI: ${{ steps.eq_installed.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
-            Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+            Add-Content dist/EQ-VERIFICATION.txt -Encoding ascii
 
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('dist/eq-evidence/*', 'dist/eq-installed/*') != ''
