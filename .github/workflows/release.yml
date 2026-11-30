@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -191,6 +192,19 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ascii
 
+      - name: Reproduce the original EQ crash and collect Windows evidence
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'ssc-eq-baseline'
+          gh run download 46346831637 --repo "$env:GITHUB_REPOSITORY" --name SSCOnWindows-win-x64 --dir $baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the 0804d5b baseline' }
+          $app = Join-Path $baseline 'portable'
+          Expand-Archive "$baseline/SSCOnWindows-Portable-x64.zip" $app -Force
+          ./tools/repro-eq-crash.ps1 $app (Join-Path $PWD 'dist/eq-evidence')
+
       - name: Exercise the packaged WinUI EQ window
         shell: powershell
         id: eq_gui
@@ -205,6 +219,7 @@ jobs:
           path: dist/eq-evidence
 
       - name: Capture the actual WinUI EQ window
+        if: steps.eq_gui.outcome == 'success'
         shell: pwsh
         continue-on-error: true
         run: |

@@ -45,6 +45,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void ApplyBackdrop();
         void OnReconnectLastClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void SetEqualizerCapturePath(std::wstring path) { equalizerCapturePath_ = std::move(path); }
+        void OnEqLogsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         winrt::fire_and_forget OnEqualizerClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ApplyDeviceEqualizer(const std::string& address);
         void OnSetupClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);

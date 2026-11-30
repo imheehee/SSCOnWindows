@@ -497,6 +497,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        EqLogsButton().Content(box_value(UiText(L"EQ logs", L"EQ 로그")));
         EqualizerButton().Content(box_value(UiText(L"Audio EQ", L"오디오 EQ")));
         ApplyDeviceEqualizer(settings_.last_device_mac);
         SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
@@ -1420,6 +1421,12 @@ namespace winrt::A2DPWBWinUI::implementation
             for (size_t i = 0; i < eq.bands.size(); ++i) eq.bands[i] = std::clamp(values[i + 2], -12, 12);
         }
         service_->set_equalizer(eq);
+    }
+
+    void MainWindow::OnEqLogsClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!eq_diagnostics::directory.empty())
+            ShellExecuteW(nullptr, L"open", eq_diagnostics::directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
     winrt::fire_and_forget MainWindow::OnEqualizerClick(IInspectable const&, RoutedEventArgs const&)
