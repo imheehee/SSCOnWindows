@@ -1617,6 +1617,7 @@ namespace winrt::A2DPWBWinUI::implementation
         unsigned plottedRate = 48000;
         bool applying = false;
         int activePreset = -1;
+        bool syncingTiles = false;
         std::vector<Primitives::ToggleButton> presetTiles;
         TextBlock presetStatus;
         const auto update = [&] {
@@ -1683,8 +1684,10 @@ namespace winrt::A2DPWBWinUI::implementation
             }
             curve.Points(wet);
             rawCurve.Points(dry);
+            syncingTiles = true;
             for (size_t i = 0; i < presetTiles.size(); ++i)
                 presetTiles[i].IsChecked(static_cast<int>(i) == (activePreset < 0 ? pcm_eq::preset_count : activePreset));
+            syncingTiles = false;
             presetStatus.Text(activePreset < 0 ? UiText(L"Custom", L"사용자 정의") :
                 UiText(pcm_eq::presets[activePreset].english, pcm_eq::presets[activePreset].korean));
         };
@@ -1800,7 +1803,7 @@ namespace winrt::A2DPWBWinUI::implementation
             column.Width({1, GridUnitType::Star});
             tiles.ColumnDefinitions().Append(column);
         }
-        std::vector<event_token> tileEvents;
+        std::vector<event_token> tileEvents, tileClickEvents;
         for (int i = 0; i <= pcm_eq::preset_count; ++i) {
             if (i % 2 == 0) tiles.RowDefinitions().Append(RowDefinition());
             Primitives::ToggleButton tile;
@@ -1808,10 +1811,12 @@ namespace winrt::A2DPWBWinUI::implementation
                 UiText(pcm_eq::presets[i].english, pcm_eq::presets[i].korean)));
             tile.HorizontalAlignment(HorizontalAlignment::Stretch);
             Automation::AutomationProperties::SetAutomationId(tile, L"EqPreset" + std::to_wstring(i));
-            tileEvents.push_back(tile.Click(guard("EQ preset button", [&, i](auto const&, auto const&) {
+            tileEvents.push_back(tile.Checked(guard("EQ preset button", [&, i](auto const&, auto const&) {
+                if (syncingTiles) return;
                 if (i < pcm_eq::preset_count) load(pcm_eq::presets[i].values, i);
                 else { activePreset = -1; update(); }
             })));
+            tileClickEvents.push_back(tile.Click(guard("EQ preset indicator", [&](auto const&, auto const&) { update(); })));
             tiles.Children().Append(tile);
             Grid::SetColumn(tile, i % 2);
             Grid::SetRow(tile, i / 2);
@@ -2027,7 +2032,10 @@ namespace winrt::A2DPWBWinUI::implementation
         scroll.SizeChanged(sizeEvent);
         chart.SizeChanged(chartEvent);
         chart.PointerMoved(hoverEvent);
-        for (size_t i = 0; i < tileEvents.size(); ++i) presetTiles[i].Click(tileEvents[i]);
+        for (size_t i = 0; i < tileEvents.size(); ++i) {
+            presetTiles[i].Checked(tileEvents[i]);
+            presetTiles[i].Click(tileClickEvents[i]);
+        }
         for (size_t i = 0; i < sliders.size(); ++i) {
             sliders[i].ValueChanged(sliderEvents[i]);
             sliders[i].DoubleTapped(doubleTaps[i]);

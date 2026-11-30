@@ -57,6 +57,25 @@ try {
             }
             $togglePattern.Toggle()
             Write-Host 'EQ on/off, all 10 bands and preamp passed'
+            $expectedPreamp = @(0,-4,-6,-2,-3,-3,-5,-4,-4,-4,-3,-3,-3)
+            $expectedLow = @(0,2,6,1,1,-1,0,-2,2,3,1,2,2)
+            $preamps = (Find-Control $window 'EqBand0').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+            $lows = (Find-Control $window 'EqBand1').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+            for ($p = 0; $p -lt $expectedPreamp.Count; $p++) {
+                $tile = Find-Control $window "EqPreset$p"
+                if (!$tile) { throw "Factory preset tile $p missing" }
+                $selected = $tile.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+                $selected.Toggle()
+                if ($preamps.Current.Value -ne $expectedPreamp[$p] -or $lows.Current.Value -ne $expectedLow[$p]) {
+                    throw "Preset $p did not synchronize preamp and low band"
+                }
+            }
+            $lows.SetValue(-9)
+            $custom = (Find-Control $window 'EqPreset13').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            if ($custom.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
+                throw 'Manual adjustment did not select Custom'
+            }
+            Write-Host 'All 13 factory presets and the manual Custom transition passed' 
         }
         Start-Sleep -Milliseconds 250
         $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
