@@ -75,7 +75,7 @@ try {
             if ($custom.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
                 throw 'Manual adjustment did not select Custom'
             }
-            Write-Host 'All 13 factory presets and the manual Custom transition passed' 
+            Write-Host 'All 13 factory presets and the manual Custom transition passed'
         }
         Start-Sleep -Milliseconds 250
         $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()

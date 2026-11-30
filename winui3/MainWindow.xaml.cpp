@@ -1620,6 +1620,8 @@ namespace winrt::A2DPWBWinUI::implementation
         bool syncingTiles = false;
         std::vector<Primitives::ToggleButton> presetTiles;
         TextBlock presetStatus;
+        ComboBox presets;
+        bool syncingPicker = false;
         const auto update = [&] {
             if (applying) return;
             AppSettings::EqualizerValues values{};
@@ -1688,6 +1690,12 @@ namespace winrt::A2DPWBWinUI::implementation
             for (size_t i = 0; i < presetTiles.size(); ++i)
                 presetTiles[i].IsChecked(static_cast<int>(i) == (activePreset < 0 ? pcm_eq::preset_count : activePreset));
             syncingTiles = false;
+            if (activePreset >= 0 && static_cast<uint32_t>(activePreset) < presets.Items().Size() &&
+                presets.SelectedIndex() != activePreset) {
+                syncingPicker = true;
+                presets.SelectedIndex(activePreset);
+                syncingPicker = false;
+            }
             presetStatus.Text(activePreset < 0 ? UiText(L"Custom", L"사용자 정의") :
                 UiText(pcm_eq::presets[activePreset].english, pcm_eq::presets[activePreset].korean));
         };
@@ -1701,7 +1709,13 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         std::array<event_token, 11> sliderEvents{};
         for (size_t i = 0; i < sliders.size(); ++i)
-            sliderEvents[i] = sliders[i].ValueChanged(guard("EQ gain", [&](auto const&, auto const&) { if (!applying) { activePreset = -1; update(); } }));
+            sliderEvents[i] = sliders[i].ValueChanged(guard("EQ gain", [&](auto const&, auto const&) {
+                if (!applying) {
+                    activePreset = -1;
+                    presets.SelectedIndex(-1);
+                    update();
+                }
+            }));
         auto enableEvent = enabled.Toggled(guard("EQ enable", [&](auto const&, auto const&) { update(); }));
         auto sizeEvent = scroll.SizeChanged(guard("EQ resize", [&](auto const&, auto const&) { reflow(); }));
         auto chartEvent = chart.SizeChanged(guard("EQ graph resize", [&](auto const&, auto const&) { update(); }));
@@ -1728,7 +1742,6 @@ namespace winrt::A2DPWBWinUI::implementation
         presetBar.Spacing(5);
         body.Children().Append(presetStatus);
         body.Children().Append(presetBar);
-        ComboBox presets;
         presets.Width(135);
         Automation::AutomationProperties::SetAutomationId(presets, L"EqPresetPicker");
         presets.PlaceholderText(UiText(L"Presets", L"프리셋"));
@@ -1750,7 +1763,9 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         };
         fillPresets({});
+        if (activePreset >= 0) presets.SelectedIndex(activePreset);
         auto presetEvent = presets.SelectionChanged(guard("EQ preset selection", [&](auto const&, auto const&) {
+            if (syncingPicker) return;
             const int index = presets.SelectedIndex();
             if (index >= 0 && index < pcm_eq::preset_count) {
                 load(pcm_eq::presets[index].values, index);
@@ -1784,7 +1799,7 @@ namespace winrt::A2DPWBWinUI::implementation
             fillPresets({});
             preset.Text(L"");
         });
-        button(presetBar, UiText(L"Reset", L"초기화"), [&](auto const&, auto const&) { load({}); });
+        button(presetBar, UiText(L"Reset", L"초기화"), [&](auto const&, auto const&) { presets.SelectedIndex(-1); load({}); });
         button(body, UiText(L"Open diagnostic logs", L"진단 로그 폴더 열기"), [&](auto const&, auto const&) {
             if (!eq_diagnostics::directory.empty())
                 ShellExecuteW(nullptr, L"open", eq_diagnostics::directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1814,9 +1829,14 @@ namespace winrt::A2DPWBWinUI::implementation
             tileEvents.push_back(tile.Checked(guard("EQ preset button", [&, i](auto const&, auto const&) {
                 if (syncingTiles) return;
                 if (i < pcm_eq::preset_count) load(pcm_eq::presets[i].values, i);
-                else { activePreset = -1; update(); }
+                else { activePreset = -1; presets.SelectedIndex(-1); update(); }
             })));
-            tileClickEvents.push_back(tile.Click(guard("EQ preset indicator", [&](auto const&, auto const&) { update(); })));
+            tileClickEvents.push_back(tile.Click(guard("EQ preset indicator", [&, i](auto const& sender, auto const&) {
+                if (i != (activePreset < 0 ? pcm_eq::preset_count : activePreset)) return;
+                syncingTiles = true;
+                sender.template as<Primitives::ToggleButton>().IsChecked(true);
+                syncingTiles = false;
+            })));
             tiles.Children().Append(tile);
             Grid::SetColumn(tile, i % 2);
             Grid::SetRow(tile, i / 2);
