@@ -88,3 +88,62 @@ TEST_CASE("Built-in presets use the PCM path with bounded gain and consistent gr
         }
     }
 }
+
+TEST_CASE("Sub-bass uses combined response and keeps sufficient manual headroom") {
+    pcm_eq::Settings s;
+    s.enabled = true;
+    s.preamp = -6;
+    s.bands = {6,5,2};
+    const auto filters = pcm_eq::filter_bank(s, 48000);
+    const auto automatic = pcm_eq::gain_plan(s, 48000, filters);
+    CHECK(automatic.applied_db > -9.);
+    CHECK(automatic.applied_db <= -6.);
+    s.preamp = -10;
+    CHECK(pcm_eq::gain_plan(s, 48000, filters).applied_db == -10.);
+    s.preamp = 2;
+    s.compensate = true;
+    s.protection = pcm_eq::Protection::Manual;
+    const auto manual = pcm_eq::gain_plan(s, 48000, filters);
+    CHECK(manual.applied_db == 2.);
+    CHECK(manual.compensation_db == 0.);
+    CHECK(manual.automatic_db == 0.);
+    s.protection = pcm_eq::Protection::Limiter;
+    const auto limited = pcm_eq::gain_plan(s, 48000, filters);
+    CHECK(limited.automatic_db == 0.);
+    CHECK(limited.compensation_db < 0.);
+    CHECK(limited.compensation_db >= -3.);
+}
+
+TEST_CASE("Linked limiter protects full-scale boosted stereo without reducing low-level PCM") {
+    pcm_eq::Settings s;
+    s.enabled = true;
+    s.protection = pcm_eq::Protection::Limiter;
+    s.preamp = 6;
+    pcm_eq::Processor limited;
+    limited.configure(s, 48000);
+    std::array<int32_t, 4096> samples{};
+    for (size_t i = 0; i < samples.size(); i += 2) {
+        samples[i] = 536870912;
+        samples[i + 1] = 268435456;
+    }
+    limited.process(samples.data(), samples.size()/2, 2, 536870912.);
+    CHECK(limited.clipped_samples() == 0);
+    CHECK(limited.limiter_gain() < 0.6);
+    CHECK(samples[samples.size() - 2] < 536870912);
+    CHECK(samples.back() == doctest::Approx(samples[samples.size() - 2] * .5).epsilon(1e-6));
+    pcm_eq::Processor manual;
+    s.protection = pcm_eq::Protection::Manual;
+    manual.configure(s, 48000);
+    samples.fill(536870912);
+    manual.process(samples.data(), samples.size()/2, 2, 536870912.);
+    CHECK(manual.clipped_samples() > 0);
+    CHECK(manual.limiter_gain() == 1.);
+    s.preamp = 0;
+    s.protection = pcm_eq::Protection::Limiter;
+    pcm_eq::Processor quiet;
+    quiet.configure(s, 48000);
+    samples.fill(100000);
+    const auto original = samples;
+    quiet.process(samples.data(), samples.size()/2, 2, 536870912.);
+    CHECK(samples == original);
+}

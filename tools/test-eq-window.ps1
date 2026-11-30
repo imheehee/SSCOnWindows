@@ -57,7 +57,15 @@ try {
             }
             $togglePattern.Toggle()
             Write-Host 'EQ on/off, all 10 bands and preamp passed'
-            $expectedPreamp = @(0,-4,-6,-2,-3,-3,-5,-4,-4,-4,-3,-3,-3)
+            $softwareTab = Find-Control $window 'EqSoftwareTab'
+            $budsTab = Find-Control $window 'EqBudsTab'
+            foreach ($repeat in 1..3) {
+                $budsTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                if (!(Find-Control $window 'EqBand5')) { throw 'Right EQ panel disappeared on Buds tab' }
+                $softwareTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            }
+            Write-Host 'Software EQ / Buds tab switch passed three times'
+            $expectedPreamp = @(0,0,0,0,0,0,0,0,0,0,0,0,0)
             $expectedLow = @(0,2,6,1,1,-1,0,-2,2,3,1,2,2)
             $preamps = (Find-Control $window 'EqBand0').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
             $lows = (Find-Control $window 'EqBand1').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
