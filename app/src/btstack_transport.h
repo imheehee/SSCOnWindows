@@ -235,6 +235,12 @@ public:
     uint32_t playout_buffer() const {
         return playout_buffer_ms_.load(std::memory_order_relaxed);
     }
+    uint32_t applied_playout_buffer() const {
+        return applied_playout_ms_.load(std::memory_order_relaxed);
+    }
+    uint64_t acl_credit_waits() const {
+        return acl_credit_waits_.load(std::memory_order_relaxed);
+    }
     uint64_t sent_rtp_bytes() const {
         return sent_rtp_bytes_.load();
     }
@@ -431,6 +437,8 @@ private:
     std::atomic<uint64_t> sent_rtp_bytes_{0};
     std::atomic<uint32_t> link_send_errors_{0};
     std::atomic<uint32_t> playout_buffer_ms_{36};
+    std::atomic<uint32_t> applied_playout_ms_{0};
+    std::atomic<uint64_t> acl_credit_waits_{0};
     audio_timing::MediaClock media_clock_;
     std::atomic<uint64_t> playout_stalls_{0};
 

@@ -97,6 +97,10 @@ public:
         return target;
     }
 
+    uint32_t applied_buffer() const {
+        return buffer_ms_;
+    }
+
     uint64_t stalls() const {
         return stalls_;
     }

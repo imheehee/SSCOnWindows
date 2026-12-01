@@ -191,7 +191,8 @@ add_library(ldac_objects OBJECT
 )
 target_include_directories(ldac_objects PRIVATE extern/libldac/inc)
 if(MSVC)
-    target_compile_options(ldac_objects PRIVATE /FI${CMAKE_CURRENT_SOURCE_DIR}/extern/libldac/msvc_compat.h)
+    target_include_directories(ldac_objects PRIVATE extern/libldac/msvc)
+    target_compile_options(ldac_objects PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/extern/libldac/msvc/compat.h")
 endif()
 
 # --- User-mode application ---

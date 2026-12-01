@@ -72,6 +72,7 @@ public:
         bool mix_integer_pcm = false;
         uint32_t encoder_frame_samples = 0;
         uint32_t applied_playout_ms = 0;
+        uint32_t pcm_input_bits = 0;
     };
 
     /* Live stream statistics from completed 250 ms buckets. */
@@ -93,7 +94,10 @@ public:
         double loss_rate = 0.0;  /* ring overflow drops / captured (0..1) */
         double rtp_kbps = 0.0;
         uint32_t bitrate_kbps = 0; /* current effective bitrate */
-        uint32_t queue_depth = 0;  /* transport queue depth */
+        uint32_t applied_buffer_ms = 0;
+        int applied_ldac_request = -1;
+        uint64_t acl_credit_waits = 0;
+        uint32_t queue_depth = 0; /* transport queue depth */
         uint64_t total_sends = 0;
         uint64_t send_fails = 0;
         uint64_t queue_rejections = 0;

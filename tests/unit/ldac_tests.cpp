@@ -52,3 +52,9 @@ TEST_CASE("LDAC quality changes on the same encoder handle") {
         CHECK(encoder.get_bitrate_kbps() == 330u * (3u - static_cast<unsigned>(mode)));
     }
 }
+
+TEST_CASE("LDAC rejects ambiguous vendor rates") {
+    CHECK(ldac::rate_for(0) == 0);
+    CHECK(ldac::rate_for(ldac::rates) == 0);
+    CHECK(ldac::rate_bit(192000) == 0);
+}

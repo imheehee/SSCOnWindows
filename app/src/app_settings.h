@@ -27,6 +27,9 @@ public:
     bool equalizer_compensation = false;
     std::map<std::string, EqualizerValues> device_equalizers;
     std::map<std::string, EqualizerValues> equalizer_presets;
+    // Codec, quality, rate, PCM bits, SSC mode, manual SSC bitrate.
+    using DeviceAudioValues = std::array<int, 6>;
+    std::map<std::string, DeviceAudioValues> device_audio;
     bool first_run_done = false;
     bool a760_auto_init = false;
     void load();

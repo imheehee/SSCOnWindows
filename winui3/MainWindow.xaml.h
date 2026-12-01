@@ -160,6 +160,11 @@ namespace winrt::A2DPWBWinUI::implementation
         Microsoft::UI::Dispatching::DispatcherQueueTimer audioSettingsTimer_{nullptr};
         ConnectionProfile startingProfile_;
         ConnectionProfile workingProfile_;
+        void LoadDeviceAudio(const std::string& address);
+        void SaveDeviceAudio();
+        bool loadingDeviceAudio_ = false;
+        uint64_t audioApplyTick_ = 0;
+        bool ldacQualityPending_ = false;
         bool pendingAudioSettings_ = false;
         bool restoringAudioSettings_ = false;
         bool audioSettingsChangedDuringApply_ = false;

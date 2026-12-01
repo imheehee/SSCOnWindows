@@ -113,6 +113,7 @@ int ProfileManager::codec_to_index(const std::string &codec) {
     if (codec == "aac") return 1;
     if (codec == "sbc") return 2;
     if (codec == "ldac") return 3;
+    if (codec == "auto") return 4;
     return 0; /* SSC default for legacy or unknown values */
 }
 
@@ -124,6 +125,8 @@ std::string ProfileManager::index_to_codec(int index) {
         return "sbc";
     case 3:
         return "ldac";
+    case 4:
+        return "auto";
     default:
         return "ssc";
     }

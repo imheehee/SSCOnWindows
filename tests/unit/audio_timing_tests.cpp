@@ -129,3 +129,13 @@ TEST_CASE("Playback volume has a continuous monotonic attenuation curve") {
     }
     CHECK(audio_timing::playback_gain(120) == 1.0f);
 }
+
+TEST_CASE("Playout buffer changes gradually for each queued timestamp") {
+    audio_timing::MediaClock clock;
+    CHECK(clock.due(0, 48000, 1000, 40) == 1040);
+    CHECK(clock.due(480, 48000, 1000, 20) == 1049);
+    CHECK(clock.applied_buffer() == 39);
+    CHECK(clock.due(480, 48000, 1004, 20) == 1049);
+    CHECK(clock.due(960, 48000, 1008, 50) == 1060);
+    CHECK(clock.applied_buffer() == 40);
+}

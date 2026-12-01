@@ -314,6 +314,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
     int ldac_quality = -1;
+    int ldac_applied_request = -1;
+    uint64_t ldac_last_acl_waits = 0;
     uint64_t ldac_next_check = 0;
     uint64_t ldac_quiet_since = 0;
     uint64_t ldac_previous_failures = 0;
@@ -347,6 +349,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.pcm_buffer_ms = audio_timing::frame_ms(ring.available_read() / frame_bytes, ring.sample_rate);
             st.latency_ms = st.bucket_mean_ms;
             st.bitrate_kbps = encoder->get_bitrate_kbps();
+            st.applied_buffer_ms = transport->applied_playout_buffer();
+            st.applied_ldac_request = ldac_applied_request;
+            st.acl_credit_waits = transport->acl_credit_waits();
             const auto tick = GetTickCount64();
             const auto sent_bytes = transport->sent_rtp_bytes();
             if (tick > previous_rtp_tick && sent_bytes >= previous_rtp_bytes)
@@ -528,7 +533,10 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                             ldac_next_check = now + 1000;
                             if (!ldac_quiet_since) ldac_quiet_since = now;
                             const auto failures = g_ctx.stats_send_fails.load(std::memory_order_relaxed) + transport->playout_stalls() + transport->link_send_errors();
-                            if (failures > ldac_previous_failures || transport->get_queue_depth() > 12) {
+                            const auto depth = transport->get_queue_depth();
+                            const auto acl_waits = transport->acl_credit_waits();
+                            if (failures > ldac_previous_failures || depth > 12 ||
+                                (depth > 6 && acl_waits > ldac_last_acl_waits)) {
                                 desired = std::min(2, desired + 1);
                                 ldac_quiet_since = now;
                             } else if (transport->get_queue_depth() < 5 && now - ldac_quiet_since >= 10000) {
@@ -536,6 +544,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                                 ldac_quiet_since = now;
                             }
                             ldac_previous_failures = failures;
+                            ldac_last_acl_waits = acl_waits;
                         }
                     } else {
                         ldac_quiet_since = now;
@@ -543,6 +552,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     if (desired != ldac_quality &&
                         static_cast<LdacEncoder *>(encoder)->set_quality(static_cast<EncoderQuality>(desired)))
                         ldac_quality = desired;
+                    if (desired == ldac_quality) ldac_applied_request = request;
                 }
                 uint32_t accum_size = 0;
                 uint32_t accum_frames = 0;
@@ -1497,7 +1507,7 @@ void A2dpService::streaming_thread_func_inner() {
 #endif
     uint32_t auto_rate = 0;
     uint8_t automatic_channels = 2;
-    const bool automatic_rate = p.sample_rate == 0 && requested_codec == AudioCodec::SSC;
+    const bool automatic_rate = p.codec == "auto" || (p.sample_rate == 0 && requested_codec == AudioCodec::SSC);
     if (automatic_rate) {
         struct Candidate {
             AudioCodec codec;
@@ -1790,7 +1800,7 @@ void A2dpService::streaming_thread_func_inner() {
                                  wasapi_capture.get_mix_valid_bits(),
                                  wasapi_capture.mix_is_integer_pcm(),
                                  encoder->get_pcm_frames_per_encode(),
-                                 transport->playout_buffer()};
+                                 transport->playout_buffer(), selected_codec == AudioCodec::LDAC && sample_bytes == 4 ? 24u : sample_bytes * 8};
 
     /* Save device for future use */
     {

@@ -1192,6 +1192,8 @@ void BtStackTransport::reset_media_playout() {
     media_can_send_pending_ = false;
     media_clock_ = {};
     playout_stalls_.store(0);
+    applied_playout_ms_.store(0);
+    acl_credit_waits_.store(0);
     link_send_errors_.store(0);
     sent_rtp_bytes_.store(0);
     std::lock_guard<std::mutex> lock(send_mutex_);
@@ -1218,6 +1220,7 @@ void BtStackTransport::request_media_when_due() {
     const uint64_t now = counter.QuadPart * 1000 / frequency;
     const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer());
     playout_stalls_.store(media_clock_.stalls());
+    applied_playout_ms_.store(media_clock_.applied_buffer(), std::memory_order_relaxed);
     if (due > now) {
         if (media_waitable_timer_) {
             LARGE_INTEGER interval{};
@@ -1238,6 +1241,11 @@ void BtStackTransport::request_media_when_due() {
         media_timer_pending_ = true;
         btstack_run_loop_add_timer(timer);
         return;
+    }
+    if (selected_codec_ == AudioCodec::LDAC) {
+        if (const auto *link = hci_connection_for_bd_addr_and_type(remote_addr_be_, BD_ADDR_TYPE_ACL);
+            link && hci_number_free_acl_slots_for_handle(link->con_handle) == 0)
+            acl_credit_waits_.fetch_add(1, std::memory_order_relaxed);
     }
     media_can_send_pending_ = true;
     a2dp_source_stream_endpoint_request_can_send_now(a2dp_cid_, local_seid_);

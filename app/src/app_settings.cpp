@@ -59,6 +59,11 @@ void AppSettings::load() {
         device_equalizers.clear();
         equalizer_presets.clear();
     }
+    try {
+        device_audio = j.value("device_audio", device_audio);
+    } catch (const json::exception &) {
+        device_audio.clear();
+    }
     first_run_done = j.value("first_run_done", first_run_done);
     ssc_experimental_native = j.value("ssc_experimental_native", ssc_experimental_native);
     ssc_native = j.value("ssc_native", ssc_native);
@@ -108,6 +113,7 @@ void AppSettings::save() const {
     j["equalizer_protection_confirmed"] = equalizer_protection_confirmed;
     j["equalizer_compensation"] = equalizer_compensation;
     j["equalizer_presets"] = equalizer_presets;
+    j["device_audio"] = device_audio;
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;

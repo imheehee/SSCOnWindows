@@ -270,6 +270,7 @@
                                     <ComboBoxItem Content="AAC" />
                                     <ComboBoxItem Content="SBC" />
                                     <ComboBoxItem Content="LDAC" />
+                                    <ComboBoxItem x:Uid="Auto" Content="Auto" />
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8">
