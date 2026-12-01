@@ -51,7 +51,8 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             if (value >= 0) {
                 status.last_battery[index] = value;
                 status.battery_time[index] = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count());
+                                                                       std::chrono::system_clock::now().time_since_epoch())
+                                                                       .count());
             }
         }
         if (!known) return false;

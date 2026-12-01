@@ -86,7 +86,7 @@ const AdaptiveApi &adaptive_api() {
     static const AdaptiveApi api;
     return api;
 }
-}
+} // namespace
 
 bool AdaptiveEncoder::available() {
     const auto &api = adaptive_api();

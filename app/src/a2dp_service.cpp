@@ -1462,7 +1462,8 @@ void A2dpService::streaming_thread_func_inner() {
     const auto codec_index = ProfileManager::codec_to_index(p.codec);
     constexpr AudioCodec codecs[]{AudioCodec::SSC, AudioCodec::AAC, AudioCodec::SBC, AudioCodec::LDAC,
                                   AudioCodec::SSC, AudioCodec::SbcXq, AudioCodec::Aptx, AudioCodec::AptxHd, AudioCodec::AptxLl};
-    const auto requested_codec = codec_index == 11 ? AudioCodec::AptxAdaptive : codec_index < 9 ? codecs[codec_index] : AudioCodec::SSC;
+    const auto requested_codec = codec_index == 11 ? AudioCodec::AptxAdaptive : codec_index < 9 ? codecs[codec_index]
+                                                                                                : AudioCodec::SSC;
     const bool direct_extra_codec = (codec_index >= 5 && codec_index <= 8) || codec_index == 11;
     if (codec_index == 9) {
         p.sample_rate = 48000;
@@ -1703,7 +1704,7 @@ void A2dpService::streaming_thread_func_inner() {
     uint32_t sr = wasapi_capture.get_sample_rate();
     uint32_t ch = wasapi_capture.get_channels();
     uint32_t use_ch = (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxAdaptive || aptx::supported(selected_codec) || selected_codec == AudioCodec::SbcXq) ? 2 : auto_rate ? automatic_channels
-                                                                                                                                                     : std::min(ch, 2u);
+                                                                                                                                                                                                   : std::min(ch, 2u);
     g_ctx.active_channels = use_ch;
     LOG_INFO("A2dpService: WASAPI capture init OK (sr=%u ch=%u use_ch=%u)", sr, ch, use_ch);
 

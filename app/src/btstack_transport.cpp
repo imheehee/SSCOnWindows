@@ -578,7 +578,7 @@ void BtStackTransport::register_codec_endpoints() {
             static auto adaptive_caps = adaptive::capabilities;
             static decltype(adaptive_caps) adaptive_config{};
             const auto endpoint = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP,
-                adaptive_caps.data(), adaptive_caps.size(), adaptive_config.data(), adaptive_config.size());
+                                                                     adaptive_caps.data(), adaptive_caps.size(), adaptive_config.data(), adaptive_config.size());
             adaptive_seid_ = endpoint ? avdtp_local_seid(endpoint) : 0;
         }
         static uint8_t aptx_caps[3][17]{}, aptx_config[3][17]{};
@@ -892,7 +892,8 @@ uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t pr
     }
     if (codec == AudioCodec::AptxAdaptive)
         return adaptive_seid_ && !remote_caps_.adaptive_seps.empty() && (!preferred || preferred == adaptive::rate)
-            ? adaptive::rate : 0;
+                   ? adaptive::rate
+                   : 0;
     if (aptx::supported(codec) || codec == AudioCodec::SbcXq) {
         for (uint32_t rate : {preferred ? preferred : 48000u, preferred ? preferred : 44100u}) {
             if (codec == AudioCodec::SbcXq) {
@@ -1881,12 +1882,13 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         adaptive::rtp(wire.data(), adaptive_sequence_++, pkt.timestamp);
                         memcpy(wire.data() + adaptive::header, pkt.data, pkt.size);
                         status = avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, wire.data(), wire.size());
-                    } else status = aptx::raw(selected_codec_)
-                                         ? avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, pkt.data, static_cast<uint16_t>(pkt.size))
-                                         : a2dp_source_stream_send_media_payload_rtp(
-                                               a2dp_cid_, local_seid_, static_cast<uint8_t>(pkt.marker),
-                                               pkt.timestamp,
-                                               pkt.data, (uint16_t)pkt.size);
+                    } else
+                        status = aptx::raw(selected_codec_)
+                                     ? avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, pkt.data, static_cast<uint16_t>(pkt.size))
+                                     : a2dp_source_stream_send_media_payload_rtp(
+                                           a2dp_cid_, local_seid_, static_cast<uint8_t>(pkt.marker),
+                                           pkt.timestamp,
+                                           pkt.data, (uint16_t)pkt.size);
                     if (status != ERROR_CODE_SUCCESS) {
                         link_send_errors_.fetch_add(1);
                         send_failure_count_.fetch_add(1);
@@ -2193,8 +2195,8 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         if (!self.airpods_cid_ || !state.valid || state.command_pending || self.airpods_init_step_ < 3 ||
             !((command == buds::noise && state.noise_mode >= 0 && (value < 3 || (value == 3 && state.adaptive))) ||
               (value <= 1 && ((command == buds::conversation && state.detect >= 0) ||
-                               (command == airpods::ear_detection && state.ear_detection >= 0) ||
-                               (command == airpods::personalized_volume && state.personalized_volume >= 0))))) return;
+                              (command == airpods::ear_detection && state.ear_detection >= 0) ||
+                              (command == airpods::personalized_volume && state.personalized_volume >= 0))))) return;
         self.buds_outgoing_ = request;
         l2cap_request_can_send_now_event(self.airpods_cid_);
         return;
@@ -2409,8 +2411,8 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
             self.buds_outgoing_ = 0;
             const auto id = static_cast<uint8_t>(request >> 8);
             const auto value = request & 255;
-            self.airpods_command_id_ = id == buds::noise ? airpods::listening_mode :
-                                       id == buds::conversation ? airpods::conversation : id;
+            self.airpods_command_id_ = id == buds::noise ? airpods::listening_mode : id == buds::conversation ? airpods::conversation
+                                                                                                              : id;
             self.airpods_command_value_ = static_cast<uint8_t>(id == buds::noise ? value + 1 : (value ? 1 : 2));
             auto command = airpods::setting(self.airpods_command_id_, self.airpods_command_value_);
             const auto result = l2cap_send(cid, command.data(), static_cast<uint16_t>(command.size()));
