@@ -68,8 +68,6 @@ jobs:
           Copy-Item 'build_msvc\app\Release\SSCOnWindows-0.2.0.exe' "$dist\wx"
           Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\wx"
           Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\winui"
-          $aptxSource = New-Item -ItemType Directory -Force "$dist\licenses\libfreeaptx"
-          Copy-Item extern/libfreeaptx/* $aptxSource
           Copy-Item 'winui3\bin\x64\Release\*' "$dist\winui" -Recurse
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -98,6 +96,8 @@ jobs:
           Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
           Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
           Copy-Item dist/native-ssc/licenses "$dist" -Recurse
+          $aptxSource = New-Item -ItemType Directory -Force "$dist\licenses\libfreeaptx"
+          Copy-Item extern/libfreeaptx/* $aptxSource
           New-Item -ItemType Directory -Force "$dist\licenses\libldac" | Out-Null
           Copy-Item extern/libldac/LICENSE, extern/libldac/NOTICE "$dist\licenses\libldac"
           New-Item -ItemType Directory -Force -Path "$dist\tools\ssc_payload\build_blob", "$dist\tools\ssc_daemon" | Out-Null
@@ -121,7 +121,7 @@ jobs:
           New-Item -ItemType Directory -Path $portable -Force | Out-Null
           Copy-Item "$dist\winui\*" $portable -Recurse
           Copy-Item "$dist\licenses", "$dist\docs", "$dist\tools" $portable -Recurse
-          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, docs/ko/portable.md $portable
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, DEVELOPMENT_TASKS.md, docs/ko/portable.md $portable
           Set-Content -Path "$portable\Portable.mode" -Value "SSCOnWindows Portable" -Encoding ascii
           $zip = 'dist\SSCOnWindows-Portable-x64.zip'
           Compress-Archive -Path "$portable\*" -DestinationPath $zip -Force
