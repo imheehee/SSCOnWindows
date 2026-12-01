@@ -911,10 +911,11 @@ void A2dpService::set_volume_changed_callback(VolumeChangedCallback cb) {
     volume_cb_ = std::move(cb);
 }
 
-void A2dpService::set_auto_mute_output(bool enabled) {
+bool A2dpService::set_auto_mute_output(bool enabled) {
     auto_mute_output_ = enabled;
-    speaker_mute_.set_enabled(enabled);
-    fprintf(stderr, "A2dpService: auto_mute_output=%d\n", static_cast<int>(enabled));
+    const bool applied = speaker_mute_.set_enabled(enabled);
+    fprintf(stderr, "A2dpService: auto_mute_output=%d applied=%d\n", enabled, applied);
+    return applied;
 }
 
 /* ======================================================================== */
@@ -1874,7 +1875,7 @@ void A2dpService::streaming_thread_func_inner() {
     if (!protected_output) transport->log_audio_diagnostic("Speaker mute failed; loopback stream was not started");
     bool capture_started = protected_output && wasapi_capture.start(service_audio_callback);
     if (!capture_started) {
-        notify_state(State::Error, L("error.audio_capture_start"));
+        notify_state(State::Error, protected_output ? L("error.audio_capture_start") : L("error.speaker_mute"));
         g_ctx.running.store(false);
         SetEvent(g_ctx.ring.data_event);
         WaitForSingleObject(encode_thread, INFINITE);

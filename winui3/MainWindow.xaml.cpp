@@ -406,6 +406,11 @@ namespace
                 UiText("The thread that encodes and sends audio stopped unexpectedly.", "오디오 인코딩 및 전송이 예기치 않게 중지됐습니다."),
                 UiText("Read the activity log, then reconnect.", "활동 로그를 확인한 후 다시 연결하세요."),
                 kGlyphError, Tone::Error } },
+            { "error.speaker_mute",
+              { UiText("Could not mute speakers", "스피커를 음소거하지 못했습니다."),
+                UiText("Windows did not accept the mute request for the capture endpoint.", "Windows가 캡처 출력 장치의 음소거 요청을 처리하지 못했습니다."),
+                UiText("Check the active Windows output device before reconnecting.", "Windows의 현재 출력 장치를 확인한 뒤 다시 연결하세요."),
+                kGlyphError, Tone::Error } },
             { "error.reconnect_failed",
               { UiText("Reconnect failed", "재연결 실패"),
                 UiText("Automatic reconnection gave up after several attempts.", "여러 차례 자동 재연결을 시도했지만 연결되지 않았습니다."),
@@ -1281,7 +1286,10 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (uiReady_ && service_) {
             bool enabled = AutoMuteCheck().IsChecked().Value();
-            service_->set_auto_mute_output(enabled);
+            if (!service_->set_auto_mute_output(enabled)) {
+                AppendLog(LogTag::Error, UiText("Windows could not apply the speaker mute state.",
+                                               "Windows가 스피커 음소거 상태를 변경하지 못했습니다."));
+            }
             settings_.auto_mute_output = enabled;
             settings_.save();
             AppendLog(LogTag::Data, enabled ? "Auto-mute output: ON (speakers muted while streaming)"
@@ -2782,6 +2790,9 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (state == A2dpService::State::Streaming && !startingProfile_.device_address.empty()) {
             workingProfile_ = startingProfile_;
+            if (service_->set_playout_buffer(settings_.audio_buffer_ms)) {
+                workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
+            }
             SaveDeviceAudio();
             if (audioApplyTick_) {
                 AppendLog(LogTag::Data, std::string(UiText("Settings interruption (session restart): ", "설정 적용 중 재생 중단 시간(세션 재시작): ")) +
@@ -2903,8 +2914,6 @@ namespace winrt::A2DPWBWinUI::implementation
         if (service_ && trayState_ == A2dpService::State::Streaming && !applyingAudioSettings_) {
             service_->set_playout_buffer(settings_.audio_buffer_ms);
             workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
-        } else {
-            MarkAudioSettingsChanged();
         }
         if (!applyingBufferPreset_) AudioBufferPreset().SelectedIndex(3);
         UpdateBufferState();

@@ -71,6 +71,7 @@
   "error.codec_configure": "스트림 코덱을 설정하지 못했습니다.",
   "error.encoder_init": "인코더를 초기화하지 못했습니다.",
   "error.stream_start": "A2DP 스트리밍을 시작하지 못했습니다.",
+  "error.speaker_mute": "스피커를 음소거하지 못해 캡처를 시작하지 않았습니다.",
   "error.audio_capture_start": "오디오 캡처를 시작하지 못했습니다.",
   "error.reconnect_failed": "다시 연결하지 못했습니다.",
   "error.btstack_init": "BTstack을 초기화하지 못했습니다. WinUSB 어댑터를 확인하세요.",

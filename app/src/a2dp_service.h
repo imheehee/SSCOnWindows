@@ -164,7 +164,7 @@ public:
     void set_volume_changed_callback(VolumeChangedCallback cb);
 
     /* ---- Auto-mute output (Bölüm 1) ---- */
-    void set_auto_mute_output(bool enabled);
+    bool set_auto_mute_output(bool enabled);
     bool get_auto_mute_output() const {
         return auto_mute_output_;
     }
