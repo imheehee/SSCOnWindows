@@ -67,6 +67,7 @@ void AppSettings::load() {
     first_run_done = j.value("first_run_done", first_run_done);
     ssc_experimental_native = j.value("ssc_experimental_native", ssc_experimental_native);
     ssc_native = j.value("ssc_native", ssc_native);
+    auto_mute_output = j.value("auto_mute_output", auto_mute_output);
     playback_volume_percent = j.value("playback_volume_percent", playback_volume_percent);
     audio_buffer_preset = j.value("audio_buffer_preset", audio_buffer_preset);
     audio_buffer_ms = j.value("audio_buffer_ms", audio_buffer_ms);
@@ -117,6 +118,7 @@ void AppSettings::save() const {
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;
+    j["auto_mute_output"] = auto_mute_output;
     j["playback_volume_percent"] = playback_volume_percent;
     j["audio_buffer_preset"] = audio_buffer_preset;
     j["audio_buffer_ms"] = audio_buffer_ms;

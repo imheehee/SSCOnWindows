@@ -10,18 +10,17 @@
 #include "wasapi_capture.h"
 #include "audio_timing.h"
 #include <cstdio>
+#include <memory>
 #include <cstring>
 #include <avrt.h>
 #include <timeapi.h>
 #include <functiondiscoverykeys_devpkey.h>
-#include <endpointvolume.h>
 
 /* WASAPI CLSID/IID - defined here to avoid linking issues */
 static const CLSID CLSID_MMDeviceEnumerator_ = __uuidof(MMDeviceEnumerator);
 static const IID IID_IMMDeviceEnumerator_ = __uuidof(IMMDeviceEnumerator);
 static const IID IID_IAudioClient_ = __uuidof(IAudioClient);
 static const IID IID_IAudioCaptureClient_ = __uuidof(IAudioCaptureClient);
-static const IID IID_IAudioEndpointVolume_ = __uuidof(IAudioEndpointVolume);
 
 WasapiCapture::WasapiCapture() {
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -57,39 +56,11 @@ WasapiCapture::~WasapiCapture() {
     }
 }
 
-bool WasapiCapture::mute_output(bool mute) {
-    if (!enumerator_) return false;
-
-    /* Get the current default render endpoint (speakers / headphone jack).
-     * Note: loopback capture grabs data pre-volume-mix, so muting the
-     * speaker output via IAudioEndpointVolume does NOT silence the loopback
-     * stream — the headphones keep playing. */
-    IMMDevice *render_dev = nullptr;
-    HRESULT hr = enumerator_->GetDefaultAudioEndpoint(eRender, eConsole, &render_dev);
-    if (FAILED(hr) || !render_dev) {
-        fprintf(stderr, "WasapiCapture: mute_output: no default render endpoint (hr=0x%08lx)\n", hr);
-        return false;
-    }
-
-    IAudioEndpointVolume *vol = nullptr;
-    hr = render_dev->Activate(IID_IAudioEndpointVolume_, CLSCTX_ALL, nullptr,
-                              reinterpret_cast<void **>(&vol));
-    if (FAILED(hr) || !vol) {
-        fprintf(stderr, "WasapiCapture: mute_output: IAudioEndpointVolume activate failed (hr=0x%08lx)\n", hr);
-        render_dev->Release();
-        return false;
-    }
-
-    BOOL bMute = mute ? TRUE : FALSE;
-    hr = vol->SetMute(bMute, nullptr);
-    if (SUCCEEDED(hr))
-        fprintf(stderr, "WasapiCapture: output %s\n", mute ? "MUTED" : "UNMUTED");
-    else
-        fprintf(stderr, "WasapiCapture: SetMute failed (hr=0x%08lx)\n", hr);
-
-    vol->Release();
-    render_dev->Release();
-    return SUCCEEDED(hr);
+std::wstring WasapiCapture::endpoint_id() const {
+    wchar_t *id = nullptr;
+    if (!device_ || FAILED(device_->GetId(&id)) || !id) return {};
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(id, CoTaskMemFree);
+    return owned.get();
 }
 
 bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_id, bool exact_sample_rate) {

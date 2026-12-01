@@ -913,6 +913,7 @@ void A2dpService::set_volume_changed_callback(VolumeChangedCallback cb) {
 
 void A2dpService::set_auto_mute_output(bool enabled) {
     auto_mute_output_ = enabled;
+    speaker_mute_.set_enabled(enabled);
     fprintf(stderr, "A2dpService: auto_mute_output=%d\n", static_cast<int>(enabled));
 }
 
@@ -1319,6 +1320,11 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
 }
 
 void A2dpService::stop_streaming() {
+    request_stop_streaming();
+    speaker_mute_.end_reconfiguration();
+}
+
+void A2dpService::request_stop_streaming() {
     fprintf(stderr, "A2dpService: stop_streaming called, running=%d\n", running_.load());
     fflush(stderr);
     stop_requested_.store(true);
@@ -1349,7 +1355,14 @@ void A2dpService::stop_streaming() {
 
 void A2dpService::stop_streaming_and_wait() {
     std::lock_guard<std::mutex> lock(streaming_lifecycle_mutex_);
-    stop_streaming();
+    request_stop_streaming();
+    if (worker_thread_.joinable()) worker_thread_.join();
+    speaker_mute_.end_reconfiguration();
+}
+
+void A2dpService::stop_for_audio_reconfiguration() {
+    std::lock_guard<std::mutex> lock(streaming_lifecycle_mutex_);
+    request_stop_streaming();
     if (worker_thread_.joinable()) worker_thread_.join();
 }
 
@@ -1369,6 +1382,7 @@ void A2dpService::streaming_thread_func() {
         g_ctx.transport.store(nullptr);
         running_.store(false);
     }
+    speaker_mute_.worker_finished();
 }
 
 void A2dpService::persist_link_key(const uint8_t addr_le[6]) {
@@ -1589,7 +1603,6 @@ void A2dpService::streaming_thread_func_inner() {
         running_.store(false);
         return;
     }
-    bool output_muted = false;
 
     switch (cmode) {
     case CaptureMode::SystemLoopback:
@@ -1856,7 +1869,10 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     LOG_INFO("A2dpService: A2DP stream started, starting audio capture");
-    bool capture_started = wasapi_capture.start(service_audio_callback);
+    const bool protected_output = cmode != CaptureMode::SystemLoopback ||
+                                  speaker_mute_.start_loopback(wasapi_capture.endpoint_id());
+    if (!protected_output) transport->log_audio_diagnostic("Speaker mute failed; loopback stream was not started");
+    bool capture_started = protected_output && wasapi_capture.start(service_audio_callback);
     if (!capture_started) {
         notify_state(State::Error, L("error.audio_capture_start"));
         g_ctx.running.store(false);
@@ -1877,14 +1893,6 @@ void A2dpService::streaming_thread_func_inner() {
 
     notify_state(State::Streaming, L("status.connected"));
     notify_stream_info(stream_info);
-
-    /* Auto-mute the default output (speakers) so music doesn't play from both
-     * the speakers and the loopback copy sent to the headphones. Only applies
-     * in SystemLoopback mode (the dual-audio scenario). VirtualDevice mode
-     * already routes the app to the virtual endpoint only. */
-    if (auto_mute_output_ && cmode == CaptureMode::SystemLoopback) {
-        output_muted = wasapi_capture.mute_output(true);
-    }
 
     /* Main loop: keep streaming, auto-reconnect on disconnect */
     uint64_t last_discontinuities = 0;
@@ -2020,11 +2028,6 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Persist final link key state into the profile (5.6) */
     persist_link_key(target_addr);
-
-    if (output_muted) {
-        wasapi_capture.mute_output(false);
-        output_muted = false;
-    }
 
     if (!original_default_device_.empty()) {
         AudioDeviceEnumerator::set_default_device(original_default_device_);

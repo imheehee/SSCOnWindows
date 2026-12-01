@@ -17,6 +17,7 @@
 #include "audio_device_enum.h"
 #include "bt_device.h"
 #include "profile_manager.h"
+#include "speaker_mute.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -172,6 +173,13 @@ public:
     bool start_streaming(const ConnectionProfile &profile);
     void stop_streaming();
     void stop_streaming_and_wait();
+    void begin_audio_reconfiguration() {
+        speaker_mute_.begin_reconfiguration();
+    }
+    void stop_for_audio_reconfiguration();
+    void end_audio_reconfiguration() {
+        speaker_mute_.end_reconfiguration();
+    }
 
     /* ---- Device scanning ---- */
     void start_scan();
@@ -248,6 +256,7 @@ private:
     void scan_thread_func_inner();
 
     /* ---- Streaming thread ---- */
+    void request_stop_streaming();
     void streaming_thread_func();
     void streaming_thread_func_inner();
 
@@ -312,6 +321,7 @@ private:
 
     /* ---- Debug ---- */
     bool debug_mode_ = false;
+    SpeakerMute speaker_mute_;
     std::atomic<bool> auto_mute_output_{true}; /* auto-mute speakers while streaming */
 
     /* ---- Firmware ---- */

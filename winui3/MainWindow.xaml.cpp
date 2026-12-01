@@ -549,8 +549,8 @@ namespace winrt::A2DPWBWinUI::implementation
         service_->set_bt_chip_pid(chip_pid);
         service_->set_bt_chip_fw_stem(settings_.bt_chip_fw_stem);
         service_->set_debug_mode(settings_.debug_mode);
-        service_->set_auto_mute_output(true);
-        AutoMuteCheck().IsChecked(true);
+        service_->set_auto_mute_output(settings_.auto_mute_output);
+        AutoMuteCheck().IsChecked(settings_.auto_mute_output);
 
         // State callback (worker thread â†’ UI)
         service_->set_state_callback([weak = get_weak(), queue = dispatcher_](A2dpService::State state, const std::string& text) {
@@ -1231,7 +1231,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!uiReady_) return;
         settings_.ssc_experimental_bitrate = SscExperimentalBitrate().IsChecked().Value();
         settings_.save();
-        MarkAudioSettingsChanged();
+        if (selectedCodecIndex_ == 0 || selectedCodecIndex_ == 4) MarkAudioSettingsChanged();
     }
 
     void MainWindow::OnBitrateChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
@@ -1279,10 +1279,11 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnAutoMuteChanged(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&)
     {
-        if (service_) {
+        if (uiReady_ && service_) {
             bool enabled = AutoMuteCheck().IsChecked().Value();
             service_->set_auto_mute_output(enabled);
-            MarkAudioSettingsChanged();
+            settings_.auto_mute_output = enabled;
+            settings_.save();
             AppendLog(LogTag::Data, enabled ? "Auto-mute output: ON (speakers muted while streaming)"
                                             : "Auto-mute output: OFF");
         }
@@ -2791,6 +2792,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 ReconnectSettingsText().Text(restoringAudioSettings_
                     ? UiText(L"Previous working settings restored.", L"이전 정상 설정을 복구했습니다.")
                     : UiText(L"Audio settings applied.", L"오디오 설정 적용 완료."));
+                service_->end_audio_reconfiguration();
                 const bool reapply = audioSettingsChangedDuringApply_ && !restoringAudioSettings_;
                 pendingAudioSettings_ = false;
                 restoringAudioSettings_ = false;
@@ -2802,6 +2804,7 @@ namespace winrt::A2DPWBWinUI::implementation
             ReconnectSettingsText().Text(UiText(L"Settings failed. Restoring the previous session…", L"설정 적용 실패. 이전 세션을 복구하는 중…"));
             RestoreAudioSettings(workingProfile_);
         } else if (state == A2dpService::State::Error && restoringAudioSettings_ && !applyingAudioSettings_) {
+            service_->end_audio_reconfiguration();
             restoringAudioSettings_ = false;
             audioApplyTick_ = 0;
             ReconnectSettingsText().Text(UiText(L"Previous settings could not be restored.", L"이전 설정을 복구할 수 없습니다."));
@@ -2928,13 +2931,14 @@ namespace winrt::A2DPWBWinUI::implementation
             pendingAudioSettings_ || !service_ || settings_.last_device_mac.empty()) co_return;
         auto lifetime = get_strong();
         applyingAudioSettings_ = true;
+        service_->begin_audio_reconfiguration();
         audioApplyTick_ = GetTickCount64();
         const auto mac = settings_.last_device_mac;
         const auto name = settings_.last_device_name;
         ReconnectSettingsText().Text(UiText(L"Reconnecting for audio settings…", L"오디오 설정 적용을 위해 자동 재연결 중…"));
         winrt::apartment_context ui;
         co_await winrt::resume_background();
-        service_->stop_streaming_and_wait();
+        service_->stop_for_audio_reconfiguration();
         co_await ui;
         applyingAudioSettings_ = false;
         if (trayExit_) co_return;
@@ -2950,18 +2954,23 @@ namespace winrt::A2DPWBWinUI::implementation
 
     winrt::fire_and_forget MainWindow::RestoreAudioSettings(ConnectionProfile profile)
     {
-        if (profile.device_address.empty() || restoringAudioSettings_ || trayExit_) co_return;
+        if (restoringAudioSettings_ || trayExit_) co_return;
+        if (profile.device_address.empty()) {
+            service_->end_audio_reconfiguration();
+            co_return;
+        }
         auto lifetime = get_strong();
         restoringAudioSettings_ = true;
         applyingAudioSettings_ = true;
         winrt::apartment_context ui;
         co_await winrt::resume_background();
-        service_->stop_streaming_and_wait();
+        service_->stop_for_audio_reconfiguration();
         co_await ui;
         applyingAudioSettings_ = false;
         if (trayExit_) co_return;
         startingProfile_ = profile;
         if (!service_->start_streaming(profile)) {
+            service_->end_audio_reconfiguration();
             restoringAudioSettings_ = false;
             audioApplyTick_ = 0;
             ReconnectSettingsText().Text(UiText(L"Previous settings could not be restored.", L"이전 설정을 복구할 수 없습니다."));
@@ -3037,7 +3046,7 @@ namespace winrt::A2DPWBWinUI::implementation
         SetSscBusy(sscBusy_);
         settings_.save();
         SscResult().Text(L"");
-        MarkAudioSettingsChanged();
+        if (selectedCodecIndex_ == 0 || selectedCodecIndex_ == 4) MarkAudioSettingsChanged();
     }
 
     void MainWindow::SetSscBusy(bool busy)

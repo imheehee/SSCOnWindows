@@ -17,6 +17,7 @@ public:
     /* Load settings from %APPDATA%\A2DPWB\settings.json */
     bool ssc_native = false;
     bool ssc_experimental_native = false;
+    bool auto_mute_output = true;
     uint32_t playback_volume_percent = 100;
     int audio_buffer_preset = -1; // infer preset from legacy settings
     uint32_t audio_buffer_ms = 40;

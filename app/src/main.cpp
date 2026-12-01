@@ -29,6 +29,7 @@
 #include "audio_device_enum.h"
 #include "capture_mode.h"
 #include "wasapi_capture.h"
+#include "speaker_mute.h"
 #include "a2dp_sbc_encoder.h"
 #include "aac_encoder.h"
 #include "ssc_encoder.h"
@@ -802,7 +803,11 @@ static int run_streaming(const uint8_t target_addr[6],
         }
     }
 
-    bool cli_capture_started = wasapi_capture.start(audio_callback);
+    SpeakerMute speaker_mute;
+    speaker_mute.set_enabled(mute_output);
+    const bool protected_output = capture_mode != CaptureMode::SystemLoopback ||
+                                  speaker_mute.start_loopback(wasapi_capture.endpoint_id());
+    bool cli_capture_started = protected_output && wasapi_capture.start(audio_callback);
     if (!cli_capture_started) {
         cstyle::fprint(stderr, cstyle::Tag::Error, "Failed to start audio capture\n");
         if (!saved_default_device.empty())
@@ -810,14 +815,6 @@ static int run_streaming(const uint8_t target_addr[6],
         transport.disconnect();
         transport.shutdown();
         return 1;
-    }
-
-    /* Auto-mute the default output so the speakers stay silent while the
-     * loopback copy plays through the headphones. Loopback capture reads
-     * pre-volume-mix, so muting does not affect the headphones. */
-    bool cli_output_muted = false;
-    if (mute_output && capture_mode == CaptureMode::SystemLoopback) {
-        cli_output_muted = wasapi_capture.mute_output(true);
     }
 
     /* Main loop: keep streaming, auto-reconnect on disconnect */
@@ -876,10 +873,6 @@ static int run_streaming(const uint8_t target_addr[6],
     /* Cleanup */
     cstyle::fprint(stdout, cstyle::Tag::Dim, "\nShutting down...\n");
     wasapi_capture.stop();
-    if (cli_output_muted) {
-        wasapi_capture.mute_output(false);
-        cli_output_muted = false;
-    }
     g_encoder.store(nullptr);
     g_transport.store(nullptr);
 

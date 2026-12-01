@@ -196,6 +196,17 @@ jobs:
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ascii
 
+      - name: Record real Windows speaker mute notifications
+        shell: pwsh
+        run: |
+          cmake --build build_msvc --config Release --target speaker_mute_windows_test -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = & build_msvc/tests/Release/speaker_mute_windows_test.exe
+          $result = $LASTEXITCODE
+          $output | Tee-Object dist/SPEAKER-MUTE-VERIFICATION.txt
+          if ($result -ne 0 -and $result -ne 77) { exit $result }
+          exit 0
+
       - name: Reproduce the original EQ crash and collect Windows evidence
         shell: pwsh
         continue-on-error: true
@@ -282,6 +293,7 @@ jobs:
             dist/SSCOnWindows-Setup-x64.exe
             dist/SHA256SUMS.txt
             dist/EQ-VERIFICATION.txt
+            dist/SPEAKER-MUTE-VERIFICATION.txt
             dist/SSCOnWindows-EQ.png
           if-no-files-found: error
 

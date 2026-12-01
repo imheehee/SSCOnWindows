@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <atomic>
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -75,10 +76,8 @@ public:
         return bits_per_sample_;
     }
 
-    /* Mute/unmute the default render endpoint (speakers).
-     * Used by the "auto-mute output" feature so loopback still captures
-     * the audio for the headphones while the speaker goes silent. */
-    bool mute_output(bool mute);
+    /* Identity of the actual loopback render endpoint. */
+    std::wstring endpoint_id() const;
 
 private:
     static DWORD WINAPI capture_thread_proc(LPVOID param);

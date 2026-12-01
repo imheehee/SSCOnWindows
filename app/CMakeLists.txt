@@ -48,6 +48,7 @@ add_library(a2dpwb_core STATIC
     src/a2dp_service.cpp
     src/btstack_transport.cpp
     src/wasapi_capture.cpp
+    src/speaker_mute.cpp
     src/resampler.cpp
     src/a2dp_sbc_encoder.cpp
     src/aac_encoder.cpp

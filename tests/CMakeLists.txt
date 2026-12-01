@@ -14,6 +14,7 @@ if(BUILD_TESTING)
         unit/a760_payload_tests.cpp
         unit/buds_eq_tests.cpp
         unit/ldac_tests.cpp
+        unit/speaker_mute_tests.cpp
         ${CMAKE_SOURCE_DIR}/app/src/ldac_encoder.cpp
         $<TARGET_OBJECTS:ldac_objects>
         ${CMAKE_SOURCE_DIR}/app/src/a760_payload.cpp
@@ -35,4 +36,14 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME a2dpwb_tests COMMAND a2dpwb_tests)
+endif()
+
+if(BUILD_TESTING AND WIN32)
+    # Runs only on an isolated Windows release runner. The default audio
+    # endpoint is briefly muted and restored, so keep this out of regular CTest.
+    add_executable(speaker_mute_windows_test integration/windows_speaker_mute.cpp
+                   ${CMAKE_SOURCE_DIR}/app/src/speaker_mute.cpp)
+    target_include_directories(speaker_mute_windows_test PRIVATE ${CMAKE_SOURCE_DIR}/app/src)
+    target_compile_features(speaker_mute_windows_test PRIVATE cxx_std_17)
+    target_link_libraries(speaker_mute_windows_test PRIVATE ole32 uuid)
 endif()
