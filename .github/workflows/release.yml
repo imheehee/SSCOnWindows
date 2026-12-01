@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python check_dll.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage release payload (no proprietary blob / firmware)
         shell: pwsh
@@ -297,12 +299,16 @@ jobs:
         run: |
           $portable = Join-Path $env:RUNNER_TEMP 'SSC Portable check'
           ./tools/capture-eq.ps1 $portable (Join-Path $PWD 'dist/SSCOnWindows-EQ.png')
+          $names = @('BudsPro', 'Buds4Pro', 'AirPodsPro2', 'AirPodsPro3', 'Generic', 'Disconnected')
+          for ($i = 0; $i -lt $names.Length; $i++) {
+            ./tools/capture-eq.ps1 $portable (Join-Path $PWD "dist/SSCOnWindows-EQ-Preview-$($names[$i]).png") ($i + 1)
+          }
 
       - uses: actions/upload-artifact@v4
         if: hashFiles('dist/SSCOnWindows-EQ.png') != ''
         with:
           name: SSCOnWindows-EQ-screenshot
-          path: dist/SSCOnWindows-EQ.png
+          path: dist/SSCOnWindows-EQ*.png
 
       - uses: actions/upload-artifact@v4
         with:

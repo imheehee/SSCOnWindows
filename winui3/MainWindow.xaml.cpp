@@ -2001,7 +2001,18 @@ namespace winrt::A2DPWBWinUI::implementation
                                  L"AirPods Pro 2", L"AirPods Pro 3", UiText(L"Generic device", L"일반 기기"),
                                  UiText(L"Disconnected", L"미연결")})
             preview.Items().Append(box_value(label));
-        preview.SelectedIndex(0);
+        int initialPreview = 0;
+        if (!equalizerCapturePath_.empty()) {
+            wchar_t mode[4]{};
+            if (GetEnvironmentVariableW(L"SSCONWINDOWS_EQ_PREVIEW", mode, static_cast<DWORD>(std::size(mode))) == 1 &&
+                mode[0] >= L'1' && mode[0] <= L'6') initialPreview = mode[0] - L'0';
+        }
+        preview.SelectedIndex(initialPreview);
+        if (initialPreview) {
+            budsTab.IsChecked(true);
+            device.Visibility(Visibility::Visible);
+            quickPresets.Visibility(Visibility::Collapsed);
+        }
         device.Children().Append(preview);
         const auto eligible = [&] { return preview.SelectedIndex() == 0 && controlCommand() != 0; };
         auto open = button(device, UiText(L"Reconnect controls", L"제어 채널 다시 연결"),

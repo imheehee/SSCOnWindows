@@ -1700,7 +1700,7 @@ void A2dpService::streaming_thread_func_inner() {
 
     uint32_t sr = wasapi_capture.get_sample_rate();
     uint32_t ch = wasapi_capture.get_channels();
-    uint32_t use_ch = (selected_codec == AudioCodec::LDAC || aptx::supported(selected_codec) || selected_codec == AudioCodec::SbcXq) ? 2 : auto_rate ? automatic_channels
+    uint32_t use_ch = (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxAdaptive || aptx::supported(selected_codec) || selected_codec == AudioCodec::SbcXq) ? 2 : auto_rate ? automatic_channels
                                                                                                                                                      : std::min(ch, 2u);
     g_ctx.active_channels = use_ch;
     LOG_INFO("A2dpService: WASAPI capture init OK (sr=%u ch=%u use_ch=%u)", sr, ch, use_ch);

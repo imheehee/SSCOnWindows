@@ -1,6 +1,7 @@
-param([string]$PortableDir, [string]$Output)
+param([string]$PortableDir, [string]$Output, [int]$Preview = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
+if (-not ('CaptureEq' -as [type])) {
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -34,11 +35,13 @@ public static class CaptureEq {
     }
 }
 '@
+}
 [void][CaptureEq]::SetProcessDPIAware()
 $exe = Join-Path $PortableDir 'SSCOnWindows.exe'
 $rendered = Join-Path $env:RUNNER_TEMP 'ssc-eq-render.png'
 New-Item -Path $rendered -ItemType File -Force | Out-Null
 $env:SSCONWINDOWS_EQ_CAPTURE = $rendered
+$env:SSCONWINDOWS_EQ_PREVIEW = [string]$Preview
 $process = Start-Process $exe -ArgumentList '--show-eq' -WorkingDirectory $PortableDir -PassThru
 try {
     for ($i = 0; $i -lt 40; $i++) {
@@ -72,5 +75,10 @@ try {
         $bitmap.Save($Output, [Drawing.Imaging.ImageFormat]::Png)
     } finally { $bitmap.Dispose() }
 } finally {
-    if (!$process.HasExited) { Stop-Process -Id $process.Id }
+    if (!$process.HasExited) {
+        Stop-Process -Id $process.Id
+        $process.WaitForExit()
+    }
+    Remove-Item Env:SSCONWINDOWS_EQ_PREVIEW -ErrorAction SilentlyContinue
+    Remove-Item Env:SSCONWINDOWS_EQ_CAPTURE -ErrorAction SilentlyContinue
 }
