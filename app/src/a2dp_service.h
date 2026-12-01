@@ -175,13 +175,9 @@ public:
     bool start_streaming(const ConnectionProfile &profile);
     void stop_streaming();
     void stop_streaming_and_wait();
-    void begin_audio_reconfiguration() {
-        speaker_mute_.begin_reconfiguration();
-    }
+    void begin_audio_reconfiguration();
     void stop_for_audio_reconfiguration();
-    void end_audio_reconfiguration() {
-        speaker_mute_.end_reconfiguration();
-    }
+    void end_audio_reconfiguration();
 
     /* ---- Device scanning ---- */
     void start_scan();
