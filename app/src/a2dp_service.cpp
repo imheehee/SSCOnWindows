@@ -1533,7 +1533,8 @@ void A2dpService::streaming_thread_func_inner() {
     auto raw_caps = transport->get_remote_caps();
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
-    const auto identity = headset::identify(p.device_name, raw_caps.ssc, p.confirmed_sm_r190);
+    const auto pnp = transport->probe_headset_identity();
+    const auto identity = headset::identify(p.device_name, raw_caps.ssc, p.confirmed_sm_r190, pnp);
     const bool buds_profile = identity.r190_compatibility;
     transport->select_headset_control(identity.control);
     uint8_t supported_modes = 0;
@@ -1847,8 +1848,8 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     const char *negotiated_codec_name = selected_codec == AudioCodec::SSC
-                                            ? (encode_sr == 96000 ? "SSC UHQ" : (p.ssc_48_mode == Ssc48Mode::HiFi && encode_sr == 48000) ? "SSC HiFi"
-                                                                                                                                         : "SSC")
+                                            ? (encode_sr == 96000 ? "SSC UHQ" : ((transport->ssc_config() & codec_policy::SSC_HIFI) && encode_sr == 48000) ? "SSC HiFi"
+                                                                                                                                                           : "SSC")
                                             : codec_name_for(selected_codec);
     const StreamInfo stream_info{negotiated_codec_name,
                                  encoder->get_bitrate_kbps(), encode_sr, use_ch,

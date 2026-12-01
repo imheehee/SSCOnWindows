@@ -181,6 +181,7 @@ BtStackTransport::BtStackTransport() {
     start_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     disconnect_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     inquiry_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    pnp_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     cancel_event_ = CreateEventA(nullptr, TRUE, FALSE, nullptr); /* manual-reset */
     auto *reg = new btstack_context_callback_registration_t();
     memset(reg, 0, sizeof(*reg));
@@ -197,6 +198,7 @@ BtStackTransport::~BtStackTransport() {
     CloseHandle(disconnect_event_);
     CloseHandle(inquiry_event_);
     CloseHandle(cancel_event_);
+    if (pnp_event_) CloseHandle(pnp_event_);
     delete static_cast<btstack_context_callback_registration_t *>(media_trigger_reg_);
     delete static_cast<btstack_timer_source_t *>(media_timer_);
 }
@@ -809,6 +811,9 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
         addr[i] = remote_addr[5 - i];
     }
 
+    pnp_requested_.store(false);
+    pnp_epoch_.fetch_add(1);
+    pnp_result_.store(0);
     /* Store address for reconnection and invalidate controls for another peer. */
     if (!has_remote_addr_ || memcmp(remote_addr_be_, addr, sizeof(addr)) != 0) {
         headset_control_.store(0);
@@ -2098,6 +2103,13 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         self.buds_deadline_ = 0;
     }
     const bool connected = self.connected_.load();
+    if (connected && self.pnp_requested_.load() && sdp_client_ready() && self.pnp_requested_.exchange(false)) {
+        self.pnp_record_ = UINT16_MAX;
+        self.pnp_pending_ = {};
+        self.pnp_query_epoch_ = self.pnp_epoch_.load();
+        if (sdp_client_query_uuid16(&pnp_packet, self.remote_addr_be_, 0x1200)) SetEvent(self.pnp_event_);
+        return;
+    }
     if (!connected && !self.preserve_headset_control_.load() && self.headset_control_.exchange(0)) {
         self.close_buds();
         self.buds_retry_at_ = 0;
@@ -2248,6 +2260,49 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
             self.buds_outgoing_ = 0;
             rfcomm_send(self.buds_cid_, frame.data(), static_cast<uint16_t>(frame.size()));
         }
+        break;
+    }
+}
+
+headset::Pnp BtStackTransport::probe_headset_identity() {
+    if (!pnp_event_ || !connected_.load()) return {};
+    ResetEvent(pnp_event_);
+    pnp_requested_.store(true);
+    wait_for_event(pnp_event_, 750);
+    pnp_requested_.store(false);
+    const auto result = pnp_result_.load();
+    return {static_cast<uint16_t>(result >> 32), static_cast<uint16_t>(result >> 16), static_cast<uint16_t>(result)};
+}
+
+void BtStackTransport::pnp_packet(uint8_t type, uint16_t, uint8_t *packet, uint16_t size) {
+    auto &self = *instance_;
+    if (type != HCI_EVENT_PACKET || !size || self.pnp_query_epoch_ != self.pnp_epoch_.load()) return;
+    switch (hci_event_packet_get_type(packet)) {
+    case SDP_EVENT_QUERY_ATTRIBUTE_BYTE: {
+        const auto id = sdp_event_query_attribute_byte_get_attribute_id(packet);
+        if (id != 0x0201 && id != 0x0202 && id != 0x0205) break;
+        const auto record = sdp_event_query_attribute_byte_get_record_id(packet);
+        if (self.pnp_record_ == UINT16_MAX) self.pnp_record_ = record;
+        if (self.pnp_record_ != record || sdp_event_query_attribute_byte_get_attribute_length(packet) != 3) break;
+        const auto offset = sdp_event_query_attribute_byte_get_data_offset(packet);
+        if (offset >= 3) break;
+        self.pnp_value_[offset] = sdp_event_query_attribute_byte_get_data(packet);
+        if (offset != 2 || self.pnp_value_[0] != 0x09) break;
+        const auto value = static_cast<uint16_t>((self.pnp_value_[1] << 8) | self.pnp_value_[2]);
+        if (id == 0x0201) self.pnp_pending_.vendor = value;
+        if (id == 0x0202) self.pnp_pending_.product = value;
+        if (id == 0x0205) self.pnp_pending_.source = value;
+        break;
+    }
+    case SDP_EVENT_QUERY_COMPLETE:
+        if (!sdp_event_query_complete_get_status(packet)) {
+            const auto &id = self.pnp_pending_;
+            self.pnp_result_.store((uint64_t{id.vendor} << 32) | (uint64_t{id.product} << 16) | id.source);
+            self.log_negotiation("PnP Device ID: source=%u vendor=0x%04X product=0x%04X\n", id.source, id.vendor, id.product);
+        }
+        SetEvent(self.pnp_event_);
+        break;
+    default:
         break;
     }
 }

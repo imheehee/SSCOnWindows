@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "aptx_encoder.h"
+extern "C" {
 #include <freeaptx.h>
+}
 #include <algorithm>
 #include <array>
 

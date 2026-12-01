@@ -42,6 +42,8 @@ TEST_CASE("SM-R190 policy is separate from control probing") {
     CHECK(headset::identify("Galaxy Buds2 Pro", true, false).control == buds::open_vendor);
     CHECK_FALSE(headset::identify("Galaxy Buds2 Pro", true, false).r190_compatibility);
     CHECK(headset::identify("AirPods Pro 3", false, false).control == airpods::open);
+    CHECK(headset::identify("Renamed", false, false, {0x004c, 0x2027, 1}).control == airpods::open);
+    CHECK(headset::identify("Renamed", false, false, {0x004c, 0x2027, 2}).control == 0);
     CHECK(headset::identify("USB Bluetooth DAC", false, false).control == 0);
 }
 

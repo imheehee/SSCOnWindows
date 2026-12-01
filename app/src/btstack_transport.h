@@ -14,6 +14,7 @@
 #include "audio_encoder.h"
 #include "ldac_encoder.h"
 #include "aptx_encoder.h"
+#include "headset_identity.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
@@ -197,6 +198,7 @@ public:
         headset_control_.store(mode);
         if (mode) request_buds(mode);
     }
+    headset::Pnp probe_headset_identity();
     unsigned headset_control() const {
         return headset_control_.load();
     }
@@ -376,6 +378,15 @@ private:
 
     /* Stored remote address for reconnection (big-endian / BTstack format) */
     static void buds_tick(btstack_timer_source *timer);
+    static void pnp_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
+    void *pnp_event_ = nullptr;
+    std::atomic<bool> pnp_requested_{false};
+    std::atomic<uint32_t> pnp_epoch_{0};
+    std::atomic<uint64_t> pnp_result_{0};
+    uint32_t pnp_query_epoch_ = 0;
+    uint16_t pnp_record_ = UINT16_MAX;
+    uint8_t pnp_value_[3]{};
+    headset::Pnp pnp_pending_{};
     static void airpods_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     static void buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     void close_buds();
