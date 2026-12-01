@@ -2061,7 +2061,13 @@ bool BtStackTransport::wait_for_event(void *event_handle, uint32_t timeout_ms) {
 
 buds::Status BtStackTransport::buds_status() {
     std::lock_guard<std::mutex> guard(buds_mutex_);
-    return buds_status_;
+    auto status = buds_status_;
+    if (status.apple && status.valid && status.model == buds::Model::Unknown) {
+        const auto result = pnp_result_.load();
+        const headset::Pnp identity{static_cast<uint16_t>(result >> 32), static_cast<uint16_t>(result >> 16), static_cast<uint16_t>(result)};
+        status.model = identity.apple_model();
+    }
+    return status;
 }
 
 void BtStackTransport::close_buds() {

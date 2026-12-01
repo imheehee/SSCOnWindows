@@ -52,6 +52,11 @@ enum class Failure { None,
                      Open,
                      StatusTimeout,
                      ChannelClosed };
+enum class Model { Unknown,
+                   AirPodsPro2Lightning,
+                   AirPodsPro2UsbC,
+                   AirPodsPro3 };
+
 struct Status {
     int left = -1, right = -1, battery_case = -1, eq = -1, noise_mode = -1, touch = -1, detect = -1;
     bool valid = false;
@@ -61,6 +66,7 @@ struct Status {
     bool connecting = false;
     bool apple = false;
     bool adaptive = false;
+    Model model = Model::Unknown;
     std::array<bool, 3> charging{};
     std::array<int, 2> wear{-1, -1};
 };

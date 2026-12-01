@@ -16,6 +16,13 @@ inline bool candidate(std::string_view name) {
     return name.find("AirPods Pro") != std::string_view::npos;
 }
 
+constexpr buds::Model model_number(std::string_view model) {
+    if (model == "A2931" || model == "A2698" || model == "A2699") return buds::Model::AirPodsPro2Lightning;
+    if (model == "A3047" || model == "A3048" || model == "A3049") return buds::Model::AirPodsPro2UsbC;
+    if (model == "A3063" || model == "A3064" || model == "A3065") return buds::Model::AirPodsPro3;
+    return buds::Model::Unknown;
+}
+
 inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
     constexpr uint8_t header[]{4, 0, 4, 0};
     if (size < 7 || !std::equal(header, header + 4, data) || data[5] != 0) return false;
@@ -44,6 +51,15 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             status.detect = data[7] == 1;
         } else
             return false;
+    } else if (data[4] == 0x1d && size > 11) {
+        const auto *end = data + size;
+        const auto *name_end = std::find(data + 11, end, uint8_t{0});
+        if (name_end == end) return false;
+        const auto *model = name_end + 1;
+        const auto *model_end = std::find(model, end, uint8_t{0});
+        const auto detected = model_number({reinterpret_cast<const char *>(model), static_cast<size_t>(model_end - model)});
+        if (detected == buds::Model::Unknown) return false;
+        status.model = detected;
     } else if (data[4] == 6 && size >= 8 && data[6] <= 2 && data[7] <= 2) {
         status.wear = {data[6], data[7]};
     } else

@@ -23,7 +23,9 @@ SM-R190에는 기존 SSC 44.1kHz/192kbps 호환 정책이 적용됩니다. 높�
 | SBC, AAC | 기존 인코더 및 전송 경로 |
 | SSC 일반 / HiFi / UHQ | 기존 장치·엔진별 제한 유지. 선택 가능한 조합은 상대 기기 capability와 엔진의 검증 범위에 따름 |
 | LDAC | WinUI WinUSB 송신. 스테레오, 4개 주파수, PCM 16/24비트, 고정 품질 3종과 전송 상태 기반 자동 품질 |
-| SBC XQ, aptX 제품군, LHDC | 이번 배포의 선택 항목에 포함되지 않음 |
+| SBC XQ | Dual Channel, 44.1kHz 452kbps / 48kHz 456kbps. 상대 SEP의 bitpool 조건 필요 |
+| aptX, aptX HD, aptX Low Latency | WinUI WinUSB 송신. 44.1/48kHz 스테레오, HD PCM 24비트, LL 단방향 |
+| aptX Adaptive, aptX Lossless, LHDC V5 | UI에 구현 상태 표시. 선택 비활성화 |
 
 ## 참고 소스 검토
 
@@ -37,7 +39,7 @@ SM-R190에는 기존 SSC 44.1kHz/192kbps 호환 정책이 적용됩니다. 높�
 | crossc | BSD-2-Clause. Windows Bluetooth 프로필 드라이버와 호스트 테스트, Linux SSC 플러그인 확인 |
 | openssc | SSC 코덱 소스, PipeWire 연결 코드와 테스트 확인. 열람한 스냅샷의 최상위 라이선스 파일은 확인되지 않아 이 변경에 추가 편입하지 않음 |
 
-각 팀의 코드 테스트는 이 프로그램의 Windows GUI 및 무선 재생을 검증하는 자료로 사용하지 않습니다. SBC XQ는 SBC 파라미터와 상대 SEP 허용 범위의 별도 검증이 필요합니다. aptX/HD의 공개 구현이 존재하지만 라이선스와 배포 조건을 따로 검토해야 합니다. Low Latency·Adaptive·LHDC는 변형별 인코더 확보, 전송 규격, 라이선스 확인 및 기기 검증이 필요합니다.
+각 팀의 코드 테스트는 이 프로그램의 Windows GUI 및 무선 재생을 검증하는 자료로 사용하지 않습니다. 추가 코덱은 인코더와 협상 경로를 구현했습니다. 수신기별 AVDTP 수락, 무선 패킷 시각과 장시간 재생은 실물 시험 대상입니다.
 
 ## Windows 기본 Bluetooth 백엔드 조사
 
@@ -66,4 +68,4 @@ LDAC 수신기를 연결해 자동 장치 감지와 48kHz 균형을 먼저 시�
 
 코덱 메뉴에서 SBC XQ, aptX, aptX HD, aptX Low Latency 및 SSC HiFi/UHQ를 선택할 수 있습니다. 연결된 기기의 호환 capability가 없으면 해당 항목이 비활성화됩니다. Adaptive, Lossless, LHDC V5는 구현 상태를 확인하기 위한 비활성 항목입니다.
 
-기기 제어는 연결 시 자동으로 시작합니다. AirPods Pro 후보는 제어 채널이 실제 응답한 뒤 확인된 항목만 표시합니다. Galaxy Buds 제어와 SM-R190 호환 설정은 자동으로 시도되며 기존 확인 주소는 이전 설정에서 읽습니다. [세부 지원 범위와 실물 시험 목록](../../DEVELOPMENT_TASKS.md)
+기기 제어는 연결 시 자동으로 시작합니다. AirPods Pro 후보는 이름이나 SDP Device ID를 바탕으로 탐색합니다. AAP 응답 후 확인된 항목만 표시하며, 모델 번호를 받으면 Lightning, USB-C, Pro 3을 구분합니다. Galaxy Buds 제어와 SM-R190 호환 설정은 자동으로 시도되며 기존 확인 주소는 이전 설정에서 읽습니다. [세부 지원 범위와 실물 시험 목록](../../DEVELOPMENT_TASKS.md)

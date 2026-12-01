@@ -66,3 +66,11 @@ TEST_CASE("AAP battery, charging, noise and wear require valid responses") {
     REQUIRE(airpods::update(wear, sizeof(wear), state));
     CHECK(state.wear[0] == 1);
 }
+
+TEST_CASE("AAP validates model metadata independently of the advertising name") {
+    buds::Status state;
+    const uint8_t metadata[]{4,0,4,0,0x1d,0,0,0,0,0,0,'X',0,'A','3','0','4','7',0};
+    REQUIRE(airpods::update(metadata, sizeof(metadata), state));
+    CHECK(state.model == buds::Model::AirPodsPro2UsbC);
+    CHECK((headset::Pnp{0x004c, 0x2027, 1}.apple_model() == buds::Model::AirPodsPro3));
+}

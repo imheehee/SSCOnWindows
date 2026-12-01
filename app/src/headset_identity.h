@@ -14,8 +14,14 @@ struct Pnp {
     constexpr bool samsung() const {
         return (source == 1 && vendor == 0x0075) || (source == 2 && vendor == 0x04e8);
     }
+    constexpr buds::Model apple_model() const {
+        if (!apple()) return buds::Model::Unknown;
+        if (product == 0x2014) return buds::Model::AirPodsPro2Lightning;
+        if (product == 0x2024) return buds::Model::AirPodsPro2UsbC;
+        return product == 0x2027 ? buds::Model::AirPodsPro3 : buds::Model::Unknown;
+    }
     constexpr bool airpods_pro() const {
-        return apple() && (product == 0x2014 || product == 0x2024 || product == 0x2027);
+        return apple_model() != buds::Model::Unknown;
     }
 };
 

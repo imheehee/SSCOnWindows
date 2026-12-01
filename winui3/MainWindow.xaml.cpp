@@ -58,6 +58,16 @@ namespace
         return IsKorean() ? korean : english;
     }
 
+    const wchar_t* AirPodsModelName(buds::Model model)
+    {
+        switch (model) {
+        case buds::Model::AirPodsPro2Lightning: return L"AirPods Pro 2 · Lightning";
+        case buds::Model::AirPodsPro2UsbC: return L"AirPods Pro 2 · USB-C";
+        case buds::Model::AirPodsPro3: return L"AirPods Pro 3";
+        default: return L"AirPods Pro";
+        }
+    }
+
     winrt::fire_and_forget CaptureEqualizer(FrameworkElement element, std::wstring path)
     {
         try {
@@ -1941,7 +1951,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 ShellExecuteW(nullptr, L"open", eq_diagnostics::directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         });
 
-        TextBlock model, budsStatus, combinedEq;
+        TextBlock model, budsStatus, combinedEq, wearStatus;
         sidebar.Children().InsertAt(0, model);
         combinedEq.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(combinedEq);
@@ -2007,6 +2017,7 @@ namespace winrt::A2DPWBWinUI::implementation
             Grid::SetColumn(item, static_cast<int>(i));
         }
         device.Children().Append(batteries);
+        device.Children().Append(wearStatus);
         const auto apply = [&](uint8_t id, int value) {
             if (eligible() && service_->buds_status().valid)
                 service_->request_buds((static_cast<unsigned>(id) << 8) | static_cast<unsigned>(value));
@@ -2086,7 +2097,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto state = eligible() ? service_->buds_status() : buds::Status{};
             const auto kind = controlCommand();
             const bool apple = kind == airpods::open;
-            budsTab.Content(box_value(apple && state.valid ? UiText(L"AirPods controls", L"AirPods 제어")
+            budsTab.Content(box_value(apple && state.valid ? AirPodsModelName(state.model)
                 : kind && !apple && state.valid ? UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")
                 : UiText(L"Device controls", L"기기 제어")));
             for (auto &item : eqButtons) item.Visibility(apple ? Visibility::Collapsed : Visibility::Visible);
@@ -2095,6 +2106,14 @@ namespace winrt::A2DPWBWinUI::implementation
             model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
                 hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
                     std::wstring(AToW(settings_.last_device_name))));
+            if (apple && state.valid) model.Text(AirPodsModelName(state.model));
+            const auto wear = [](int value) {
+                return value == 0 ? UiText(L"In ear", L"착용") : value == 1 ? UiText(L"Out of ear", L"미착용") :
+                       value == 2 ? UiText(L"In case", L"케이스 안") : L"—";
+            };
+            wearStatus.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
+            if (apple) wearStatus.Text(std::wstring(UiText(L"Wear · L ", L"착용 · 왼쪽 ")) + wear(state.wear[0]) +
+                                      UiText(L" / R ", L" / 오른쪽 ") + wear(state.wear[1]));
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
                 : UiText(L"Device audio processing is separate from software EQ.", L"기기 자체 음향은 프로그램 EQ와 독립적입니다."));

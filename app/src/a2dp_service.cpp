@@ -1574,6 +1574,11 @@ void A2dpService::streaming_thread_func_inner() {
                 candidates.push_back({AudioCodec::SSC, mode.rate, mode.mode});
         }
         if (caps.ldac) candidates.push_back({AudioCodec::LDAC, transport->compatible_capture_rate(AudioCodec::LDAC, 0), Ssc48Mode::Automatic});
+        if (p.codec == "auto") {
+            for (const auto codec : {AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
+                if (const auto rate = transport->compatible_capture_rate(codec, 0))
+                    candidates.push_back({codec, rate, Ssc48Mode::Automatic});
+        }
         if (caps.aac) candidates.push_back({AudioCodec::AAC, transport->compatible_capture_rate(AudioCodec::AAC, 48000), Ssc48Mode::Automatic});
         if (caps.sbc) candidates.push_back({AudioCodec::SBC, transport->compatible_capture_rate(AudioCodec::SBC, 48000), Ssc48Mode::Automatic});
 
@@ -1581,7 +1586,8 @@ void A2dpService::streaming_thread_func_inner() {
         for (const auto &candidate : candidates) {
             if (!candidate.rate || stop_requested_.load()) continue;
             for (const auto channels : {uint8_t{2}, uint8_t{1}}) {
-                if (channels == 1 && (candidate.codec == AudioCodec::SSC || candidate.codec == AudioCodec::LDAC)) break;
+                if (channels == 1 && (candidate.codec == AudioCodec::SSC || candidate.codec == AudioCodec::LDAC ||
+                                      aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq)) break;
                 if (stop_requested_.load()) break;
                 if (reconnect_before_attempt && !transport->connect_a2dp(target_addr)) break;
                 reconnect_before_attempt = true;
