@@ -1544,15 +1544,26 @@ namespace winrt::A2DPWBWinUI::implementation
         StackPanel sidebar, device, body, quickPresets;
         sidebar.Spacing(8);
         quickPresets.Spacing(6);
-        StackPanel tabs;
-        tabs.Orientation(Orientation::Horizontal);
-        tabs.Spacing(8);
+        Grid tabs;
+        tabs.ColumnSpacing(4);
+        ColumnDefinition deviceTabColumn, softwareTabColumn;
+        deviceTabColumn.Width({3, GridUnitType::Star});
+        softwareTabColumn.Width({2, GridUnitType::Star});
+        tabs.ColumnDefinitions().Append(deviceTabColumn);
+        tabs.ColumnDefinitions().Append(softwareTabColumn);
         const auto controlCommand = [&] { return service_->headset_control(); };
         RadioButton softwareTab, budsTab;
         softwareTab.GroupName(L"EqTabs");
         budsTab.GroupName(L"EqTabs");
-        softwareTab.Content(box_value(UiText(L"Software EQ", L"프로그램 EQ")));
-        budsTab.Content(box_value(UiText(L"Device controls", L"기기 제어")));
+        TextBlock softwareTabLabel, deviceTabLabel;
+        softwareTabLabel.Text(UiText(L"Software EQ", L"프로그램 EQ"));
+        softwareTabLabel.TextWrapping(TextWrapping::Wrap);
+        deviceTabLabel.TextWrapping(TextWrapping::Wrap);
+        softwareTab.MinWidth(0);
+        budsTab.MinWidth(0);
+        softwareTab.Content(softwareTabLabel);
+        budsTab.Content(deviceTabLabel);
+        Grid::SetColumn(softwareTab, 1);
         Automation::AutomationProperties::SetAutomationId(softwareTab, L"EqSoftwareTab");
         Automation::AutomationProperties::SetAutomationId(budsTab, L"EqBudsTab");
         tabs.Children().Append(budsTab);
@@ -1595,7 +1606,6 @@ namespace winrt::A2DPWBWinUI::implementation
             label.TextWrapping(TextWrapping::Wrap);
             parent.Children().Append(label);
         };
-        title(device, UiText(L"Galaxy Buds", L"갤럭시 버즈 자체 제어"), 20);
         title(body, UiText(L"Software EQ", L"프로그램 EQ"), 20);
 
         ToggleSwitch enabled;
@@ -1993,6 +2003,7 @@ namespace winrt::A2DPWBWinUI::implementation
         quickPresets.Children().Append(tiles);
         update();
         model.FontSize(14);
+        model.TextWrapping(TextWrapping::Wrap);
         budsStatus.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(budsStatus);
         ComboBox preview;
@@ -2149,9 +2160,10 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto name = demo ? winrt::unbox_value<hstring>(preview.Items().GetAt(demo)) :
                               apple && state.model != buds::Model::Unknown ? hstring(AirPodsModelName(state.model)) :
                               connected && !settings_.last_device_name.empty() ? AToW(settings_.last_device_name) : hstring{};
-            budsTab.Content(box_value((apple || galaxy) && !name.empty() ? std::wstring(name) + UiText(L" controls", L" 제어")
-                : connected ? UiText(L"Device information", L"기기 정보 및 제어") :
-                              UiText(L"Device controls", L"기기 제어")));
+            const auto tabName = (apple || galaxy) && !name.empty() ? std::wstring(name) + UiText(L" controls", L" 제어")
+                : connected ? UiText(L"Device information", L"기기 정보 및 제어") : UiText(L"Device controls", L"기기 제어");
+            deviceTabLabel.Text(tabName);
+            Automation::AutomationProperties::SetName(budsTab, tabName);
             batteries.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
             sectionTitles[0].Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
             sectionTitles[1].Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
