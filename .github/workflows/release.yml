@@ -91,9 +91,11 @@ jobs:
             Remove-Item -Force
           Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md $dist
           Copy-Item docs/setup.md, docs/compatibility.md "$dist\docs"
-          Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md "$dist\docs\ko"
+          Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
           Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
           Copy-Item dist/native-ssc/licenses "$dist" -Recurse
+          New-Item -ItemType Directory -Force "$dist\licenses\libldac" | Out-Null
+          Copy-Item extern/libldac/LICENSE, extern/libldac/NOTICE "$dist\licenses\libldac"
           New-Item -ItemType Directory -Force -Path "$dist\tools\ssc_payload\build_blob", "$dist\tools\ssc_daemon" | Out-Null
           Copy-Item tools/ssc_setup.ps1, tools/ssc_tone.py "$dist\tools"
           foreach ($file in 'sscblobd.c', 'ssc_blob_helper', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so') {

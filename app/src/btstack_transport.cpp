@@ -559,6 +559,17 @@ void BtStackTransport::register_codec_endpoints() {
         }
     }
 
+    {
+        static uint8_t caps[8] = {0x2d, 0x01, 0, 0, 0xaa, 0, ldac::rates, ldac::stereo};
+        static uint8_t config[8]{};
+        if (auto *endpoint = a2dp_source_create_stream_endpoint(
+                AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP, caps, sizeof(caps), config, sizeof(config))) {
+            ldac_local_seid_ = avdtp_local_seid(endpoint);
+        } else {
+            ldac_local_seid_ = 0;
+        }
+    }
+
     /* SSC endpoint — Samsung vendor codec (0x75 / 0x0103) */
     {
         static uint8_t ssc_caps[7];
@@ -840,6 +851,14 @@ void BtStackTransport::log_audio_diagnostic(const std::string &message) {
 }
 
 uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t preferred) const {
+    if (codec == AudioCodec::LDAC) {
+        for (auto rate : {preferred ? preferred : 48000u, preferred ? preferred : 44100u,
+                          preferred ? preferred : 96000u, preferred ? preferred : 88200u}) {
+            for (const auto &sep : remote_caps_.ldac_seps)
+                if ((sep.frequencies & ldac::rate_bit(rate)) && (sep.modes & ldac::stereo)) return rate;
+        }
+        return 0;
+    }
     const uint32_t first = preferred == 44100 ? 44100 : 48000;
     for (auto rate : {first, first == 44100 ? 48000u : 44100u}) {
         if (codec == AudioCodec::AAC) {
@@ -875,6 +894,15 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     uint8_t sbc_minimum = 2;
     uint8_t aac_object = 0;
     switch (codec) {
+    case AudioCodec::LDAC:
+        if (channels != 2) return false;
+        local = ldac_local_seid_;
+        for (const auto &sep : remote_caps_.ldac_seps) {
+            if (!(sep.frequencies & ldac::rate_bit(sample_rate)) || !(sep.modes & ldac::stereo)) continue;
+            remote = sep.seid;
+            break;
+        }
+        break;
     case AudioCodec::SBC:
         if (!remote_caps_.sbc) return false;
         local = sbc_local_seid_;
@@ -931,6 +959,13 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     uint8_t config_len = 0;
 
     switch (codec) {
+    case AudioCodec::LDAC:
+        write_vendor_codec_id(config_info, ldac::vendor, ldac::codec);
+        config_info[6] = ldac::rate_bit(sample_rate);
+        config_info[7] = ldac::stereo;
+        config_len = sizeof(config_info);
+        log_negotiation("LDAC SET_CONFIGURATION: SEID=%u rate=%u stereo\n", remote, sample_rate);
+        break;
     case AudioCodec::SSC: {
         write_vendor_codec_id(config_info, SSC_VENDOR_ID, SSC_CODEC_ID);
         config_info[6] = requested_ssc_config_;
@@ -1181,7 +1216,7 @@ void BtStackTransport::request_media_when_due() {
     LARGE_INTEGER counter{};
     QueryPerformanceCounter(&counter);
     const uint64_t now = counter.QuadPart * 1000 / frequency;
-    const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer_ms_);
+    const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer());
     playout_stalls_.store(media_clock_.stalls());
     if (due > now) {
         if (media_waitable_timer_) {
@@ -1223,13 +1258,13 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
         const auto mtu = static_cast<uint32_t>(get_media_mtu());
         const auto limit = std::min(buffer_size, mtu ? mtu : 679u);
         const bool aac = codec == AudioCodec::AAC;
-        const bool sbc = codec == AudioCodec::SBC;
+        const bool frame_count_header = codec == AudioCodec::SBC || codec == AudioCodec::LDAC;
         const auto count = aac ? audio_codec_config::aac_fragment_count(size, limit) : 1u;
         if (size == 0 || !count ||
             count > static_cast<uint32_t>(MEDIA_QUEUE_CAPACITY - media_queue_count_.load()) ||
             (aac && frames != 1) ||
-            (sbc && (frames < 1 || frames > 15)) ||
-            (!aac && size > limit - static_cast<uint32_t>(sbc))) {
+            (frame_count_header && (frames < 1 || frames > 15)) ||
+            (!aac && size > limit - static_cast<uint32_t>(frame_count_header))) {
             send_failure_count_.fetch_add(1);
             return false;
         }
@@ -1240,9 +1275,9 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
             MediaPacket &slot = media_queue_[media_queue_head_];
             const auto offset = aac ? fragment * limit : 0u;
             const auto bytes = std::min(limit, size - offset);
-            if (sbc) slot.data[0] = frames;
-            memcpy(slot.data + static_cast<unsigned>(sbc), data + offset, bytes);
-            slot.size = bytes + static_cast<unsigned>(sbc);
+            if (frame_count_header) slot.data[0] = frames;
+            memcpy(slot.data + static_cast<unsigned>(frame_count_header), data + offset, bytes);
+            slot.size = bytes + static_cast<unsigned>(frame_count_header);
             slot.timestamp = timestamp;
             slot.marker = aac && fragment + 1 == count;
             media_queue_head_ = (media_queue_head_ + 1) % MEDIA_QUEUE_CAPACITY;
@@ -1513,6 +1548,11 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
 
+            if (vid == ldac::vendor && cid == ldac::codec && info_len == 8) {
+                if ((info[6] & ldac::rates) && (info[7] & ldac::stereo))
+                    remote_caps_.ldac_seps.push_back({remote_seid, info[6], info[7]});
+                log_negotiation("LDAC capability: SEID=%u rates=0x%02X channels=0x%02X\n", remote_seid, info[6], info[7]);
+            }
             if (vid == SSC_VENDOR_ID && cid == SSC_CODEC_ID && info_len >= 7) {
                 const auto flags = info[6];
                 remote_caps_.ssc = true;
@@ -1613,6 +1653,13 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         const auto length = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
         const auto *data = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
         if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ &&
+            length == 8 && read_vendor_id(data) == ldac::vendor && read_codec_id(data) == ldac::codec &&
+            data[7] == ldac::stereo) {
+            const auto rate = ldac::rate_for(data[6]);
+            log_negotiation("LDAC AVDTP accepted local=%u remote=%u rate=%u Hz\n", local_seid, remote_seid, rate);
+            negotiated_rate_.store(rate);
+        }
+        if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ &&
             length == 7 && read_vendor_id(data) == SSC_VENDOR_ID && read_codec_id(data) == SSC_CODEC_ID) {
             const auto rate = codec_policy::ssc_wire_rate(data[6]);
             log_negotiation("SSC AVDTP accepted local=%u remote=%u config=0x%02X rate=%u Hz\n", local_seid, remote_seid, data[6], rate);
@@ -1634,10 +1681,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             media_mtu_ = (max > 0) ? (uint16_t)max : 0;
             log_negotiation("BTstack: Stream established (local=%u, remote=%u, mtu=%u)\n",
                             local_seid_, remote_seid_, media_mtu_);
-            const bool ssc_rate_matches = selected_codec_ != AudioCodec::SSC || negotiated_rate_.load() == sample_rate_;
-            if (!ssc_rate_matches)
-                log_negotiation("SSC configuration mismatch: encoder=%u Hz, accepted=%u Hz\n", sample_rate_, negotiated_rate_.load());
-            stream_result_.store(ssc_rate_matches);
+            const bool vendor_rate_matches = (selected_codec_ != AudioCodec::SSC && selected_codec_ != AudioCodec::LDAC) || negotiated_rate_.load() == sample_rate_;
+            if (!vendor_rate_matches)
+                log_negotiation("Vendor codec configuration mismatch: encoder=%u Hz, accepted=%u Hz\n", sample_rate_, negotiated_rate_.load());
+            stream_result_.store(vendor_rate_matches);
         }
         signal_event(stream_event_, stream_result_.load());
         break;

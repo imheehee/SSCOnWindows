@@ -593,7 +593,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 captured->UpdateBufferState();
                 captured->activeRequestRate_ = info.requested_rate;
                 captured->activeEncodedRate_ = info.sample_rate;
-                if (captured->SelectedSampleRate() != info.requested_rate) captured->MarkAudioSettingsChanged();
+                captured->activeLdac_ = info.codec == "LDAC";
                 captured->ChannelsText().Text(UiText(L"Channels: ", L"채널: ") + AToW(std::to_string(info.channels)));
 
                 if (info.source_sample_rate > 0) {
@@ -1109,12 +1109,30 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnCodecChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedCodecIndex_ = CodecCombo().SelectedIndex();
-        if (uiReady_) { UpdateBitDepthForCodec(); UpdateDeviceCaps(); MarkAudioSettingsChanged(); }
+        if (uiReady_) {
+            const bool ldacSelected = selectedCodecIndex_ == 3;
+            QualityCombo().Items().GetAt(3).as<ComboBoxItem>().IsEnabled(ldacSelected);
+            if (!ldacSelected && selectedQualityIndex_ == 3) QualityCombo().SelectedIndex(1);
+            if (ldacSelected && selectedRateIndex_ == 4) RateCombo().SelectedIndex(3);
+            if (!ldacSelected && selectedRateIndex_ == 5) RateCombo().SelectedIndex(0);
+            QualityCombo().Items().GetAt(0).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Sound quality", L"음질 우선") : UiText(L"High", L"높음")));
+            QualityCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Balanced", L"균형") : UiText(L"Standard", L"표준")));
+            QualityCombo().Items().GetAt(2).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Connection quality", L"연결 우선") : UiText(L"Mobile", L"모바일")));
+            BitrateSlider().IsEnabled(selectedCodecIndex_ == 0);
+            UpdateBitDepthForCodec();
+            UpdateDeviceCaps();
+            MarkAudioSettingsChanged();
+        }
     }
 
     void MainWindow::OnQualityChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedQualityIndex_ = QualityCombo().SelectedIndex();
+        if (uiReady_ && activeLdac_ && selectedCodecIndex_ == 3 && !pendingAudioSettings_ && !applyingAudioSettings_) {
+            service_->set_ldac_quality(selectedQualityIndex_);
+            workingProfile_.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
+            return;
+        }
         MarkAudioSettingsChanged();
     }
 
@@ -1139,6 +1157,7 @@ namespace winrt::A2DPWBWinUI::implementation
         case 1: return 96000;
         case 2: return 44100;
         case 3: case 4: return 48000;
+        case 5: return 88200;
         default: return 0;
         }
     }
@@ -1150,7 +1169,7 @@ namespace winrt::A2DPWBWinUI::implementation
          * Guarded: during XBF load IsSelected="True" fires this before the
          * BitrateSlider/BitrateValueText elements are connected. */
         if (uiReady_) {
-            ApplyBitrateSnap(selectedBitrateKbps_);
+            if (selectedCodecIndex_ == 0) ApplyBitrateSnap(selectedBitrateKbps_);
             MarkAudioSettingsChanged();
         }
     }
@@ -1166,6 +1185,8 @@ namespace winrt::A2DPWBWinUI::implementation
         // Codec-based bit-depth display (sample width is fixed per codec):
         //   SSC     : fixed int32 (daemon wire protocol)
         //   AAC, SBC: fixed int16
+        BitDepthCombo().Items().GetAt(0).as<ComboBoxItem>().IsEnabled(selectedCodecIndex_ != 3);
+        BitDepthCombo().Items().GetAt(3).as<ComboBoxItem>().IsEnabled(selectedCodecIndex_ != 3);
         switch (selectedCodecIndex_) {
         case 0: /* SSC */
             BitDepthCombo().IsEnabled(false);
@@ -1177,9 +1198,13 @@ namespace winrt::A2DPWBWinUI::implementation
             BitDepthCombo().SelectedIndex(1); /* forced 16-bit */
             BitDepthHintText().Text(UiText(L"Fixed AAC/SBC PCM input: 16 bit", L"AAC/SBC PCM 입력은 16비트로 고정됩니다."));
             break;
-        default:
+        case 3:
             BitDepthCombo().IsEnabled(true);
-            BitDepthHintText().Text(L"resolved per codec");
+            if (selectedBitDepthIndex_ != 1 && selectedBitDepthIndex_ != 2) BitDepthCombo().SelectedIndex(2);
+            BitDepthHintText().Text(UiText(L"LDAC PCM input: 16 or 24 bit", L"LDAC PCM 입력: 16 또는 24비트"));
+            break;
+        default:
+            break;
             break;
         }
     }
@@ -1330,16 +1355,31 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::MarkAudioSettingsChanged()
     {
-        if (!uiReady_ || !isStreaming_) return;
-        ApplyAudioSettings().Visibility(Visibility::Visible);
-        ReconnectSettingsText().Text(UiText(L"Reconnect to apply the pending audio settings.",
-                                            L"변경한 오디오 설정을 적용하려면 다시 연결하세요."));
+        if (!uiReady_) return;
+        if (applyingAudioSettings_ || pendingAudioSettings_) {
+            if (!restoringAudioSettings_) audioSettingsChangedDuringApply_ = true;
+            return;
+        }
+        if (!isStreaming_ || trayState_ != A2dpService::State::Streaming) return;
+        if (!audioSettingsTimer_) {
+            audioSettingsTimer_ = dispatcher_.CreateTimer();
+            audioSettingsTimer_.Interval(std::chrono::milliseconds(450));
+            audioSettingsTimer_.IsRepeating(false);
+            audioSettingsTimer_.Tick([weak = get_weak()](auto const&, auto const&) {
+                if (auto self = weak.get()) self->ApplyPendingSettings();
+            });
+        }
+        audioSettingsTimer_.Stop();
+        audioSettingsTimer_.Start();
+        ApplyAudioSettings().Visibility(Visibility::Collapsed);
+        ReconnectSettingsText().Text(UiText(L"Applying audio settings…", L"오디오 설정 적용 대기 중…"));
     }
 
     void MainWindow::SetStreamingUi(bool streaming)
     {
         isStreaming_ = streaming;
         if (!streaming) {
+            activeLdac_ = false;
             activeRequestRate_ = 0;
             activeEncodedRate_ = 0;
             if (ReconnectSettingsText()) ReconnectSettingsText().Text(L"");
@@ -1362,8 +1402,12 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::StopStream()
     {
-        if (!service_) return;
+        if (!service_ || applyingAudioSettings_) return;
         startupConnecting_ = false;
+        if (audioSettingsTimer_) audioSettingsTimer_.Stop();
+        pendingAudioSettings_ = false;
+        restoringAudioSettings_ = false;
+        audioSettingsChangedDuringApply_ = false;
         if (startupTimer_) startupTimer_.Stop();
         service_->stop_streaming();
         SetStreamingUi(false);
@@ -1400,6 +1444,7 @@ namespace winrt::A2DPWBWinUI::implementation
         AppendLog(logText + " -> " + name + " [" + profile.codec + "]...");
         RememberLastDevice(mac, name);
 
+        startingProfile_ = profile;
         if (service_->start_streaming(profile)) {
             SetStreamingUi(true);
         } else {
@@ -2537,10 +2582,16 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         auto caps = isStreaming_ && service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
         const bool ssc_options = selectedCodecIndex_ == 0;
-        for (uint32_t index = 1; index <= 4; ++index) {
+        const bool ldac_options = selectedCodecIndex_ == 3;
+        CodecCombo().Items().GetAt(3).as<ComboBoxItem>().IsEnabled(!caps.known || caps.ldac_rates);
+        RateCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldac_options ? L"96 kHz" : L"96 kHz SSC UHQ"));
+        RateCombo().Items().GetAt(3).as<ComboBoxItem>().Content(box_value(ssc_options ? L"48 kHz SSC" : L"48 kHz"));
+        for (uint32_t index = 1; index <= 5; ++index) {
             const uint8_t flag = index == 1 ? 8 : index == 2 ? 1 : index == 3 ? 2 : 4;
-            const bool enabled = !ssc_options ? index == 2 || index == 3 :
-                                 !caps.known || (caps.supported_ssc_modes & flag);
+            const uint8_t ldacFlag = index == 1 ? 4 : index == 2 ? 32 : index == 3 ? 16 : index == 5 ? 8 : 0;
+            const bool enabled = ldac_options ? ldacFlag && (!caps.known || (caps.ldac_rates & ldacFlag)) :
+                                 ssc_options ? index <= 4 && (!caps.known || (caps.supported_ssc_modes & flag)) :
+                                 index == 2 || index == 3;
             RateCombo().Items().GetAt(index).as<ComboBoxItem>().IsEnabled(enabled);
         }
         if (!caps.known) {
@@ -2556,6 +2607,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (caps.sbc) add("SBC");
         if (caps.aac) add("AAC");
         if (caps.ssc) add("SSC");
+        if (caps.ldac_rates) add("LDAC");
         if (list.empty()) list = "none advertised";
         std::string text = "Codecs: " + list;
         if (caps.ssc) {
@@ -2699,6 +2751,26 @@ namespace winrt::A2DPWBWinUI::implementation
                 AppendLog(LogTag::Error, message);
             }
         }
+        if (state == A2dpService::State::Streaming && !startingProfile_.device_address.empty()) {
+            workingProfile_ = startingProfile_;
+            if (pendingAudioSettings_ || restoringAudioSettings_) {
+                ReconnectSettingsText().Text(restoringAudioSettings_
+                    ? UiText(L"Previous working settings restored.", L"이전 정상 설정을 복구했습니다.")
+                    : UiText(L"Audio settings applied.", L"오디오 설정 적용 완료."));
+                const bool reapply = audioSettingsChangedDuringApply_ && !restoringAudioSettings_;
+                pendingAudioSettings_ = false;
+                restoringAudioSettings_ = false;
+                audioSettingsChangedDuringApply_ = false;
+                if (reapply) MarkAudioSettingsChanged();
+            }
+        } else if (state == A2dpService::State::Error && pendingAudioSettings_) {
+            pendingAudioSettings_ = false;
+            ReconnectSettingsText().Text(UiText(L"Settings failed. Restoring the previous session…", L"설정 적용 실패. 이전 세션을 복구하는 중…"));
+            RestoreAudioSettings(workingProfile_);
+        } else if (state == A2dpService::State::Error && restoringAudioSettings_ && !applyingAudioSettings_) {
+            restoringAudioSettings_ = false;
+            ReconnectSettingsText().Text(UiText(L"Previous settings could not be restored.", L"이전 설정을 복구할 수 없습니다."));
+        }
         AppendLog(LogTag::Data, "[State] " + text);
     }
 
@@ -2789,8 +2861,13 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnAudioBufferChanged(IInspectable const&, Controls::Primitives::RangeBaseValueChangedEventArgs const& args)
     {
         if (!uiReady_) return;
-        MarkAudioSettingsChanged();
         settings_.audio_buffer_ms = static_cast<uint32_t>(args.NewValue());
+        if (service_ && trayState_ == A2dpService::State::Streaming && !applyingAudioSettings_) {
+            appliedBufferMs_ = service_->set_playout_buffer(settings_.audio_buffer_ms);
+            workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
+        } else {
+            MarkAudioSettingsChanged();
+        }
         if (!applyingBufferPreset_) AudioBufferPreset().SelectedIndex(3);
         UpdateBufferState();
         if (!applyingBufferPreset_) settings_.save();
@@ -2801,8 +2878,8 @@ namespace winrt::A2DPWBWinUI::implementation
         const std::string applied = appliedBufferMs_ ? std::to_string(appliedBufferMs_) + " ms" : "—";
         BufferStateText().Text(AToW(std::string(UiText("Playout target: ", "재생 버퍼 목표: ")) +
             std::to_string(settings_.audio_buffer_ms) + UiText(" ms · Active: ", " ms · 적용 중: ") + applied +
-            UiText("\nApplied on connection. PCM queue occupancy is shown in live statistics.",
-                   "\n연결 시 적용됩니다. PCM 대기열의 현재 점유량은 실시간 통계에 표시됩니다.")));
+            UiText("\nLive buffer changes are gradual. PCM queue occupancy appears in live statistics.",
+                   "\n재생 버퍼는 점진적으로 조절됩니다. PCM 대기열 점유량은 실시간 통계에 표시됩니다.")));
     }
 
     void MainWindow::OnApplyAudioSettings(IInspectable const&, RoutedEventArgs const&)
@@ -2812,30 +2889,46 @@ namespace winrt::A2DPWBWinUI::implementation
 
     winrt::fire_and_forget MainWindow::ApplyPendingSettings()
     {
-        if (!isStreaming_ || applyingAudioSettings_ || !service_ || settings_.last_device_mac.empty()) co_return;
+        if (!isStreaming_ || trayState_ != A2dpService::State::Streaming || applyingAudioSettings_ ||
+            pendingAudioSettings_ || !service_ || settings_.last_device_mac.empty()) co_return;
         auto lifetime = get_strong();
         applyingAudioSettings_ = true;
-        ContentDialog dialog;
-        dialog.XamlRoot(Content().XamlRoot());
-        dialog.Title(box_value(UiText(L"Apply audio settings", L"오디오 설정 적용")));
-        dialog.Content(box_value(UiText(L"Playback will pause while the headset reconnects.",
-                                         L"헤드셋에 다시 연결하는 동안 재생이 잠시 중단됩니다.")));
-        dialog.PrimaryButtonText(UiText(L"Reconnect", L"다시 연결"));
-        dialog.CloseButtonText(UiText(L"Cancel", L"취소"));
-        ContentDialogResult result = ContentDialogResult::None;
-        try { result = co_await dialog.ShowAsync(); } catch (...) {}
-        if (result == ContentDialogResult::Primary && isStreaming_) {
-            const auto mac = settings_.last_device_mac;
-            const auto name = settings_.last_device_name;
-            SetStreamingUi(false);
-            winrt::apartment_context ui;
-            co_await winrt::resume_background();
-            service_->stop_streaming_and_wait();
-            co_await ui;
-            applyingAudioSettings_ = false;
-            StartStream(mac, name, UiText("Apply audio settings", "오디오 설정 적용"));
-        }
+        const auto mac = settings_.last_device_mac;
+        const auto name = settings_.last_device_name;
+        ReconnectSettingsText().Text(UiText(L"Reconnecting for audio settings…", L"오디오 설정 적용을 위해 자동 재연결 중…"));
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        service_->stop_streaming_and_wait();
+        co_await ui;
         applyingAudioSettings_ = false;
+        if (trayExit_) co_return;
+        SetStreamingUi(false);
+        audioSettingsChangedDuringApply_ = false; // StartStream reads the latest values.
+        pendingAudioSettings_ = true;
+        StartStream(mac, name, UiText("Apply audio settings", "오디오 설정 적용"));
+        if (!isStreaming_) {
+            pendingAudioSettings_ = false;
+            RestoreAudioSettings(workingProfile_);
+        }
+    }
+
+    winrt::fire_and_forget MainWindow::RestoreAudioSettings(ConnectionProfile profile)
+    {
+        if (profile.device_address.empty() || restoringAudioSettings_ || trayExit_) co_return;
+        auto lifetime = get_strong();
+        restoringAudioSettings_ = true;
+        applyingAudioSettings_ = true;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        service_->stop_streaming_and_wait();
+        co_await ui;
+        applyingAudioSettings_ = false;
+        if (trayExit_) co_return;
+        startingProfile_ = profile;
+        if (!service_->start_streaming(profile)) {
+            restoringAudioSettings_ = false;
+            ReconnectSettingsText().Text(UiText(L"Previous settings could not be restored.", L"이전 설정을 복구할 수 없습니다."));
+        }
     }
 
     void MainWindow::OnA760AutoInitChanged(IInspectable const&, RoutedEventArgs const&)

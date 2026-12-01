@@ -156,6 +156,14 @@ namespace winrt::A2DPWBWinUI::implementation
         void UpdateDeviceCaps();
         void UpdateSparkline();
         winrt::fire_and_forget ApplyPendingSettings();
+        winrt::fire_and_forget RestoreAudioSettings(ConnectionProfile profile);
+        Microsoft::UI::Dispatching::DispatcherQueueTimer audioSettingsTimer_{nullptr};
+        ConnectionProfile startingProfile_;
+        ConnectionProfile workingProfile_;
+        bool pendingAudioSettings_ = false;
+        bool restoringAudioSettings_ = false;
+        bool audioSettingsChangedDuringApply_ = false;
+        bool activeLdac_ = false;
 
         /* Plan Faz 2: a stale number must not look live. The core pushes stats
          * ~1 Hz while streaming and nothing when stopped, so this timer ages

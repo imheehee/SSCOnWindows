@@ -1,0 +1,55 @@
+# LDAC 및 오디오 설정
+
+## WinUSB에서 LDAC 사용
+
+WinUI 설정에서 **LDAC**를 고른 뒤 LDAC를 광고하는 헤드폰이나 DAC에 연결합니다. LDAC은 스테레오 A2DP, 44.1/48/88.2/96kHz, 16/24비트 PCM을 지원합니다. PCM 비트 깊이는 인코더 입력의 정밀도입니다.
+
+| 품질 | 44.1/88.2kHz | 48/96kHz |
+|---|---:|---:|
+| 음질 우선 | 909kbps | 990kbps |
+| 균형 | 606kbps | 660kbps |
+| 연결 우선 | 303kbps | 330kbps |
+
+자동 모드는 전송 큐·송신 오류·플레이아웃 지연을 기준으로 품질을 한 단계씩 조절합니다. 수동 품질은 전송 상태에 따라 자동 변경되지 않습니다. 실제 libldac 인코딩 비트레이트와 RTP 전송률은 실시간 통계에 따로 표시됩니다. 이 빌드는 Sony AOSP libldac을 정적으로 연결합니다.
+
+LDAC 품질 변경은 현재 인코더에서 적용됩니다. 재생 버퍼 설정은 전송 시계에 점진적으로 반영됩니다. 코덱, 주파수, PCM 입력 형식과 SSC 품질·엔진 변경은 WinUI에서 자동 재연결을 요청합니다. 연속 조작은 병합되며 설정 적용에 실패하면 이전 프로필로 한 번 복구를 시도합니다. AAC/SBC/SSC와 LDAC의 전송 경로는 공통 PCM 볼륨과 EQ를 사용합니다.
+
+SM-R190에는 기존 SSC 44.1kHz/192kbps 호환 정책이 적용됩니다. 높은 LDAC 설정은 수신기가 광고한 주파수와 실제 L2CAP MTU 조건을 충족해야 합니다.
+
+## 지원 범위
+
+| 코덱 | 이번 배포의 범위 |
+|---|---|
+| SBC, AAC | 기존 인코더 및 전송 경로 |
+| SSC 일반 / HiFi / UHQ | 기존 장치·엔진별 제한 유지. 선택 가능한 조합은 상대 기기 capability와 엔진의 검증 범위에 따름 |
+| LDAC | WinUI WinUSB 송신. 스테레오, 4개 주파수, PCM 16/24비트, 고정 품질 3종과 전송 상태 기반 자동 품질 |
+| SBC XQ, aptX 제품군, LHDC | 이번 배포의 선택 항목에 포함되지 않음 |
+
+## 참고 소스 검토
+
+| 프로젝트 | 확인한 소스와 활용 범위 |
+|---|---|
+| AOSP libldac | Apache-2.0. Sony 인코더 구현의 Debian 소스 스냅샷 `ed310a0`을 고정해 사용 |
+| LDACast | 지정한 URL에서 소스를 가져올 수 없어 구현과 라이선스 미확인 |
+| A2DP-Bridge | MIT. `app/CMakeLists.txt`와 vendored libldac에서 Windows 정적 빌드·PCM 경로를 참고 |
+| BlueCaster | MIT/Apache-2.0. Rust LDAC FFI, 패킷별 출력 샘플 타임스탬프와 ABR 코드·테스트 확인 |
+| open-a2dp | MIT. Windows 커널 L2CAP 전송과 사용자 모드 서비스, 별도의 WaveRT 오디오 드라이버 확인. 오디오 드라이버에 MS-PL 자료 포함 |
+| crossc | BSD-2-Clause. Windows Bluetooth 프로필 드라이버와 호스트 테스트, Linux SSC 플러그인 확인 |
+| openssc | SSC 코덱 소스, PipeWire 연결 코드와 테스트 확인. 열람한 스냅샷의 최상위 라이선스 파일은 확인되지 않아 이 변경에 추가 편입하지 않음 |
+
+각 팀의 코드 테스트는 이 프로그램의 Windows GUI 및 무선 재생을 검증하는 자료로 사용하지 않습니다. SBC XQ는 SBC 파라미터와 상대 SEP 허용 범위의 별도 검증이 필요합니다. aptX/HD의 공개 구현이 존재하지만 라이선스와 배포 조건을 따로 검토해야 합니다. Low Latency·Adaptive·LHDC는 변형별 인코더 확보, 전송 규격, 라이선스 확인 및 기기 검증이 필요합니다.
+
+## Windows 기본 Bluetooth 백엔드 조사
+
+Qualcomm FastConnect 7800의 기본 무선 드라이버 위에 별도의 A2DP 프로필 드라이버를 사용하는 것은 조사할 수 있습니다. OpenA2DP는 커널에서 Windows Bluetooth L2CAP 요청을 처리하고 사용자 모드 서비스로 제어와 오디오를 전달하는 예를 제공합니다. Crossc는 별도 Windows Bluetooth 프로필 드라이버로 접근합니다. 일반 사용자 모드 RFCOMM API는 AVDTP 미디어 전송용 인터페이스와 역할이 다릅니다.
+
+별도 프로젝트에서 먼저 프로필 바인딩, 동일 헤드셋에 대한 Windows 기본 A2DP와 제3자 프로필의 소유권 전환, 시스템 오디오 엔드포인트, 설치·복구를 검증해야 합니다. 프로필 드라이버가 정해지면 사용자 모드의 SSC·LDAC 인코더, EQ와 프로필을 재사용할 수 있습니다. 제품 배포라면 Microsoft 서명 경로와 관리자 설치가 전제이며, Secure Boot를 켠 소매 빌드에서 별도 검증해야 합니다. Alternative A2DP Driver와 동일 장치에 대한 동시 바인딩이나 7800 실물 호환성은 확인하지 않았습니다.
+
+- [Microsoft Bluetooth 프로필 드라이버 개요](https://learn.microsoft.com/en-us/windows-hardware/drivers/bluetooth/bluetooth-profile-drivers-overview)
+- [Microsoft 커널 모드 서명 정책](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-)
+- [OpenA2DP 드라이버 소스](https://github.com/RafiMota/open-a2dp/tree/main/driver)
+- [Crossc 드라이버 소스](https://github.com/mrquantumoff/crossc/tree/main/drivers)
+
+## 실물 확인 순서
+
+LDAC 수신기를 연결해 자동 장치 감지와 48kHz 균형을 먼저 시험합니다. 이어서 품질 버튼을 바꿔 인코더·RTP 전송률, 큐 거부 및 링크 오류를 확인한 후 44.1/88.2/96kHz와 990kbps를 시험합니다. 코덱·주파수 변경과 복구, 장시간 재생, 절전 복귀, EQ/볼륨 동작은 A760과 실제 이어폰으로 검증합니다. SM-R190 회귀 기준은 SSC 44.1kHz/192kbps입니다.

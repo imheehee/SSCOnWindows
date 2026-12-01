@@ -70,10 +70,23 @@ public:
         if (!started_) {
             started_ = true;
             base_ms_ = now + buffer_ms;
+            buffer_ms_ = buffer_ms;
             last_timestamp_ = timestamp;
         }
         samples_ += static_cast<uint32_t>(timestamp - last_timestamp_);
         last_timestamp_ = timestamp;
+        // Move the playout origin gradually so a shorter buffer does not burst
+        // already queued audio and a longer buffer does not insert a large gap.
+        if (timestamp != previous_timestamp_) {
+            if (buffer_ms_ < buffer_ms) {
+                ++base_ms_;
+                ++buffer_ms_;
+            } else if (buffer_ms_ > buffer_ms && base_ms_ > 0) {
+                --base_ms_;
+                --buffer_ms_;
+            }
+            previous_timestamp_ = timestamp;
+        }
         auto target = base_ms_ + samples_ * 1000 / rate;
         // After an actual stall, restart the schedule without a catch-up burst.
         if (now > target + buffer_ms) {
@@ -93,6 +106,8 @@ private:
     uint64_t samples_ = 0;
     uint64_t stalls_ = 0;
     uint32_t last_timestamp_ = 0;
+    uint32_t previous_timestamp_ = 0;
+    uint32_t buffer_ms_ = 0;
     bool started_ = false;
 };
 

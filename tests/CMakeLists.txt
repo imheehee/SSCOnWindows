@@ -13,12 +13,16 @@ if(BUILD_TESTING)
         unit/audio_timing_tests.cpp
         unit/a760_payload_tests.cpp
         unit/buds_eq_tests.cpp
+        unit/ldac_tests.cpp
+        ${CMAKE_SOURCE_DIR}/app/src/ldac_encoder.cpp
+        $<TARGET_OBJECTS:ldac_objects>
         ${CMAKE_SOURCE_DIR}/app/src/a760_payload.cpp
         integration/negotiation_tests.cpp
     )
 
     target_include_directories(a2dpwb_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/app/src
+        ${CMAKE_SOURCE_DIR}/extern/libldac/inc
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty
     )
 

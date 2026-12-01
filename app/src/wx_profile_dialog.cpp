@@ -16,9 +16,8 @@ ProfileDialog::ProfileDialog(wxWindow *parent, A2dpService *service,
                edit_index < 0 ? wxString::FromUTF8(L("profile.new_title"))
                               : wxString::FromUTF8(L("profile.edit_title")),
                wxDefaultPosition, wxDefaultSize,
-               wxDEFAULT_DIALOG_STYLE)
-    , service_(service), mgr_(mgr), edit_index_(edit_index)
-{
+               wxDEFAULT_DIALOG_STYLE),
+      service_(service), mgr_(mgr), edit_index_(edit_index) {
     create_ui();
 
     if (edit_index >= 0 && edit_index < static_cast<int>(mgr->profiles().size())) {
@@ -41,12 +40,12 @@ void ProfileDialog::create_ui() {
     scan_row->Add(scan_btn_, 0);
     scan_row->AddStretchSpacer();
     dev_edit_btn_ = new wxButton(this, wxID_ANY, wxString::FromUTF8(L("device.edit_name")),
-        wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+                                 wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     dev_edit_btn_->Bind(wxEVT_BUTTON, &ProfileDialog::OnDeviceEditName, this);
     dev_edit_btn_->Enable(false);
     scan_row->Add(dev_edit_btn_, 0, wxRIGHT, 4);
     dev_del_btn_ = new wxButton(this, wxID_ANY, wxString::FromUTF8(L("profile.delete")),
-        wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+                                wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     dev_del_btn_->Bind(wxEVT_BUTTON, &ProfileDialog::OnDeviceDelete, this);
     dev_del_btn_->Enable(false);
     scan_row->Add(dev_del_btn_, 0);
@@ -60,9 +59,9 @@ void ProfileDialog::create_ui() {
     auto devices = service_->get_devices();
     for (auto &d : devices) {
         wxString label = wxString::Format("[%s] %s (%s)",
-            d.saved ? wxString::FromUTF8(L("device.tag_saved")) : wxString::FromUTF8(L("device.tag_audio")),
-            d.name.empty() ? wxString::FromUTF8(L("device.name_unknown")) : wxString::FromUTF8(d.name),
-            wxString::FromUTF8(d.addr_str));
+                                          d.saved ? wxString::FromUTF8(L("device.tag_saved")) : wxString::FromUTF8(L("device.tag_audio")),
+                                          d.name.empty() ? wxString::FromUTF8(L("device.name_unknown")) : wxString::FromUTF8(d.name),
+                                          wxString::FromUTF8(d.addr_str));
         device_list_->Append(label);
     }
 
@@ -154,7 +153,7 @@ void ProfileDialog::create_ui() {
 
     /* Audio device format info (above separator) */
     format_info_ = new wxStaticText(this, wxID_ANY, "",
-        wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE);
+                                    wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE);
     format_info_->SetFont(format_info_->GetFont().Smaller());
     vbox->Add(format_info_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
 
@@ -213,13 +212,13 @@ void ProfileDialog::create_ui() {
 void ProfileDialog::populate_from_profile(const ConnectionProfile &p) {
     addr_ctrl_->SetValue(wxString::FromUTF8(p.device_address));
     devname_ctrl_->SetValue(wxString::FromUTF8(p.device_name));
-    codec_ctrl_->SetSelection(ProfileManager::codec_to_index(p.codec));
-    quality_ctrl_->SetSelection(ProfileManager::quality_to_index(p.quality));
+    codec_ctrl_->SetSelection(std::min(2, ProfileManager::codec_to_index(p.codec)));
+    quality_ctrl_->SetSelection(std::min(2, ProfileManager::quality_to_index(p.quality)));
 
-    int sr_idx = (p.sample_rate == 44100) ? 1 :
-                 (p.sample_rate == 48000) ? 2 :
-                 (p.sample_rate == 88200) ? 3 :
-                 (p.sample_rate == 96000) ? 4 : 0;
+    int sr_idx = (p.sample_rate == 44100) ? 1 : (p.sample_rate == 48000) ? 2
+                                            : (p.sample_rate == 88200)   ? 3
+                                            : (p.sample_rate == 96000)   ? 4
+                                                                         : 0;
     /* sample_rate_ctrl_ populated by update_codec_dependent */
 
     int bd_idx = ProfileManager::bit_depth_to_index(p.bit_depth);
@@ -243,11 +242,11 @@ void ProfileDialog::populate_from_profile(const ConnectionProfile &p) {
     if (!p.audio_device_id.empty()) {
         std::wstring saved_wid;
         int wlen = MultiByteToWideChar(CP_UTF8, 0, p.audio_device_id.c_str(),
-            (int)p.audio_device_id.size(), nullptr, 0);
+                                       (int)p.audio_device_id.size(), nullptr, 0);
         if (wlen > 0) {
             saved_wid.resize(wlen);
             MultiByteToWideChar(CP_UTF8, 0, p.audio_device_id.c_str(),
-                (int)p.audio_device_id.size(), &saved_wid[0], wlen);
+                                (int)p.audio_device_id.size(), &saved_wid[0], wlen);
         }
         for (size_t i = 0; i < audio_devices_.size(); i++) {
             if (audio_devices_[i].id == saved_wid) {
@@ -369,11 +368,11 @@ void ProfileDialog::update_format_info() {
     }
 
     /* Get currently selected profile values */
-    static const uint32_t rate_values[] = { 0, 44100, 48000, 88200, 96000 };
+    static const uint32_t rate_values[] = {0, 44100, 48000, 88200, 96000};
     int sr_sel = sample_rate_ctrl_->GetSelection();
     uint32_t profile_sr = (sr_sel >= 0 && sr_sel <= 4) ? rate_values[sr_sel] : 0;
 
-    static const uint32_t bd_values[] = { 0, 16, 24 };
+    static const uint32_t bd_values[] = {0, 16, 24};
     int bd_sel = bit_depth_ctrl_->GetSelection();
     uint32_t profile_bd = (bd_sel >= 0 && bd_sel <= 2) ? bd_values[bd_sel] : 0;
 
@@ -428,9 +427,9 @@ void ProfileDialog::OnDeviceEditName(wxCommandEvent &) {
     if (sel < 0 || sel >= static_cast<int>(devices.size()) || !devices[sel].saved) return;
 
     wxTextEntryDialog dlg(this,
-        wxString::FromUTF8(L("device.enter_name")),
-        wxString::FromUTF8(L("device.edit_name_title")),
-        wxString::FromUTF8(devices[sel].name));
+                          wxString::FromUTF8(L("device.enter_name")),
+                          wxString::FromUTF8(L("device.edit_name_title")),
+                          wxString::FromUTF8(devices[sel].name));
 
     /* Apply dark mode theme to the text entry dialog */
     dlg.SetBackgroundColour(TM().get(ThemeColor::DialogBg));
@@ -489,9 +488,9 @@ void ProfileDialog::on_scan_complete() {
     auto devices = service_->get_devices();
     for (auto &d : devices) {
         wxString label = wxString::Format("[%s] %s (%s)",
-            d.saved ? wxString::FromUTF8(L("device.tag_saved")) : wxString::FromUTF8(L("device.tag_audio")),
-            d.name.empty() ? wxString::FromUTF8(L("device.name_unknown")) : wxString::FromUTF8(d.name),
-            wxString::FromUTF8(d.addr_str));
+                                          d.saved ? wxString::FromUTF8(L("device.tag_saved")) : wxString::FromUTF8(L("device.tag_audio")),
+                                          d.name.empty() ? wxString::FromUTF8(L("device.name_unknown")) : wxString::FromUTF8(d.name),
+                                          wxString::FromUTF8(d.addr_str));
         device_list_->Append(label);
     }
 }
@@ -540,19 +539,22 @@ void ProfileDialog::OnSave(wxCommandEvent &) {
     p.device_name = devname_ctrl_->GetValue().utf8_string();
 
     /* Auto-generate internal name from device + codec */
-    static const char *codec_short[] = { "SSC", "AAC", "SBC" };
+    static const char *codec_short[] = {"SSC", "AAC", "SBC"};
     std::string auto_name = p.device_name.empty() ? p.device_address : p.device_name;
     int ci = codec_ctrl_->GetSelection();
-    if (ci >= 0 && ci <= 2) { auto_name += " "; auto_name += codec_short[ci]; }
+    if (ci >= 0 && ci <= 2) {
+        auto_name += " ";
+        auto_name += codec_short[ci];
+    }
     p.name = auto_name;
     p.codec = ProfileManager::index_to_codec(codec_ctrl_->GetSelection());
     p.quality = ProfileManager::index_to_quality(quality_ctrl_->GetSelection());
 
-    static const uint32_t rate_values[] = { 0, 44100, 48000, 88200, 96000 };
+    static const uint32_t rate_values[] = {0, 44100, 48000, 88200, 96000};
     int sr_sel = sample_rate_ctrl_->GetSelection();
     p.sample_rate = (sr_sel >= 0 && sr_sel <= 4) ? rate_values[sr_sel] : 0;
 
-    static const uint32_t bd_values[] = { 0, 16, 24, 32 };
+    static const uint32_t bd_values[] = {0, 16, 24, 32};
     int bd_sel = bit_depth_ctrl_->GetSelection();
     p.bit_depth = (bd_sel >= 0 && bd_sel <= 3) ? bd_values[bd_sel] : 0;
 
@@ -563,11 +565,11 @@ void ProfileDialog::OnSave(wxCommandEvent &) {
         if (dev_sel >= 0 && dev_sel < static_cast<int>(audio_devices_.size())) {
             auto &dev = audio_devices_[dev_sel];
             int needed = WideCharToMultiByte(CP_UTF8, 0, dev.id.c_str(),
-                (int)dev.id.size(), nullptr, 0, nullptr, nullptr);
+                                             (int)dev.id.size(), nullptr, 0, nullptr, nullptr);
             if (needed > 0) {
                 std::string utf8_id(needed, '\0');
                 WideCharToMultiByte(CP_UTF8, 0, dev.id.c_str(),
-                    (int)dev.id.size(), &utf8_id[0], needed, nullptr, nullptr);
+                                    (int)dev.id.size(), &utf8_id[0], needed, nullptr, nullptr);
                 p.audio_device_id = utf8_id;
             }
             p.audio_device_name = dev.display_name;

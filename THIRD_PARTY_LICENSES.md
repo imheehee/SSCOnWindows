@@ -226,3 +226,13 @@ for conformance testing only.
 message identifiers and wire formats. This project implements its own
 serialization, parsing and BTstack transport, and does not bundle or link
 GalaxyBudsClient code or binaries.
+
+
+## Sony AOSP libldac
+
+The native LDAC encoder links Sony Corporation's Apache-2.0 libldac sources
+from Debian's unmodified upstream snapshot
+`2.0.2.3+git20200429+ed310a0` (tarball SHA-256
+`c74b49b80878beee77bfc6a7e24d718e7bee6a6ce68dbf863566ebd969fdc2d0`).
+See `extern/libldac/LICENSE` and `extern/libldac/NOTICE`, also distributed
+in `licenses/libldac`. The MSVC build adds a compiler compatibility header.

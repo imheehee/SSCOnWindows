@@ -183,6 +183,17 @@ else()
         "To enable: git submodule add https://github.com/mstorsjo/fdk-aac.git extern/fdk-aac")
 endif()
 
+# Sony AOSP LDAC encoder. Include its objects in the core archive, which the
+# WinUI MSBuild project consumes directly rather than through CMake.
+add_library(ldac_objects OBJECT
+    extern/libldac/src/ldacBT.c
+    extern/libldac/src/ldaclib.c
+)
+target_include_directories(ldac_objects PRIVATE extern/libldac/inc)
+if(MSVC)
+    target_compile_options(ldac_objects PRIVATE /FI${CMAKE_CURRENT_SOURCE_DIR}/extern/libldac/msvc_compat.h)
+endif()
+
 # --- User-mode application ---
 add_subdirectory(app)
 

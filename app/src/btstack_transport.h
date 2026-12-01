@@ -12,6 +12,7 @@
 #define BTSTACK_TRANSPORT_H
 
 #include "audio_encoder.h"
+#include "ldac_encoder.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
@@ -232,7 +233,7 @@ public:
 
     /* Codec support flags discovered from remote device */
     uint32_t playout_buffer() const {
-        return playout_buffer_ms_;
+        return playout_buffer_ms_.load(std::memory_order_relaxed);
     }
     uint64_t sent_rtp_bytes() const {
         return sent_rtp_bytes_.load();
@@ -241,7 +242,7 @@ public:
         return link_send_errors_.load();
     }
     void set_playout_buffer(uint32_t ms) {
-        playout_buffer_ms_ = ms;
+        playout_buffer_ms_.store(ms, std::memory_order_relaxed);
     }
     uint64_t playout_stalls() const {
         return playout_stalls_.load();
@@ -251,6 +252,7 @@ public:
         bool sbc = false;
         bool aac = false;
         bool ssc = false;
+        std::vector<ldac::Endpoint> ldac_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
@@ -334,6 +336,7 @@ private:
     uint8_t sbc_local_seid_ = 0;
     uint8_t aac_local_seid_ = 0;
     uint8_t ssc_local_seid_ = 0;
+    uint8_t ldac_local_seid_ = 0;
 
     /* Stream endpoint pointers (owned by BTstack) */
     avdtp_stream_endpoint *sbc_ep_ = nullptr;
@@ -427,7 +430,7 @@ private:
     bool media_can_send_pending_ = false;
     std::atomic<uint64_t> sent_rtp_bytes_{0};
     std::atomic<uint32_t> link_send_errors_{0};
-    uint32_t playout_buffer_ms_ = 36;
+    std::atomic<uint32_t> playout_buffer_ms_{36};
     audio_timing::MediaClock media_clock_;
     std::atomic<uint64_t> playout_stalls_{0};
 

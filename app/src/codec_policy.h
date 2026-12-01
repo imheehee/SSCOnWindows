@@ -31,13 +31,16 @@ struct Caps {
     bool sbc = false;
     bool aac = false;
     bool ssc = false;
-    uint8_t ssc_cap = 0;  /* raw SSC capability byte (0x02 = UHQ2/96k) */
+    uint8_t ssc_cap = 0; /* raw SSC capability byte (0x02 = UHQ2/96k) */
+    bool ldac = false;
     bool ssc_uhq = false; /* remote advertised the UHQ2/96k bit */
 };
 
 /* Return whether the remote advertises the given codec. */
 inline bool codec_present(AudioCodec codec, const Caps &caps) {
     switch (codec) {
+    case AudioCodec::LDAC:
+        return caps.ldac;
     case AudioCodec::SSC:
         return caps.ssc;
     case AudioCodec::AAC:

@@ -269,6 +269,7 @@
                                     <ComboBoxItem Content="SSC" IsSelected="True" />
                                     <ComboBoxItem Content="AAC" />
                                     <ComboBoxItem Content="SBC" />
+                                    <ComboBoxItem Content="LDAC" />
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -279,6 +280,7 @@
                                     <ComboBoxItem x:Uid="High" Content="High" IsSelected="True" />
                                     <ComboBoxItem x:Uid="Standard" Content="Standard" />
                                     <ComboBoxItem x:Uid="Mobile" Content="Mobile" />
+                                    <ComboBoxItem x:Uid="Auto" Content="Auto" IsEnabled="False" />
                                 </ComboBox>
                             </StackPanel>
 
@@ -294,6 +296,7 @@
                                     <ComboBoxItem Content="44.1 kHz" />
                                     <ComboBoxItem Content="48 kHz SSC" />
                                     <ComboBoxItem Content="48 kHz HiFi" />
+                                    <ComboBoxItem Content="88.2 kHz" IsEnabled="False" />
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8">
