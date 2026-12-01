@@ -18,3 +18,20 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copytree(root / "crates/aptx-native", target)
     for notice in ("LICENSE", "LEGAL.md"):
         shutil.copy2(root / notice, target)
+
+# Config 3 also needs an active field to encode a complete silent frame.
+# Keep the negotiated 25 ms R2 mode fixed even if the host has Linux debug
+# overrides in its environment.
+encoder = target / "src/encoder.rs"
+source = encoder.read_text(encoding="utf-8")
+changes = {
+    "if !shape.escapes && widths16.iter().all(|&w| w == 0)":
+        "if widths16.iter().all(|&w| w == 0)",
+    "let cfg = resolve_frame_mode(cfg);":
+        "let cfg = apply_frame_mode(cfg, false);",
+}
+for original, replacement in changes.items():
+    if source.count(original) != 1:
+        raise SystemExit(f"Unexpected pinned encoder source: {original}")
+    source = source.replace(original, replacement)
+encoder.write_text(source, encoding="utf-8")

@@ -58,6 +58,14 @@ fn encodes_stereo_frames_through_c_abi() {
         }
         assert_eq!(ssc_adaptive_encode(handle, pcm.as_ptr(), SAMPLES, output.as_mut_ptr(), PAYLOAD), PAYLOAD);
         assert_ne!(output, silence);
+        let mut seed = 12345u32;
+        for frame in 0..100 {
+            for sample in &mut pcm {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *sample = if frame % 4 == 0 { 0 } else { (seed as i32) >> (frame % 16) };
+            }
+            assert_eq!(ssc_adaptive_encode(handle, pcm.as_ptr(), SAMPLES, output.as_mut_ptr(), PAYLOAD), PAYLOAD, "frame {frame}");
+        }
         ssc_adaptive_destroy(handle);
     }
 }
