@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MIT
+#include "aptx_encoder.h"
+#include <freeaptx.h>
+#include <algorithm>
+#include <array>
+
+const char *AptxEncoder::codec_name() const {
+    return codec_ == AudioCodec::AptxHd ? "aptX HD" : codec_ == AudioCodec::AptxLl ? "aptX Low Latency"
+                                                                                   : "aptX";
+}
+
+bool AptxEncoder::init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) {
+    shutdown();
+    if (!aptx::supported(codec_) || !aptx::rate_bit(rate) || channels != 2) return false;
+    const bool hd = codec_ == AudioCodec::AptxHd;
+    const unsigned width = hd ? 6 : 4;
+    const unsigned max_samples = codec_ == AudioCodec::AptxLl ? 128 : 256;
+    samples_ = std::min(max_samples, static_cast<unsigned>(mtu / width) * 4);
+    if (samples_ < 4) return false;
+    rate_ = rate;
+    context_ = aptx_init(hd);
+    return context_ != nullptr;
+}
+
+bool AptxEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint32_t *size, uint32_t *frames) {
+    const bool hd = codec_ == AudioCodec::AptxHd;
+    const unsigned pcm_width = hd ? 4 : 2;
+    const auto required = samples_ / 4 * (hd ? 6u : 4u);
+    const auto capacity = *size;
+    *size = *frames = 0;
+    if (!context_ || bytes != samples_ * 2 * pcm_width || capacity < required) return false;
+    std::array<uint8_t, 256 * 2 * 3> pcm24{};
+    for (unsigned i = 0; i < samples_ * 2; ++i) {
+        if (hd) {
+            for (unsigned b = 0; b < 3; ++b) pcm24[i * 3 + b] = pcm[i * 4 + b + 1];
+        } else {
+            pcm24[i * 3 + 1] = pcm[i * 2];
+            pcm24[i * 3 + 2] = pcm[i * 2 + 1];
+        }
+    }
+    size_t written = 0;
+    if (aptx_encode(context_, pcm24.data(), samples_ * 6, out, capacity, &written) != samples_ * 6 ||
+        written != required) return false;
+    *size = static_cast<uint32_t>(written);
+    *frames = 1;
+    return true;
+}
+
+void AptxEncoder::shutdown() {
+    if (context_) aptx_finish(context_);
+    context_ = nullptr;
+}

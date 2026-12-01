@@ -66,6 +66,10 @@ jobs:
           $dist = 'dist\SSCOnWindows-0.2.0'
           New-Item -ItemType Directory -Force -Path "$dist\wx", "$dist\winui", "$dist\docs\ko", "$dist\tools" | Out-Null
           Copy-Item 'build_msvc\app\Release\SSCOnWindows-0.2.0.exe' "$dist\wx"
+          Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\wx"
+          Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\winui"
+          $aptxSource = New-Item -ItemType Directory -Force "$dist\licenses\libfreeaptx"
+          Copy-Item extern/libfreeaptx/* $aptxSource
           Copy-Item 'winui3\bin\x64\Release\*' "$dist\winui" -Recurse
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -89,7 +93,7 @@ jobs:
           }
           Get-ChildItem "$dist\winui" -Recurse -File -Include *.pdb,*.lib,*.exp |
             Remove-Item -Force
-          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md $dist
+          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md, DEVELOPMENT_TASKS.md $dist
           Copy-Item docs/setup.md, docs/compatibility.md "$dist\docs"
           Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
           Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"

@@ -58,6 +58,11 @@ struct Status {
     bool unavailable = false;
     Failure failure = Failure::None;
     unsigned error = 0;
+    bool connecting = false;
+    bool apple = false;
+    bool adaptive = false;
+    std::array<bool, 3> charging{};
+    std::array<int, 2> wear{-1, -1};
 };
 inline bool parse_status(const uint8_t *data, size_t size, Status &status, bool vendor_spp = false) {
     if (size < 18 || data[12] > 2 || (!vendor_spp && (data[9] > 6 || data[10] > 1))) return false;

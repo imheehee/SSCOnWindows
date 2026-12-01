@@ -195,6 +195,11 @@ if(MSVC)
     target_compile_options(ldac_objects PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/extern/libldac/msvc/compat.h")
 endif()
 
+# Replaceable LGPL aptX engine. Keep it separate from the application archive.
+add_library(freeaptx SHARED extern/libfreeaptx/freeaptx.c)
+target_include_directories(freeaptx PUBLIC extern/libfreeaptx)
+set_target_properties(freeaptx PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
 # --- User-mode application ---
 add_subdirectory(app)
 

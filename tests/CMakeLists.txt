@@ -15,6 +15,8 @@ if(BUILD_TESTING)
         unit/buds_eq_tests.cpp
         unit/ldac_tests.cpp
         unit/speaker_mute_tests.cpp
+        unit/multicodec_headset_tests.cpp
+        ${CMAKE_SOURCE_DIR}/app/src/aptx_encoder.cpp
         ${CMAKE_SOURCE_DIR}/app/src/ldac_encoder.cpp
         $<TARGET_OBJECTS:ldac_objects>
         ${CMAKE_SOURCE_DIR}/app/src/a760_payload.cpp
@@ -27,6 +29,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty
     )
 
+    target_link_libraries(a2dpwb_tests PRIVATE freeaptx)
     target_compile_features(a2dpwb_tests PRIVATE cxx_std_17)
 
     if(MSVC)
@@ -35,6 +38,11 @@ if(BUILD_TESTING)
         target_compile_options(a2dpwb_tests PRIVATE -Wall -Wextra)
     endif()
 
+    if(WIN32)
+        add_custom_command(TARGET a2dpwb_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:freeaptx> $<TARGET_FILE_DIR:a2dpwb_tests>)
+    endif()
     add_test(NAME a2dpwb_tests COMMAND a2dpwb_tests)
 endif()
 

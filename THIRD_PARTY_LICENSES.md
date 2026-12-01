@@ -236,3 +236,12 @@ from Debian's unmodified upstream snapshot
 `c74b49b80878beee77bfc6a7e24d718e7bee6a6ce68dbf863566ebd969fdc2d0`).
 See `extern/libldac/LICENSE` and `extern/libldac/NOTICE`, also distributed
 in `licenses/libldac`. The MSVC build adds a compiler compatibility header.
+
+## libfreeaptx
+
+aptX-family encoding uses libfreeaptx 476e2d56b0374c643c50bc37ab5cfee3012e2144
+as a separate, replaceable DLL under LGPL-2.1-or-later. Its corresponding C
+source, headers, license and CMake build file are included under
+`licenses/libfreeaptx`. Build with CMake in an x64 Visual Studio environment to
+replace `freeaptx.dll` with an ABI-compatible build. Reverse engineering for
+debugging modifications to this library is permitted under the LGPL.

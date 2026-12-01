@@ -127,6 +127,7 @@ public:
         bool aac = false;
         bool ssc = false;
         uint8_t ldac_rates = 0;
+        uint8_t extra_codecs = 0;
         uint8_t supported_ssc_modes = 0;
         bool ssc_uhq = false; /* SSC UHQ2 / 96 kHz capability bit */
         uint8_t ssc_cap = 0;  /* raw SSC capability octet */
@@ -152,6 +153,7 @@ public:
     void set_ldac_quality(int index);
     uint32_t set_playout_buffer(uint32_t ms);
     buds::Status buds_status();
+    unsigned headset_control();
     void request_buds(unsigned command);
     uint64_t equalizer_clips() const;
     double equalizer_limiter_db() const;
@@ -273,7 +275,7 @@ private:
      * after A2DP discovery, read from the UI thread. */
     std::atomic<uint32_t> device_caps_bits_{0};
     std::atomic<uint8_t> device_ssc_cap_{0};
-    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0);
+    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0);
 
     /* ---- Callbacks ---- */
     StateCallback state_cb_;

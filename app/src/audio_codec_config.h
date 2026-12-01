@@ -46,6 +46,12 @@ inline uint8_t sbc_mode(const SbcCaps &caps, uint32_t rate, uint8_t channels) {
                                                      : 0;
 }
 
+inline uint8_t sbc_xq_bitpool(const SbcCaps &caps, uint32_t rate) {
+    if (!sbc_mode(caps, rate, 2) || !(caps.channels & 4)) return 0;
+    const uint8_t wanted = rate == 44100 ? 38 : 35;
+    return caps.minimum <= wanted && caps.maximum >= wanted ? wanted : 0;
+}
+
 inline uint8_t sbc_bitpool(const SbcCaps &caps, uint8_t wanted) {
     return std::clamp(wanted, caps.minimum, std::min<uint8_t>(caps.maximum, 53));
 }

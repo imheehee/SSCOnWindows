@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "airpods_protocol.h"
 #include "MainWindow.xaml.h"
 #include "eq_diagnostics.h"
 #include "eq_presets.h"
@@ -55,14 +56,6 @@ namespace
     const wchar_t* UiText(const wchar_t* english, const wchar_t* korean)
     {
         return IsKorean() ? korean : english;
-    }
-
-    unsigned BudsControlCommand(std::string_view name, bool knownR190)
-    {
-        if (knownR190 || codec_policy::buds_pro_44k_profile(name)) return buds::open;
-        if (name == "Galaxy Buds2" || name == "SM-R177" ||
-            name == "Galaxy Buds2 Pro" || name == "SM-R510") return buds::open_vendor;
-        return 0;
     }
 
     winrt::fire_and_forget CaptureEqualizer(FrameworkElement element, std::wstring path)
@@ -528,7 +521,7 @@ namespace winrt::A2DPWBWinUI::implementation
         StartInTrayCheck().Content(box_value(UiText(L"Start in notification area", L"시스템 트레이에서 시작")));
         SscProbeCheck().Content(box_value(UiText(L"Record first 128 SSC frames for diagnosis", L"진단용 SSC 초기 128프레임 저장")));
         SscProbeCheck().IsChecked(settings_.capture_ssc_probe);
-        SmR190Check().Content(box_value(UiText(L"Selected device is Galaxy Buds Pro (SM-R190)", L"선택한 장치는 Galaxy Buds Pro(SM-R190)입니다")));
+
         CloseToTrayCheck().IsChecked(settings_.minimize_to_tray);
         StartWithWindowsCheck().IsChecked(settings_.start_with_windows);
         StartInTrayCheck().IsChecked(settings_.start_minimized);
@@ -920,26 +913,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateDeviceCompatibility()
     {
-        const auto address = hasSelectedDevice_ ? selectedDevice_.addr_str : settings_.last_device_mac;
-        bindingCompatibility_ = true;
-        SmR190Check().IsEnabled(!address.empty());
-        SmR190Check().IsChecked(std::find(settings_.sm_r190_addresses.begin(),
-                                        settings_.sm_r190_addresses.end(), address) != settings_.sm_r190_addresses.end());
-        bindingCompatibility_ = false;
-    }
-
-    void MainWindow::OnDeviceCompatibility(IInspectable const&, RoutedEventArgs const&)
-    {
-        if (!uiReady_ || bindingCompatibility_) return;
-        const auto address = hasSelectedDevice_ ? selectedDevice_.addr_str : settings_.last_device_mac;
-        if (address.empty()) return;
-        auto &devices = settings_.sm_r190_addresses;
-        const auto existing = std::find(devices.begin(), devices.end(), address);
-        if (SmR190Check().IsChecked().Value()) {
-            if (existing == devices.end()) devices.push_back(address);
-        } else if (existing != devices.end()) devices.erase(existing);
-        settings_.save();
-        MarkAudioSettingsChanged();
+        DeviceRecognitionText().Text(UiText(L"Device model recognition is automatic during connection.", L"연결할 때 기기 모델을 자동으로 확인합니다."));
     }
 
     void MainWindow::StartLastAtLaunch()
@@ -1124,7 +1098,7 @@ namespace winrt::A2DPWBWinUI::implementation
             if (!ldacSelected && selectedQualityIndex_ == 3) QualityCombo().SelectedIndex(1);
             if (ldacSelected && selectedRateIndex_ == 4) RateCombo().SelectedIndex(3);
             if ((!ldacSelected && selectedRateIndex_ == 5) || selectedCodecIndex_ == 4) RateCombo().SelectedIndex(0);
-            RateCombo().IsEnabled(selectedCodecIndex_ != 4);
+            RateCombo().IsEnabled(selectedCodecIndex_ != 4 && selectedCodecIndex_ != 9 && selectedCodecIndex_ != 10);
             QualityCombo().Items().GetAt(0).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Sound quality", L"음질 우선") : UiText(L"High", L"높음")));
             QualityCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Balanced", L"균형") : UiText(L"Standard", L"표준")));
             QualityCombo().Items().GetAt(2).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Connection quality", L"연결 우선") : UiText(L"Mobile", L"모바일")));
@@ -1166,6 +1140,8 @@ namespace winrt::A2DPWBWinUI::implementation
 
     uint32_t MainWindow::SelectedSampleRate() const
     {
+        if (selectedCodecIndex_ == 9) return 48000;
+        if (selectedCodecIndex_ == 10) return 96000;
         switch (selectedRateIndex_) {
         case 1: return 96000;
         case 2: return 44100;
@@ -1206,7 +1182,17 @@ namespace winrt::A2DPWBWinUI::implementation
             BitDepthCombo().SelectedIndex(3); /* forced 32-bit */
             BitDepthHintText().Text(UiText(L"Fixed SSC PCM format: 32-bit container", L"SSC PCM 컨테이너는 32비트로 고정됩니다."));
             break;
-        case 1: case 2: /* AAC, SBC */
+        case 7:
+            BitDepthCombo().IsEnabled(false);
+            BitDepthCombo().SelectedIndex(2);
+            BitDepthHintText().Text(UiText(L"aptX HD PCM input: 24 bit", L"aptX HD PCM 입력: 24비트"));
+            break;
+        case 9: case 10:
+            BitDepthCombo().IsEnabled(false);
+            BitDepthCombo().SelectedIndex(3);
+            BitDepthHintText().Text(UiText(L"SSC PCM: 32-bit container", L"SSC PCM: 32비트 컨테이너"));
+            break;
+        case 1: case 2: case 5: case 6: case 8:
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(1); /* forced 16-bit */
             BitDepthHintText().Text(UiText(L"Fixed AAC/SBC PCM input: 16 bit", L"AAC/SBC PCM 입력은 16비트로 고정됩니다."));
@@ -1361,9 +1347,6 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
         ApplyDeviceEqualizer(mac);
-        auto &devices = settings_.sm_r190_addresses;
-        if (codec_policy::buds_pro_44k_profile(name) && std::find(devices.begin(), devices.end(), mac) == devices.end())
-            devices.push_back(mac);
         UpdateDeviceCompatibility();
         settings_.save();
         ReconnectLastButton().IsEnabled(true);
@@ -1552,16 +1535,12 @@ namespace winrt::A2DPWBWinUI::implementation
         StackPanel tabs;
         tabs.Orientation(Orientation::Horizontal);
         tabs.Spacing(8);
-        const auto controlCommand = [&] {
-            const auto& addresses = settings_.sm_r190_addresses;
-            return BudsControlCommand(settings_.last_device_name,
-                std::find(addresses.begin(), addresses.end(), settings_.last_device_mac) != addresses.end());
-        };
+        const auto controlCommand = [&] { return service_->headset_control(); };
         RadioButton softwareTab, budsTab;
         softwareTab.GroupName(L"EqTabs");
         budsTab.GroupName(L"EqTabs");
         softwareTab.Content(box_value(UiText(L"Software EQ", L"프로그램 EQ")));
-        budsTab.Content(box_value(UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")));
+        budsTab.Content(box_value(UiText(L"Device controls", L"기기 제어")));
         Automation::AutomationProperties::SetAutomationId(softwareTab, L"EqSoftwareTab");
         Automation::AutomationProperties::SetAutomationId(budsTab, L"EqBudsTab");
         tabs.Children().Append(budsTab);
@@ -2004,7 +1983,7 @@ namespace winrt::A2DPWBWinUI::implementation
         model.FontSize(14);
         budsStatus.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(budsStatus);
-        const auto eligible = [&] { return isStreaming_ && controlCommand(); };
+        const auto eligible = [&] { return controlCommand() != 0; };
         auto open = button(device, UiText(L"Reconnect controls", L"제어 채널 다시 연결"),
             [&](auto const&, auto const&) { if (eligible()) service_->request_buds(controlCommand()); });
 
@@ -2066,9 +2045,9 @@ namespace winrt::A2DPWBWinUI::implementation
         const wchar_t* eqNames[] = {UiText(L"Normal", L"일반"), UiText(L"Bass boost", L"저음 강조"),
             UiText(L"Soft", L"부드러운"), UiText(L"Dynamic", L"풍성한"), UiText(L"Clear", L"선명한"),
             UiText(L"Treble boost", L"고음 강조")};
-        const wchar_t* noiseNames[] = {UiText(L"Off", L"끄기"), L"ANC", UiText(L"Ambient", L"주변 소리")};
+        const wchar_t* noiseNames[] = {UiText(L"Off", L"끄기"), L"ANC", UiText(L"Ambient", L"주변 소리"), UiText(L"Adaptive", L"적응형")};
         auto eqButtons = makeChoices(eqNames, buds::equalizer, 6, UiText(L"Buds sound preset", L"버즈 순정 EQ"));
-        auto noiseButtons = makeChoices(noiseNames, buds::noise, 3, UiText(L"Noise control", L"소음 제어"));
+        auto noiseButtons = makeChoices(noiseNames, buds::noise, 4, UiText(L"Noise control", L"소음 제어"));
         ToggleSwitch touchLock, conversation;
         const auto setupSwitch = [&](auto control) {
             control.OnContent(box_value(UiText(L"On", L"켜짐")));
@@ -2105,12 +2084,20 @@ namespace winrt::A2DPWBWinUI::implementation
                 loadDevice();
             }
             const auto state = eligible() ? service_->buds_status() : buds::Status{};
+            const auto kind = controlCommand();
+            const bool apple = kind == airpods::open;
+            budsTab.Content(box_value(apple && state.valid ? UiText(L"AirPods controls", L"AirPods 제어")
+                : kind && !apple && state.valid ? UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")
+                : UiText(L"Device controls", L"기기 제어")));
+            for (auto &item : eqButtons) item.Visibility(apple ? Visibility::Collapsed : Visibility::Visible);
+            noiseButtons[3].Visibility(apple && state.adaptive ? Visibility::Visible : Visibility::Collapsed);
+            touchLock.Visibility(apple ? Visibility::Collapsed : Visibility::Visible);
             model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
                 hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
                     std::wstring(AToW(settings_.last_device_name))));
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
-                : UiText(L"Buds filters are separate and are not plotted.", L"버즈 내부 필터는 별도이며 그래프에 표시되지 않습니다."));
+                : UiText(L"Device audio processing is separate from software EQ.", L"기기 자체 음향은 프로그램 EQ와 독립적입니다."));
             open.Visibility(state.unavailable ? Visibility::Visible : Visibility::Collapsed);
             open.IsEnabled(eligible());
             const auto error = [&]() -> const wchar_t* {
@@ -2125,15 +2112,16 @@ namespace winrt::A2DPWBWinUI::implementation
             budsStatus.Text(state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
                 : std::wstring(state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
-                    UiText(L"Control requires an active Buds stream", L"버즈 재생 시 제어할 수 있습니다")));
+                    isStreaming_ ? UiText(L"No supported control protocol identified", L"지원되는 제어 프로토콜을 확인하지 못했습니다") :
+                    UiText(L"No headset connected", L"연결된 이어폰이 없습니다")));
             const int values[] = {state.left, state.right, state.battery_case};
             for (size_t i = 0; i < batteryValues.size(); ++i)
-                batteryValues[i].Text(values[i] < 0 ? std::wstring(L"—") : std::to_wstring(values[i]) + L"%");
+                batteryValues[i].Text(values[i] < 0 ? std::wstring(L"—") : std::to_wstring(values[i]) + (state.charging[i] ? L"% ⚡" : L"%"));
             const auto highlight = [&](const auto& group, int selected) {
                 for (size_t i = 0; i < group.size(); ++i) {
                     const auto& item = group[i];
                     const bool active = state.valid && static_cast<int>(i) == selected;
-                    item.IsEnabled(state.valid);
+                    item.IsEnabled(state.valid && selected >= 0);
                     item.IsChecked(active);
                 }
             };
@@ -2620,7 +2608,23 @@ namespace winrt::A2DPWBWinUI::implementation
         auto caps = isStreaming_ && service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
         const bool ssc_options = selectedCodecIndex_ == 0;
         const bool ldac_options = selectedCodecIndex_ == 3;
-        CodecCombo().Items().GetAt(3).as<ComboBoxItem>().IsEnabled(!caps.known || caps.ldac_rates);
+        const auto codecEnabled = [&](unsigned index, bool available, bool implemented = true) {
+            auto item = CodecCombo().Items().GetAt(index).as<ComboBoxItem>();
+            item.IsEnabled(implemented && (!caps.known || available));
+            ToolTipService::SetToolTip(item, box_value(!implemented
+                ? UiText(L"Encoder or protocol is not implemented.", L"인코더 또는 프로토콜 미구현")
+                : !caps.known ? UiText(L"Capability is checked on connection.", L"연결 후 지원 여부 확인")
+                : available ? UiText(L"Advertised by peer. New modes require device testing.", L"상대 기기 지원 확인. 신규 모드는 실물 재생 검증 필요")
+                : UiText(L"Peer does not advertise compatible settings.", L"상대 기기가 호환 설정을 광고하지 않음")));
+        };
+        codecEnabled(0, caps.ssc);
+        codecEnabled(1, caps.aac);
+        codecEnabled(2, caps.sbc);
+        codecEnabled(3, caps.ldac_rates != 0);
+        for (unsigned i = 0; i < 4; ++i) codecEnabled(5 + i, (caps.extra_codecs & (1u << i)) != 0);
+        codecEnabled(9, (caps.supported_ssc_modes & 4) != 0);
+        codecEnabled(10, (caps.supported_ssc_modes & 8) != 0);
+        for (unsigned i = 11; i <= 13; ++i) codecEnabled(i, false, false);
         RateCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldac_options ? L"96 kHz" : L"96 kHz SSC UHQ"));
         RateCombo().Items().GetAt(3).as<ComboBoxItem>().Content(box_value(ssc_options ? L"48 kHz SSC" : L"48 kHz"));
         for (uint32_t index = 1; index <= 5; ++index) {
@@ -2730,14 +2734,10 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateUI(const A2dpService::State& state, const std::string& text)
     {
-        const auto previousState = trayState_;
         trayState_ = state;
         if (state == A2dpService::State::Streaming) {
             startupConnecting_ = false;
-            const auto& known = settings_.sm_r190_addresses;
-            const auto command = BudsControlCommand(settings_.last_device_name,
-                std::find(known.begin(), known.end(), settings_.last_device_mac) != known.end());
-            if (previousState != state && command) service_->request_buds(command);
+
         }
         if (state == A2dpService::State::Error && startupConnecting_) {
             startupConnecting_ = false;
@@ -2992,7 +2992,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (found == settings_.device_audio.end()) return;
         const auto& values = found->second;
         loadingDeviceAudio_ = true;
-        CodecCombo().SelectedIndex(std::clamp(values[0], 0, 4));
+        CodecCombo().SelectedIndex(std::clamp(values[0], 0, 10));
         QualityCombo().SelectedIndex(std::clamp(values[1], 0, values[0] == 3 ? 3 : 2));
         const auto rate = values[2];
         const int rateIndex = rate == 96000 ? 1 : rate == 44100 ? 2 : rate == 88200 && values[0] == 3 ? 5 :

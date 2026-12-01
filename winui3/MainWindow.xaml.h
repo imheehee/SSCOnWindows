@@ -21,7 +21,6 @@ namespace winrt::A2DPWBWinUI::implementation
         static const wchar_t *InstanceWindowProperty() { return L"SSCOnWindows.MainWindow"; }
         static UINT RestoreMessage() { return RegisterWindowMessageW(L"SSCOnWindows.Restore"); }
         void OnBackgroundSettings(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnDeviceCompatibility(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
         // Event handlers
         void OnScanClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -145,7 +144,6 @@ namespace winrt::A2DPWBWinUI::implementation
         bool trayRegistered_ = false;
         bool trayHidden_ = false;
         bool trayExit_ = false;
-        bool bindingCompatibility_ = false;
         uint32_t muteRestore_ = 100;
         unsigned startupRetries_ = 0;
         bool startupConnecting_ = false;

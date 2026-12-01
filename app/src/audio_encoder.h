@@ -27,6 +27,10 @@ enum class AudioCodec {
     AAC,
     SBC,
     LDAC,
+    Aptx,
+    AptxHd,
+    AptxLl,
+    SbcXq,
 };
 
 /* Quality mode (codec-specific interpretation) */

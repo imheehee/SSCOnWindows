@@ -11,6 +11,7 @@
 #include "winusb_a760_target.h"
 #include "console_style.h"
 #include "codec_policy.h"
+#include "airpods_protocol.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -78,7 +79,7 @@ struct RunLoopRequest {
     uint16_t config_a2dp_cid;
     uint8_t config_local_seid;
     uint8_t config_remote_seid;
-    uint8_t config_info[8];
+    uint8_t config_info[17];
     uint8_t config_info_len;
     AudioCodec config_codec;
     avdtp_configuration_sbc_t sbc_config;
@@ -570,6 +571,19 @@ void BtStackTransport::register_codec_endpoints() {
         }
     }
 
+    {
+        static uint8_t aptx_caps[3][17]{}, aptx_config[3][17]{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto &wire = aptx::codecs[i];
+            write_vendor_codec_id(aptx_caps[i], wire.vendor, wire.codec);
+            aptx_caps[i][6] = 0x32;
+            auto *endpoint = a2dp_source_create_stream_endpoint(
+                AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP, aptx_caps[i], wire.length,
+                aptx_config[i], wire.kind == AudioCodec::AptxLl ? 17 : wire.length);
+            aptx_seids_[i] = endpoint ? avdtp_local_seid(endpoint) : 0;
+        }
+    }
+
     /* SSC endpoint — Samsung vendor codec (0x75 / 0x0103) */
     {
         static uint8_t ssc_caps[7];
@@ -795,7 +809,12 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
         addr[i] = remote_addr[5 - i];
     }
 
-    /* Store address for reconnection */
+    /* Store address for reconnection and invalidate controls for another peer. */
+    if (!has_remote_addr_ || memcmp(remote_addr_be_, addr, sizeof(addr)) != 0) {
+        headset_control_.store(0);
+        buds_did_retry_ = false;
+    }
+
     memcpy(remote_addr_be_, addr, 6);
     has_remote_addr_ = true;
 
@@ -859,6 +878,18 @@ uint32_t BtStackTransport::compatible_capture_rate(AudioCodec codec, uint32_t pr
         }
         return 0;
     }
+    if (aptx::supported(codec) || codec == AudioCodec::SbcXq) {
+        for (uint32_t rate : {preferred ? preferred : 48000u, preferred ? preferred : 44100u}) {
+            if (codec == AudioCodec::SbcXq) {
+                for (const auto &sep : remote_caps_.sbc_seps)
+                    if (audio_codec_config::sbc_xq_bitpool(sep, rate)) return rate;
+            } else {
+                for (const auto &sep : remote_caps_.aptx_seps)
+                    if (sep.wire.kind == codec && (sep.rates & aptx::rate_bit(rate))) return rate;
+            }
+        }
+        return 0;
+    }
     const uint32_t first = preferred == 44100 ? 44100 : 48000;
     for (auto rate : {first, first == 44100 ? 48000u : 44100u}) {
         if (codec == AudioCodec::AAC) {
@@ -893,7 +924,34 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     uint8_t local = 0, remote = 0;
     uint8_t sbc_minimum = 2;
     uint8_t aac_object = 0;
+    const aptx::Endpoint *aptx_endpoint = nullptr;
     switch (codec) {
+    case AudioCodec::Aptx:
+    case AudioCodec::AptxHd:
+    case AudioCodec::AptxLl:
+        if (channels != 2) return false;
+        for (unsigned i = 0; i < 3; ++i)
+            if (aptx::codecs[i].kind == codec) local = aptx_seids_[i];
+        for (const auto &sep : remote_caps_.aptx_seps) {
+            if (sep.wire.kind != codec || !(sep.rates & aptx::rate_bit(sample_rate))) continue;
+            aptx_endpoint = &sep;
+            remote = sep.seid;
+            break;
+        }
+        break;
+    case AudioCodec::SbcXq:
+        if (channels != 2) return false;
+        local = sbc_local_seid_;
+        for (const auto &sep : remote_caps_.sbc_seps) {
+            const auto bitpool = audio_codec_config::sbc_xq_bitpool(sep, sample_rate);
+            if (!bitpool) continue;
+            remote = sep.seid;
+            sbc_minimum = sep.minimum;
+            sbc_bitpool_ = bitpool;
+            sbc_mode_ = AVDTP_CHANNEL_MODE_DUAL_CHANNEL;
+            break;
+        }
+        break;
     case AudioCodec::LDAC:
         if (channels != 2) return false;
         local = ldac_local_seid_;
@@ -955,15 +1013,26 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     remote_seid_ = remote;
 
     /* Build codec configuration for SET_CONFIGURATION */
-    uint8_t config_info[8];
+    uint8_t config_info[17];
     uint8_t config_len = 0;
 
     switch (codec) {
+    case AudioCodec::Aptx:
+    case AudioCodec::AptxHd:
+    case AudioCodec::AptxLl:
+        if (!aptx_endpoint) return false;
+        memset(config_info, 0, sizeof(config_info));
+        write_vendor_codec_id(config_info, aptx_endpoint->wire.vendor, aptx_endpoint->wire.codec);
+        config_info[6] = aptx::rate_bit(sample_rate) | 2;
+        config_len = aptx_endpoint->wire.length;
+        if (codec == AudioCodec::AptxLl)
+            memcpy(config_info + 7, aptx_endpoint->ll_extra, config_len - 7);
+        break;
     case AudioCodec::LDAC:
         write_vendor_codec_id(config_info, ldac::vendor, ldac::codec);
         config_info[6] = ldac::rate_bit(sample_rate);
         config_info[7] = ldac::stereo;
-        config_len = sizeof(config_info);
+        config_len = 8;
         log_negotiation("LDAC SET_CONFIGURATION: SEID=%u rate=%u stereo\n", remote, sample_rate);
         break;
     case AudioCodec::SSC: {
@@ -976,6 +1045,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
         config_len = 7;
         break;
     }
+    case AudioCodec::SbcXq:
     case AudioCodec::SBC:
     case AudioCodec::AAC:
         /* SBC and AAC use typed config structs, handled below */
@@ -994,7 +1064,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     req.config_info_len = config_len;
 
     /* Prepare SBC/AAC typed config structs */
-    if (codec == AudioCodec::SBC) {
+    if (codec == AudioCodec::SBC || codec == AudioCodec::SbcXq) {
         memset(&req.sbc_config, 0, sizeof(req.sbc_config));
         req.sbc_config.sampling_frequency = static_cast<uint16_t>(sample_rate);
         req.sbc_config.channel_mode = static_cast<avdtp_channel_mode_t>(sbc_mode_);
@@ -1020,6 +1090,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     req.reg.callback = [](void *ctx) {
         auto *r = static_cast<RunLoopRequest *>(ctx);
         switch (r->config_codec) {
+        case AudioCodec::SbcXq:
         case AudioCodec::SBC:
             r->u8_result = a2dp_source_set_config_sbc(
                 r->config_a2dp_cid, r->config_local_seid, r->config_remote_seid,
@@ -1266,7 +1337,7 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
         const auto mtu = static_cast<uint32_t>(get_media_mtu());
         const auto limit = std::min(buffer_size, mtu ? mtu : 679u);
         const bool aac = codec == AudioCodec::AAC;
-        const bool frame_count_header = codec == AudioCodec::SBC || codec == AudioCodec::LDAC;
+        const bool frame_count_header = codec == AudioCodec::SBC || codec == AudioCodec::SbcXq || codec == AudioCodec::LDAC;
         const auto count = aac ? audio_codec_config::aac_fragment_count(size, limit) : 1u;
         if (size == 0 || !count ||
             count > static_cast<uint32_t>(MEDIA_QUEUE_CAPACITY - media_queue_count_.load()) ||
@@ -1556,6 +1627,19 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
 
+            for (const auto &wire : aptx::codecs) {
+                if ((vid != wire.vendor && !(wire.kind == AudioCodec::AptxLl && vid == 0xd7)) ||
+                    cid != wire.codec || info_len < wire.length || !(info[6] & 2) || !(info[6] & 0x30)) continue;
+                aptx::Endpoint endpoint{wire, remote_seid, info[6]};
+                endpoint.wire.vendor = vid;
+                if (wire.kind == AudioCodec::AptxLl && (info[7] & 2)) {
+                    if (info_len < 17) continue;
+                    endpoint.wire.length = 17;
+                    memcpy(endpoint.ll_extra, info + 7, 10);
+                    endpoint.ll_extra[0] &= 2; // Forward stereo stream only.
+                }
+                remote_caps_.aptx_seps.push_back(endpoint);
+            }
             if (vid == ldac::vendor && cid == ldac::codec && info_len == 8) {
                 if ((info[6] & ldac::rates) && (info[7] & ldac::stereo))
                     remote_caps_.ldac_seps.push_back({remote_seid, info[6], info[7]});
@@ -1660,6 +1744,13 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         const auto cid = a2dp_subevent_signaling_media_codec_other_configuration_get_a2dp_cid(packet);
         const auto length = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
         const auto *data = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
+        if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ && aptx::supported(selected_codec_)) {
+            for (const auto &sep : remote_caps_.aptx_seps) {
+                if (sep.seid == remote_seid && sep.wire.kind == selected_codec_ && length == sep.wire.length &&
+                    read_vendor_id(data) == sep.wire.vendor && read_codec_id(data) == sep.wire.codec)
+                    negotiated_rate_.store(aptx::decode_rate(data[6]));
+            }
+        }
         if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ &&
             length == 8 && read_vendor_id(data) == ldac::vendor && read_codec_id(data) == ldac::codec &&
             data[7] == ldac::stereo) {
@@ -1689,7 +1780,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             media_mtu_ = (max > 0) ? (uint16_t)max : 0;
             log_negotiation("BTstack: Stream established (local=%u, remote=%u, mtu=%u)\n",
                             local_seid_, remote_seid_, media_mtu_);
-            const bool vendor_rate_matches = (selected_codec_ != AudioCodec::SSC && selected_codec_ != AudioCodec::LDAC) || negotiated_rate_.load() == sample_rate_;
+            const bool vendor_rate_matches = (selected_codec_ != AudioCodec::SSC && selected_codec_ != AudioCodec::LDAC && !aptx::supported(selected_codec_)) || negotiated_rate_.load() == sample_rate_;
             if (!vendor_rate_matches)
                 log_negotiation("Vendor codec configuration mismatch: encoder=%u Hz, accepted=%u Hz\n", sample_rate_, negotiated_rate_.load());
             stream_result_.store(vendor_rate_matches);
@@ -1751,16 +1842,18 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 }
                 int max_payload = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
                 if (max_payload > 0 && pkt.size <= (uint32_t)max_payload) {
-                    uint8_t status = a2dp_source_stream_send_media_payload_rtp(
-                        a2dp_cid_, local_seid_, static_cast<uint8_t>(pkt.marker),
-                        pkt.timestamp,
-                        pkt.data, (uint16_t)pkt.size);
+                    uint8_t status = aptx::raw(selected_codec_)
+                                         ? avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, pkt.data, static_cast<uint16_t>(pkt.size))
+                                         : a2dp_source_stream_send_media_payload_rtp(
+                                               a2dp_cid_, local_seid_, static_cast<uint8_t>(pkt.marker),
+                                               pkt.timestamp,
+                                               pkt.data, (uint16_t)pkt.size);
                     if (status != ERROR_CODE_SUCCESS) {
                         link_send_errors_.fetch_add(1);
                         send_failure_count_.fetch_add(1);
                         diag_tx_err++;
                     } else {
-                        sent_rtp_bytes_.fetch_add(pkt.size + codec_policy::rtp_header_bytes, std::memory_order_relaxed);
+                        sent_rtp_bytes_.fetch_add(pkt.size + (aptx::raw(selected_codec_) ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
                         diag_tx_ok++;
                     }
                 } else {
@@ -1802,7 +1895,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
         if (a2dp_subevent_signaling_connection_released_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         reset_media_playout();
-        close_buds();
+        if (!preserve_headset_control_.load()) {
+            close_buds();
+            headset_control_.store(0);
+        }
         fprintf(stderr, "BTstack: Signaling connection released\n");
         connected_.store(false);
         streaming_.store(false);
@@ -1978,6 +2074,9 @@ void BtStackTransport::close_buds() {
     const auto cid = buds_cid_;
     buds_cid_ = 0;
     if (cid) rfcomm_disconnect(cid);
+    const auto apple = airpods_cid_;
+    airpods_cid_ = 0;
+    if (apple) l2cap_disconnect(apple);
 }
 
 void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
@@ -1987,6 +2086,7 @@ void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
     buds_status_.unavailable = true;
     buds_status_.failure = failure;
     buds_status_.error = error;
+    if (failure == buds::Failure::ChannelClosed && !buds_did_retry_) buds_retry_at_ = GetTickCount64() + 1000;
 }
 
 void BtStackTransport::buds_tick(btstack_timer_source *timer) {
@@ -1997,14 +2097,52 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         if (!self.buds_status().valid) self.buds_failed(buds::Failure::StatusTimeout, 0);
         self.buds_deadline_ = 0;
     }
+    const bool connected = self.connected_.load();
+    if (!connected && !self.preserve_headset_control_.load() && self.headset_control_.exchange(0)) {
+        self.close_buds();
+        self.buds_retry_at_ = 0;
+    }
+    if (connected && self.buds_retry_at_ && GetTickCount64() >= self.buds_retry_at_) {
+        self.buds_retry_at_ = 0;
+        self.buds_did_retry_ = true;
+        self.request_buds(self.headset_control());
+    }
     const unsigned request = self.buds_request_.exchange(0);
-    if (!request || !self.streaming_.load() || !self.has_remote_addr_) return;
+    if (!request || !connected || !self.has_remote_addr_) return;
+    if (request == airpods::open) {
+        if (self.airpods_cid_) return;
+        {
+            std::lock_guard<std::mutex> guard(self.buds_mutex_);
+            self.buds_status_ = {};
+            self.buds_status_.connecting = true;
+            self.buds_status_.apple = true;
+        }
+        self.airpods_init_step_ = 0;
+        const auto rc = l2cap_create_channel(&airpods_packet, self.remote_addr_be_, airpods::psm, 1024, &self.airpods_cid_);
+        if (rc)
+            self.buds_failed(buds::Failure::Open, rc);
+        else
+            self.buds_deadline_ = GetTickCount64() + 8000;
+        return;
+    }
+    if (self.headset_control() == airpods::open) {
+        const auto state = self.buds_status();
+        const auto value = request & 255;
+        const auto command = request >> 8;
+        if (!self.airpods_cid_ || !state.valid || self.airpods_init_step_ < 3 ||
+            !((command == buds::noise && state.noise_mode >= 0 && (value < 3 || (value == 3 && state.adaptive))) ||
+              (command == buds::conversation && state.detect >= 0 && value <= 1))) return;
+        self.buds_outgoing_ = request;
+        l2cap_request_can_send_now_event(self.airpods_cid_);
+        return;
+    }
     if (request == buds::open || request == buds::open_vendor) {
         if (self.buds_cid_ || self.buds_query_) return;
         self.buds_channel_ = 0;
         {
             std::lock_guard<std::mutex> guard(self.buds_mutex_);
             self.buds_status_ = {};
+            self.buds_status_.connecting = true;
         }
         self.buds_query_stale_ = false;
         self.buds_query_ = true;
@@ -2071,8 +2209,8 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
     case SDP_EVENT_QUERY_COMPLETE: {
         self.buds_query_ = false;
         if (self.buds_query_stale_) break;
-        if (!self.streaming_.load() || !self.buds_channel_) {
-            if (self.streaming_.load() && !self.buds_cid_) self.buds_failed(buds::Failure::ServiceAbsent, 0);
+        if (!self.connected_.load() || !self.buds_channel_) {
+            if (self.connected_.load() && !self.buds_cid_) self.buds_failed(buds::Failure::ServiceAbsent, 0);
             break;
         }
         const auto status = sdp_event_query_complete_get_status(packet);
@@ -2110,6 +2248,63 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
             self.buds_outgoing_ = 0;
             rfcomm_send(self.buds_cid_, frame.data(), static_cast<uint16_t>(frame.size()));
         }
+        break;
+    }
+}
+
+void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    auto &self = *instance_;
+    if (!self.airpods_cid_) return;
+    if (type == L2CAP_DATA_PACKET && channel == self.airpods_cid_) {
+        std::lock_guard<std::mutex> guard(self.buds_mutex_);
+        airpods::update(packet, size, self.buds_status_);
+        return;
+    }
+    if (type != HCI_EVENT_PACKET || !size) return;
+    const auto cid = self.airpods_cid_;
+    switch (hci_event_packet_get_type(packet)) {
+    case L2CAP_EVENT_CHANNEL_OPENED: {
+        if (l2cap_event_channel_opened_get_local_cid(packet) != cid) break;
+        const auto status = l2cap_event_channel_opened_get_status(packet);
+        if (!status)
+            l2cap_request_can_send_now_event(cid);
+        else {
+            self.airpods_cid_ = 0;
+            self.buds_failed(buds::Failure::Open, status);
+        }
+        break;
+    }
+    case L2CAP_EVENT_CHANNEL_CLOSED:
+        if (l2cap_event_channel_closed_get_local_cid(packet) == cid) {
+            self.airpods_cid_ = 0;
+            self.buds_failed(buds::Failure::ChannelClosed, 0);
+        }
+        break;
+    case L2CAP_EVENT_CAN_SEND_NOW: {
+        if (l2cap_event_can_send_now_get_local_cid(packet) != cid) break;
+        const auto send = [cid](const auto &bytes) {
+            return l2cap_send(cid, const_cast<uint8_t *>(bytes), sizeof(bytes));
+        };
+        if (self.airpods_init_step_ < 3) {
+            const auto step = self.airpods_init_step_++;
+            const auto result = step == 0 ? send(airpods::handshake) : step == 1 ? send(airpods::features)
+                                                                                 : send(airpods::notifications);
+            if (result)
+                self.buds_failed(buds::Failure::Open, result);
+            else if (self.airpods_init_step_ < 3)
+                l2cap_request_can_send_now_event(cid);
+        } else if (self.buds_outgoing_) {
+            const auto request = self.buds_outgoing_;
+            self.buds_outgoing_ = 0;
+            const bool noise = (request >> 8) == buds::noise;
+            const auto value = request & 255;
+            uint8_t command[]{4, 0, 4, 0, 9, 0, static_cast<uint8_t>(noise ? 0x0d : 0x28),
+                              static_cast<uint8_t>(noise ? value + 1 : (value ? 1 : 2)), 0, 0, 0};
+            send(command);
+        }
+        break;
+    }
+    default:
         break;
     }
 }

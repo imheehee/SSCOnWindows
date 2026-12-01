@@ -271,6 +271,15 @@
                                     <ComboBoxItem Content="SBC" />
                                     <ComboBoxItem Content="LDAC" />
                                     <ComboBoxItem x:Uid="Auto" Content="Auto" />
+                                    <ComboBoxItem Content="SBC XQ" />
+                                    <ComboBoxItem Content="aptX" />
+                                    <ComboBoxItem Content="aptX HD" />
+                                    <ComboBoxItem Content="aptX Low Latency" />
+                                    <ComboBoxItem Content="SSC HiFi" />
+                                    <ComboBoxItem Content="SSC UHQ" />
+                                    <ComboBoxItem Content="aptX Adaptive" IsEnabled="False" />
+                                    <ComboBoxItem Content="aptX Lossless" IsEnabled="False" />
+                                    <ComboBoxItem Content="LHDC V5" IsEnabled="False" />
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -355,7 +364,7 @@
                             <CheckBox x:Name="StartWithWindowsCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
                             <CheckBox x:Name="StartInTrayCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
                             <CheckBox x:Name="SscProbeCheck" Checked="OnBackgroundSettings" Unchecked="OnBackgroundSettings" />
-                            <CheckBox x:Name="SmR190Check" Checked="OnDeviceCompatibility" Unchecked="OnDeviceCompatibility" />
+                            <TextBlock x:Name="DeviceRecognitionText" TextWrapping="Wrap" />
                             <CheckBox x:Uid="AutoConnectCheck" x:Name="AutoConnectCheck"
                                       Content="Auto-connect last device on start"
                                       ToolTipService.ToolTip="Resume the last used device when the app launches (needs the dongle in WinUSB mode)."

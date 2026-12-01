@@ -54,6 +54,7 @@ add_library(a2dpwb_core STATIC
     src/aac_encoder.cpp
     src/ssc_encoder.cpp
     src/ldac_encoder.cpp
+    src/aptx_encoder.cpp
     $<TARGET_OBJECTS:ldac_objects>
     src/ssc_daemon_backend.cpp
     src/ssc_runtime.cpp
@@ -87,6 +88,8 @@ if(TARGET fdk-aac)
         ${CMAKE_SOURCE_DIR}/extern/fdk-aac/libSYS/include
     )
 endif()
+
+target_link_libraries(a2dpwb_core PUBLIC freeaptx)
 
 # Third-party static libraries
 if(TARGET btstack)

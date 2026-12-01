@@ -13,6 +13,7 @@
 
 #include "audio_encoder.h"
 #include "ldac_encoder.h"
+#include "aptx_encoder.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
@@ -192,6 +193,16 @@ public:
         buds_request_.store(command);
     }
     buds::Status buds_status();
+    void select_headset_control(unsigned mode) {
+        headset_control_.store(mode);
+        if (mode) request_buds(mode);
+    }
+    unsigned headset_control() const {
+        return headset_control_.load();
+    }
+    void preserve_headset_control(bool hold) {
+        preserve_headset_control_.store(hold);
+    }
     bool is_streaming() const;
 
     /*
@@ -259,6 +270,7 @@ public:
         bool aac = false;
         bool ssc = false;
         std::vector<ldac::Endpoint> ldac_seps;
+        std::vector<aptx::Endpoint> aptx_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
@@ -343,6 +355,7 @@ private:
     uint8_t aac_local_seid_ = 0;
     uint8_t ssc_local_seid_ = 0;
     uint8_t ldac_local_seid_ = 0;
+    uint8_t aptx_seids_[3]{};
 
     /* Stream endpoint pointers (owned by BTstack) */
     avdtp_stream_endpoint *sbc_ep_ = nullptr;
@@ -363,10 +376,17 @@ private:
 
     /* Stored remote address for reconnection (big-endian / BTstack format) */
     static void buds_tick(btstack_timer_source *timer);
+    static void airpods_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     static void buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     void close_buds();
     void buds_failed(buds::Failure failure, unsigned error);
     std::atomic<unsigned> buds_request_{0};
+    std::atomic<unsigned> headset_control_{0};
+    std::atomic<bool> preserve_headset_control_{false};
+    uint16_t airpods_cid_ = 0;
+    unsigned airpods_init_step_ = 0;
+    uint64_t buds_retry_at_ = 0;
+    std::atomic<bool> buds_did_retry_{false};
     std::mutex buds_mutex_;
     buds::Status buds_status_{};
     buds::Decoder buds_decoder_;

@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT
+#include "doctest/doctest.h"
+#include "aptx_encoder.h"
+#include "audio_codec_config.h"
+#include "headset_identity.h"
+#include <array>
+
+TEST_CASE("aptX modes encode actual PCM with the respective packet widths") {
+    for (const auto &spec : aptx::codecs) {
+        for (const unsigned rate : {44100u, 48000u}) {
+            AptxEncoder encoder(spec.kind);
+            REQUIRE(encoder.init(199, EncoderQuality::High, rate, 2));
+            const bool hd = spec.kind == AudioCodec::AptxHd;
+            std::array<uint8_t, 2048> pcm{};
+            std::array<uint8_t, 199> output{};
+            for (unsigned i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<uint8_t>(i * 13);
+            const auto samples = encoder.get_pcm_frames_per_encode();
+            uint32_t size = output.size(), frames = 0;
+            REQUIRE(encoder.encode(pcm.data(), samples * (hd ? 8 : 4), output.data(), &size, &frames));
+            CHECK(size == samples / 4 * (hd ? 6 : 4));
+            CHECK(size <= output.size());
+            CHECK(frames == 1);
+            CHECK(encoder.get_bitrate_kbps() == rate * (hd ? 12 : 8) / 1000);
+        }
+    }
+}
+
+TEST_CASE("SBC XQ requires the remote dual-channel mode and its selected bitpool") {
+    audio_codec_config::SbcCaps cap{2, 3, 4, 1, 1, 1, 2, 53};
+    CHECK(audio_codec_config::sbc_xq_bitpool(cap, 44100) == 38);
+    CHECK(audio_codec_config::sbc_xq_bitpool(cap, 48000) == 35);
+    cap.maximum = 36;
+    CHECK(audio_codec_config::sbc_xq_bitpool(cap, 44100) == 0);
+    cap.channels = 1;
+    CHECK(audio_codec_config::sbc_xq_bitpool(cap, 48000) == 0);
+}
+
+TEST_CASE("SM-R190 policy is separate from control probing") {
+    CHECK(headset::identify("Galaxy Buds Pro (A123)", true, false).r190_compatibility);
+    CHECK_FALSE(headset::identify("Galaxy Buds Pro (A123)", false, false).r190_compatibility);
+    CHECK(headset::identify("Renamed", true, true).control == buds::open);
+    CHECK(headset::identify("Galaxy Buds2 Pro", true, false).control == buds::open_vendor);
+    CHECK_FALSE(headset::identify("Galaxy Buds2 Pro", true, false).r190_compatibility);
+    CHECK(headset::identify("AirPods Pro 3", false, false).control == airpods::open);
+    CHECK(headset::identify("USB Bluetooth DAC", false, false).control == 0);
+}
+
+TEST_CASE("AAP battery, charging, noise and wear require valid responses") {
+    buds::Status state;
+    const uint8_t battery[]{4,0,4,0,4,0,2,4,0,77,1,0,8,0,91,4,0};
+    CHECK_FALSE(airpods::update(battery, sizeof(battery) - 1, state));
+    CHECK_FALSE(state.valid);
+    REQUIRE(airpods::update(battery, sizeof(battery), state));
+    CHECK(state.apple);
+    CHECK(state.left == 77);
+    CHECK(state.right == -1);
+    CHECK(state.battery_case == -1);
+    CHECK(state.charging[0]);
+    const uint8_t noise[]{4,0,4,0,9,0,0x0d,4};
+    REQUIRE(airpods::update(noise, sizeof(noise), state));
+    CHECK(state.adaptive);
+    CHECK(state.noise_mode == 3);
+    const uint8_t wear[]{4,0,4,0,6,0,1,0};
+    REQUIRE(airpods::update(wear, sizeof(wear), state));
+    CHECK(state.wear[0] == 1);
+}
