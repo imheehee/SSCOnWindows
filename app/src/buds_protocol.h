@@ -69,6 +69,10 @@ struct Status {
     Model model = Model::Unknown;
     std::array<bool, 3> charging{};
     std::array<int, 2> wear{-1, -1};
+    std::array<uint64_t, 3> battery_time{};
+    std::array<int, 3> last_battery{-1, -1, -1};
+    int ear_detection = -1, personalized_volume = -1;
+    bool command_pending = false, command_failed = false;
 };
 inline bool parse_status(const uint8_t *data, size_t size, Status &status, bool vendor_spp = false) {
     if (size < 18 || data[12] > 2 || (!vendor_spp && (data[9] > 6 || data[10] > 1))) return false;

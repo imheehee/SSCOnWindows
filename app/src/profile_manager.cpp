@@ -120,6 +120,7 @@ int ProfileManager::codec_to_index(const std::string &codec) {
     if (codec == "aptx_ll") return 8;
     if (codec == "ssc_hifi") return 9;
     if (codec == "ssc_uhq") return 10;
+    if (codec == "aptx_adaptive") return 11;
     return 0; /* SSC default for legacy or unknown values */
 }
 
@@ -145,6 +146,8 @@ std::string ProfileManager::index_to_codec(int index) {
         return "ssc_hifi";
     case 10:
         return "ssc_uhq";
+    case 11:
+        return "aptx_adaptive";
     default:
         return "ssc";
     }

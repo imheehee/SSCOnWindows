@@ -24,3 +24,14 @@
 - [ntpods](https://github.com/arctumn/ntpods/blob/main/AAP%20Definitions.md), [airpods-pro-linux](https://github.com/olegoonline/airpods-pro-linux)의 공개 프레이밍과 응답 구조를 확인했다. ntpods, LibrePods, WPods, podsd, librepods-windows의 열람 버전은 GPLv3, airpods-pro-linux는 MIT이다. 이 배포의 AAP 메시지 처리는 별도로 작성했다.
 - [aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux)의 MIT Rust `aptx-native` 구현과 C API를 확인했다. 상류의 PipeWire/BlueZ 통합과 Linux 실물 검증은 Windows 검증에 해당하지 않는다. Windows용 ABI 빌드, BTstack capability 및 패킷화, 펌웨어별 참조 시험이 남아 있다.
 - LDAC, OpenA2DP, Crossc, OpenSSC, LDACast 이전 검토는 [LDAC 안내 및 참고 소스](docs/ko/ldac.md)에 있다.
+
+### 추가 코덱 및 AAP 후속 구현
+
+| 항목 | 구현 및 남은 검증 |
+|---|---|
+| aptX Adaptive | `experiments/aptx-adaptive`, `adaptive_wire.h`, `btstack_transport.cpp`. MIT 상류 f21ecec771c5b415b959c67e93aa5ed9f91ab7c7의 독립 Rust 인코더, Windows C ABI DLL, 40바이트 R2 AVDTP 설정, 48 kHz/24비트 스테레오, 25 ms, 고정 약 210 kbps. 현 단계의 실험 모드는 수동 선택이다. 실제 수신기 협상 및 RTP 클럭, R1, 다른 샘플링 주파수, LL와 가변 비트레이트는 검증 또는 구현 필요. |
+| aptX Lossless · LHDC V5 | 미구현. R2 출력으로 Lossless 협상 및 무손실 조건을 충족할 수 없다. LHDC V5 Windows x64 인코더와 재배포 허용 근거는 확보되지 않았다. |
+| AirPods Pro 2 Lightning/USB-C · Pro 3 | `airpods_protocol.h`, `btstack_transport.cpp`, `winui3/MainWindow.xaml.cpp`. AAP L2CAP 초기화, 배터리/마지막 보고 시각, 노이즈 제어, 대화 인지, 자동 착용 감지 설정, 개인 맞춤형 음량. 명령 성공 표시는 기기 설정 응답을 기준으로 한다. 기기가 상태를 보내지 않는 옵션은 잠긴다. 전체 모델 및 펌웨어 조합은 실물 검증 필요. |
+| 착용 및 고급 제어 | AAP 착용 보고는 주/보조 이어버드 순서다. 좌우 역할 확정, 미디어 세션 소유권에 따른 일시정지/재개, 기타 고급 제어 및 펌웨어 인증은 남음. |
+| 기기 제어 미리보기 | EQ 창 기기 제어 탭에서 사용. 6개 상태의 모의 데이터, 미리보기에서 명령 전송과 프로필 저장 없음. |
+| 스피커 음소거 | 이전 배포에서 수정 후 사용자 확인 완료. 이번 변경에서 음소거 코드는 편집하지 않음. |

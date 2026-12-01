@@ -59,6 +59,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build_ssc_native --config Release --prefix dist/native-ssc
 
+      - name: Build and test native aptX Adaptive x64 DLL
+        shell: pwsh
+        working-directory: experiments/aptx-adaptive
+        run: |
+          python prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stage release payload (no proprietary blob / firmware)
         shell: pwsh
         run: |
@@ -96,6 +107,11 @@ jobs:
           Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
           Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
           Copy-Item dist/native-ssc/licenses "$dist" -Recurse
+          $adaptive = 'experiments/aptx-adaptive/target/x86_64-pc-windows-msvc/release/ssc_aptx_adaptive.dll'
+          Copy-Item $adaptive "$dist\winui"
+          Copy-Item $adaptive "$dist\wx"
+          $adaptiveNotices = New-Item -ItemType Directory -Force "$dist\licenses\aptx-adaptive"
+          Copy-Item experiments/aptx-adaptive/upstream/LICENSE, experiments/aptx-adaptive/upstream/LEGAL.md $adaptiveNotices
           $aptxSource = New-Item -ItemType Directory -Force "$dist\licenses\libfreeaptx"
           Copy-Item extern/libfreeaptx/* $aptxSource
           New-Item -ItemType Directory -Force "$dist\licenses\libldac" | Out-Null

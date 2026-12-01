@@ -2,6 +2,7 @@
 #pragma once
 #include "buds_protocol.h"
 #include <algorithm>
+#include <chrono>
 #include <string_view>
 
 // AAP message fields from the public NTPods protocol notes and airpods-pro-linux.
@@ -11,6 +12,12 @@ inline constexpr uint8_t handshake[] = {0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0
 inline constexpr uint8_t features[] = {4, 0, 4, 0, 0x4d, 0, 0xd7, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr uint8_t notifications[] = {4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xff, 0xff};
 inline constexpr uint32_t open = 0x10002;
+inline constexpr uint8_t ear_detection = 0x0a, personalized_volume = 0x26;
+inline constexpr uint8_t listening_mode = 0x0d, conversation = 0x28;
+
+constexpr std::array<uint8_t, 11> setting(uint8_t id, uint8_t value) {
+    return {4, 0, 4, 0, 9, 0, id, value, 0, 0, 0};
+}
 
 inline bool candidate(std::string_view name) {
     return name.find("AirPods Pro") != std::string_view::npos;
@@ -40,7 +47,12 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             if (index == 0) status.left = value;
             if (index == 1) status.right = value;
             if (index == 2) status.battery_case = value;
-            status.charging[index] = value >= 0 && part[3] == 1;
+            status.charging[index] = value >= 0 && (part[3] == 1 || part[3] == 5);
+            if (value >= 0) {
+                status.last_battery[index] = value;
+                status.battery_time[index] = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+            }
         }
         if (!known) return false;
     } else if (data[4] == 9 && size >= 8) {
@@ -49,6 +61,10 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             if (data[7] == 4) status.adaptive = true;
         } else if (data[6] == 0x28 && (data[7] == 1 || data[7] == 2)) {
             status.detect = data[7] == 1;
+        } else if (data[6] == ear_detection && (data[7] == 1 || data[7] == 2)) {
+            status.ear_detection = data[7] == 1;
+        } else if (data[6] == personalized_volume && (data[7] == 1 || data[7] == 2)) {
+            status.personalized_volume = data[7] == 1;
         } else
             return false;
     } else if (data[4] == 0x1d && size > 11) {
@@ -60,7 +76,7 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
         const auto detected = model_number({reinterpret_cast<const char *>(model), static_cast<size_t>(model_end - model)});
         if (detected == buds::Model::Unknown) return false;
         status.model = detected;
-    } else if (data[4] == 6 && size >= 8 && data[6] <= 2 && data[7] <= 2) {
+    } else if (data[4] == 6 && size >= 8 && data[6] <= 4 && data[7] <= 4) {
         status.wear = {data[6], data[7]};
     } else
         return false;

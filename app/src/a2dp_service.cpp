@@ -753,6 +753,8 @@ static const char *codec_name_for(AudioCodec c) {
         return "aptX";
     case AudioCodec::AptxHd:
         return "aptX HD";
+    case AudioCodec::AptxAdaptive:
+        return "aptX Adaptive";
     case AudioCodec::AptxLl:
         return "aptX Low Latency";
     case AudioCodec::SbcXq:
@@ -1460,8 +1462,8 @@ void A2dpService::streaming_thread_func_inner() {
     const auto codec_index = ProfileManager::codec_to_index(p.codec);
     constexpr AudioCodec codecs[]{AudioCodec::SSC, AudioCodec::AAC, AudioCodec::SBC, AudioCodec::LDAC,
                                   AudioCodec::SSC, AudioCodec::SbcXq, AudioCodec::Aptx, AudioCodec::AptxHd, AudioCodec::AptxLl};
-    const auto requested_codec = codec_index < 9 ? codecs[codec_index] : AudioCodec::SSC;
-    const bool direct_extra_codec = codec_index >= 5 && codec_index <= 8;
+    const auto requested_codec = codec_index == 11 ? AudioCodec::AptxAdaptive : codec_index < 9 ? codecs[codec_index] : AudioCodec::SSC;
+    const bool direct_extra_codec = (codec_index >= 5 && codec_index <= 8) || codec_index == 11;
     if (codec_index == 9) {
         p.sample_rate = 48000;
         p.ssc_48_mode = Ssc48Mode::HiFi;
@@ -1551,6 +1553,7 @@ void A2dpService::streaming_thread_func_inner() {
     if (transport->compatible_capture_rate(AudioCodec::SbcXq, 0)) extra_codecs |= 1;
     for (unsigned i = 0; i < 3; ++i)
         if (transport->compatible_capture_rate(aptx::codecs[i].kind, 0)) extra_codecs |= 2u << i;
+    if (transport->compatible_capture_rate(AudioCodec::AptxAdaptive, 0)) extra_codecs |= 0x10;
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                     (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs);
     AudioCodec selected_codec = requested_codec;
@@ -1757,6 +1760,9 @@ void A2dpService::streaming_thread_func_inner() {
     case AudioCodec::AptxLl:
         encoder = std::make_unique<AptxEncoder>(selected_codec);
         break;
+    case AudioCodec::AptxAdaptive:
+        encoder = std::make_unique<AdaptiveEncoder>();
+        break;
     case AudioCodec::LDAC:
         encoder = std::make_unique<LdacEncoder>(p.bit_depth == 24);
         break;
@@ -1804,7 +1810,7 @@ void A2dpService::streaming_thread_func_inner() {
      *   SSC     : int32 fixed (daemon wire protocol, AGENTS.md landmine #3)
      *   SBC/AAC : int16 fixed */
     int bit_depth_index = ProfileManager::bit_depth_to_index(p.bit_depth);
-    uint32_t sample_bytes = (selected_codec == AudioCodec::SSC || selected_codec == AudioCodec::AptxHd || (selected_codec == AudioCodec::LDAC && p.bit_depth == 24)) ? 4 : 2;
+    uint32_t sample_bytes = (selected_codec == AudioCodec::SSC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive || (selected_codec == AudioCodec::LDAC && p.bit_depth == 24)) ? 4 : 2;
     LOG_INFO("A2dpService: encoder config: bit_depth_index=%d codec=%s sample_bytes=%u mtu=%u",
              bit_depth_index, codec_name_for(selected_codec), sample_bytes, media_mtu);
 
@@ -1869,7 +1875,7 @@ void A2dpService::streaming_thread_func_inner() {
                                  wasapi_capture.get_mix_valid_bits(),
                                  wasapi_capture.mix_is_integer_pcm(),
                                  encoder->get_pcm_frames_per_encode(),
-                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd) && sample_bytes == 4 ? 24u : sample_bytes * 8};
+                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive) && sample_bytes == 4 ? 24u : sample_bytes * 8};
 
     /* Save device for future use */
     {

@@ -14,6 +14,7 @@
 #include "audio_encoder.h"
 #include "ldac_encoder.h"
 #include "aptx_encoder.h"
+#include "adaptive_wire.h"
 #include "headset_identity.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
@@ -273,6 +274,7 @@ public:
         bool ssc = false;
         std::vector<ldac::Endpoint> ldac_seps;
         std::vector<aptx::Endpoint> aptx_seps;
+        std::vector<std::pair<uint8_t, uint8_t>> adaptive_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
@@ -358,6 +360,9 @@ private:
     uint8_t ssc_local_seid_ = 0;
     uint8_t ldac_local_seid_ = 0;
     uint8_t aptx_seids_[3]{};
+    uint8_t adaptive_seid_ = 0;
+    uint16_t adaptive_sequence_ = 0;
+    std::array<uint8_t, adaptive::capabilities.size()> adaptive_configuration_{};
 
     /* Stream endpoint pointers (owned by BTstack) */
     avdtp_stream_endpoint *sbc_ep_ = nullptr;
@@ -396,6 +401,8 @@ private:
     std::atomic<bool> preserve_headset_control_{false};
     uint16_t airpods_cid_ = 0;
     unsigned airpods_init_step_ = 0;
+    uint64_t airpods_command_deadline_ = 0;
+    uint8_t airpods_command_id_ = 0, airpods_command_value_ = 0;
     uint64_t buds_retry_at_ = 0;
     std::atomic<bool> buds_did_retry_{false};
     std::mutex buds_mutex_;

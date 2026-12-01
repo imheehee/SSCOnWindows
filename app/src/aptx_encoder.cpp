@@ -52,3 +52,68 @@ void AptxEncoder::shutdown() {
     if (context_) aptx_finish(context_);
     context_ = nullptr;
 }
+
+#include "adaptive_wire.h"
+#ifdef _WIN32
+#include <windows.h>
+#include <cstring>
+#include <iterator>
+#include <string>
+
+namespace {
+struct AdaptiveApi {
+    HMODULE module = nullptr;
+    void *(*create)() = nullptr;
+    void (*destroy)(void *) = nullptr;
+    size_t (*encode)(void *, const int32_t *, size_t, uint8_t *, size_t) = nullptr;
+
+    AdaptiveApi() {
+        wchar_t filename[32768];
+        const auto length = GetModuleFileNameW(nullptr, filename, static_cast<DWORD>(std::size(filename)));
+        if (!length || length >= std::size(filename)) return;
+        std::wstring path(filename, length);
+        path.resize(path.find_last_of(L"\\/") + 1);
+        path += L"ssc_aptx_adaptive.dll";
+        module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) return;
+        create = reinterpret_cast<decltype(create)>(GetProcAddress(module, "ssc_adaptive_create"));
+        destroy = reinterpret_cast<decltype(destroy)>(GetProcAddress(module, "ssc_adaptive_destroy"));
+        encode = reinterpret_cast<decltype(encode)>(GetProcAddress(module, "ssc_adaptive_encode"));
+    }
+};
+
+const AdaptiveApi &adaptive_api() {
+    static const AdaptiveApi api;
+    return api;
+}
+}
+
+bool AdaptiveEncoder::available() {
+    const auto &api = adaptive_api();
+    return api.create && api.destroy && api.encode;
+}
+
+bool AdaptiveEncoder::init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) {
+    shutdown();
+    if (mtu < adaptive::payload || rate != adaptive::rate || channels != 2 || !available()) return false;
+    context_ = adaptive_api().create();
+    return context_ != nullptr;
+}
+
+bool AdaptiveEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint32_t *size, uint32_t *frames) {
+    const auto capacity = *size;
+    *size = *frames = 0;
+    std::array<int32_t, adaptive::samples * 2> input;
+    if (!context_ || bytes != sizeof(input)) return false;
+    std::memcpy(input.data(), pcm, bytes);
+    if (adaptive_api().encode(context_, input.data(), adaptive::samples, out, capacity) != adaptive::payload) return false;
+    *size = adaptive::payload;
+    *frames = 1;
+    return true;
+}
+
+void AdaptiveEncoder::shutdown() {
+    if (context_) adaptive_api().destroy(context_);
+    context_ = nullptr;
+}
+#endif

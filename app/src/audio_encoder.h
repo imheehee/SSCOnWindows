@@ -30,6 +30,7 @@ enum class AudioCodec {
     Aptx,
     AptxHd,
     AptxLl,
+    AptxAdaptive,
     SbcXq,
 };
 

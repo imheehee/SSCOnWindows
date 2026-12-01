@@ -1,0 +1,20 @@
+"""Stage only the pinned Rust encoder crate and its notices, without Linux tooling."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+PIN = "f21ecec771c5b415b959c67e93aa5ed9f91ab7c7"
+target = Path(__file__).resolve().parent / "upstream"
+if target.exists():
+    raise SystemExit(f"Remove the existing staging directory first: {target}")
+
+with tempfile.TemporaryDirectory() as directory:
+    subprocess.run(["git", "init", "-q", directory], check=True)
+    subprocess.run(["git", "-C", directory, "fetch", "-q", "--depth=1",
+                    "https://github.com/AKS-Logic/aptx-adaptive-linux.git", PIN], check=True)
+    subprocess.run(["git", "-C", directory, "checkout", "-q", "--detach", PIN], check=True)
+    root = Path(directory)
+    shutil.copytree(root / "crates/aptx-native", target)
+    for notice in ("LICENSE", "LEGAL.md"):
+        shutil.copy2(root / notice, target)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "adaptive_wire.h"
 #include "doctest/doctest.h"
 #include "aptx_encoder.h"
 #include "audio_codec_config.h"
@@ -73,4 +74,34 @@ TEST_CASE("AAP validates model metadata independently of the advertising name") 
     REQUIRE(airpods::update(metadata, sizeof(metadata), state));
     CHECK(state.model == buds::Model::AirPodsPro2UsbC);
     CHECK((headset::Pnp{0x004c, 0x2027, 1}.apple_model() == buds::Model::AirPodsPro3));
+}
+
+TEST_CASE("Adaptive requires an R2 48 kHz stereo capability and emits its RTP header") {
+    auto config = adaptive::capabilities;
+    CHECK(adaptive::stereo_mode(config.data(), config.size()) == 2);
+    CHECK(adaptive::stereo_mode(config.data(), 30) == 0);
+    config[7] = 8;
+    CHECK(adaptive::stereo_mode(config.data(), config.size()) == 8);
+    config[15] = 0;
+    CHECK(adaptive::stereo_mode(config.data(), config.size()) == 0);
+    std::array<uint8_t, 12> bytes{};
+    adaptive::rtp(bytes.data(), 0x1234, 2400);
+    const std::array<uint8_t, 12> expected{0x80, 0x60, 0x12, 0x34, 0, 0, 9, 0x60, 0, 0, 0, 0xa3};
+    CHECK(bytes == expected);
+}
+
+TEST_CASE("AirPods retain the last reported battery and distinguish settings from wear events") {
+    buds::Status status;
+    const uint8_t charging[]{4, 0, 4, 0, 4, 0, 1, 8, 1, 75, 5, 1};
+    CHECK(airpods::update(charging, sizeof(charging), status));
+    CHECK(status.charging[2]);
+    CHECK(status.battery_time[2] > 0);
+    const uint8_t closed[]{4, 0, 4, 0, 4, 0, 1, 8, 1, 255, 4, 1};
+    CHECK(airpods::update(closed, sizeof(closed), status));
+    CHECK(status.battery_case == -1);
+    CHECK(status.last_battery[2] == 75);
+    auto command = airpods::setting(airpods::ear_detection, 1);
+    CHECK(airpods::update(command.data(), command.size(), status));
+    CHECK(status.ear_detection == 1);
+    CHECK(status.wear[0] == -1);
 }

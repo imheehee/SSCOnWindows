@@ -245,3 +245,10 @@ source, headers, license and CMake build file are included under
 `licenses/libfreeaptx`. Build with CMake in an x64 Visual Studio environment to
 replace `freeaptx.dll` with an ABI-compatible build. Reverse engineering for
 debugging modifications to this library is permitted under the LGPL.
+
+### aptX Adaptive experimental encoder
+
+The Windows DLL uses the MIT-licensed `aptx-native` crate from
+[aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux/tree/f21ecec771c5b415b959c67e93aa5ed9f91ab7c7).
+The payload includes the upstream MIT license and legal notes under
+`licenses/aptx-adaptive`.

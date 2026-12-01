@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "airpods_protocol.h"
+#include "aptx_encoder.h"
 #include "MainWindow.xaml.h"
 #include "eq_diagnostics.h"
 #include "eq_presets.h"
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <thread>
 #include <cwchar>
+#include <ctime>
 #include <optional>
 #include <utility>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -1108,7 +1110,7 @@ namespace winrt::A2DPWBWinUI::implementation
             if (!ldacSelected && selectedQualityIndex_ == 3) QualityCombo().SelectedIndex(1);
             if (ldacSelected && selectedRateIndex_ == 4) RateCombo().SelectedIndex(3);
             if ((!ldacSelected && selectedRateIndex_ == 5) || selectedCodecIndex_ == 4) RateCombo().SelectedIndex(0);
-            RateCombo().IsEnabled(selectedCodecIndex_ != 4 && selectedCodecIndex_ != 9 && selectedCodecIndex_ != 10);
+            RateCombo().IsEnabled(selectedCodecIndex_ != 4 && selectedCodecIndex_ != 9 && selectedCodecIndex_ != 10 && selectedCodecIndex_ != 11);
             QualityCombo().Items().GetAt(0).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Sound quality", L"음질 우선") : UiText(L"High", L"높음")));
             QualityCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Balanced", L"균형") : UiText(L"Standard", L"표준")));
             QualityCombo().Items().GetAt(2).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Connection quality", L"연결 우선") : UiText(L"Mobile", L"모바일")));
@@ -1150,7 +1152,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     uint32_t MainWindow::SelectedSampleRate() const
     {
-        if (selectedCodecIndex_ == 9) return 48000;
+        if (selectedCodecIndex_ == 9 || selectedCodecIndex_ == 11) return 48000;
         if (selectedCodecIndex_ == 10) return 96000;
         switch (selectedRateIndex_) {
         case 1: return 96000;
@@ -1993,7 +1995,15 @@ namespace winrt::A2DPWBWinUI::implementation
         model.FontSize(14);
         budsStatus.TextWrapping(TextWrapping::Wrap);
         device.Children().Append(budsStatus);
-        const auto eligible = [&] { return controlCommand() != 0; };
+        ComboBox preview;
+        preview.Header(box_value(UiText(L"Device panel diagnostic preview", L"기기 제어 화면 진단 미리보기")));
+        for (const auto label : {UiText(L"Live", L"실제 연결"), L"Galaxy Buds Pro", L"Galaxy Buds4 Pro",
+                                 L"AirPods Pro 2", L"AirPods Pro 3", UiText(L"Generic device", L"일반 기기"),
+                                 UiText(L"Disconnected", L"미연결")})
+            preview.Items().Append(box_value(label));
+        preview.SelectedIndex(0);
+        device.Children().Append(preview);
+        const auto eligible = [&] { return preview.SelectedIndex() == 0 && controlCommand() != 0; };
         auto open = button(device, UiText(L"Reconnect controls", L"제어 채널 다시 연결"),
             [&](auto const&, auto const&) { if (eligible()) service_->request_buds(controlCommand()); });
 
@@ -2023,8 +2033,12 @@ namespace winrt::A2DPWBWinUI::implementation
                 service_->request_buds((static_cast<unsigned>(id) << 8) | static_cast<unsigned>(value));
         };
         std::vector<std::pair<Primitives::ToggleButton, event_token>> choiceEvents;
+        std::array<TextBlock, 2> sectionTitles;
         const auto makeChoices = [&](auto labels, uint8_t command, int count, const wchar_t* caption) {
-            title(device, caption);
+            auto heading = sectionTitles[command == buds::equalizer ? 0 : 1];
+            heading.Text(caption);
+            heading.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            device.Children().Append(heading);
             Grid grid;
             grid.ColumnSpacing(5);
             grid.RowSpacing(5);
@@ -2059,7 +2073,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const wchar_t* noiseNames[] = {UiText(L"Off", L"끄기"), L"ANC", UiText(L"Ambient", L"주변 소리"), UiText(L"Adaptive", L"적응형")};
         auto eqButtons = makeChoices(eqNames, buds::equalizer, 6, UiText(L"Buds sound preset", L"버즈 순정 EQ"));
         auto noiseButtons = makeChoices(noiseNames, buds::noise, 4, UiText(L"Noise control", L"소음 제어"));
-        ToggleSwitch touchLock, conversation;
+        ToggleSwitch touchLock, conversation, earDetection, personalizedVolume;
         const auto setupSwitch = [&](auto control) {
             control.OnContent(box_value(UiText(L"On", L"켜짐")));
             control.OffContent(box_value(UiText(L"Off", L"꺼짐")));
@@ -2068,6 +2082,16 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         setupSwitch(touchLock);
         setupSwitch(conversation);
+        setupSwitch(earDetection);
+        setupSwitch(personalizedVolume);
+        earDetection.Header(box_value(UiText(L"Automatic ear detection", L"자동 착용 감지")));
+        personalizedVolume.Header(box_value(UiText(L"Personalized volume", L"개인 맞춤형 음량")));
+        auto earsEvent = earDetection.Toggled([&](auto const&, auto const&) {
+            if (!applying && service_->buds_status().ear_detection >= 0) apply(airpods::ear_detection, earDetection.IsOn());
+        });
+        auto volumeEvent = personalizedVolume.Toggled([&](auto const&, auto const&) {
+            if (!applying && service_->buds_status().personalized_volume >= 0) apply(airpods::personalized_volume, personalizedVolume.IsOn());
+        });
         auto touchEvent = touchLock.Toggled([&](auto const&, auto const&) {
             if (!applying && service_->buds_status().touch >= 0) apply(buds::touch_lock, touchLock.IsOn());
         });
@@ -2094,26 +2118,47 @@ namespace winrt::A2DPWBWinUI::implementation
                 address = settings_.last_device_mac;
                 loadDevice();
             }
-            const auto state = eligible() ? service_->buds_status() : buds::Status{};
-            const auto kind = controlCommand();
+            const int demo = preview.SelectedIndex();
+            auto state = eligible() ? service_->buds_status() : buds::Status{};
+            const auto kind = demo ? demo <= 2 ? buds::open_vendor : demo <= 4 ? airpods::open : 0 : controlCommand();
             const bool apple = kind == airpods::open;
-            budsTab.Content(box_value(apple && state.valid ? AirPodsModelName(state.model)
-                : kind && !apple && state.valid ? UiText(L"Galaxy Buds", L"갤럭시 버즈 제어")
-                : UiText(L"Device controls", L"기기 제어")));
-            for (auto &item : eqButtons) item.Visibility(apple ? Visibility::Collapsed : Visibility::Visible);
-            noiseButtons[3].Visibility(apple && state.adaptive ? Visibility::Visible : Visibility::Collapsed);
-            touchLock.Visibility(apple ? Visibility::Collapsed : Visibility::Visible);
-            model.Text(settings_.last_device_name.empty() ? hstring(UiText(L"Default profile · offline", L"기본 프로필 · 미연결")) :
-                hstring((isStreaming_ ? std::wstring() : UiText(L"Saved profile · ", L"저장된 프로필 · ")) +
-                    std::wstring(AToW(settings_.last_device_name))));
-            if (apple && state.valid) model.Text(AirPodsModelName(state.model));
+            const bool galaxy = kind && !apple;
+            if (demo >= 1 && demo <= 4) {
+                state.valid = true;
+                state.left = 93; state.right = 88; state.battery_case = 75;
+                state.noise_mode = 1; state.detect = 1;
+                state.eq = galaxy ? 0 : -1;
+                state.touch = galaxy ? 0 : -1;
+                state.adaptive = apple;
+                state.wear = {0, 1};
+                state.ear_detection = state.personalized_volume = apple ? 1 : -1;
+                state.model = demo == 4 ? buds::Model::AirPodsPro3 : buds::Model::AirPodsPro2UsbC;
+            }
+            const bool connected = demo ? demo != 6 : eligible() || isStreaming_;
+            const auto name = demo ? winrt::unbox_value<hstring>(preview.Items().GetAt(demo)) :
+                              apple && state.valid ? hstring(AirPodsModelName(state.model)) :
+                              connected && !settings_.last_device_name.empty() ? AToW(settings_.last_device_name) : hstring{};
+            budsTab.Content(box_value((apple || galaxy) && !name.empty() ? std::wstring(name) + UiText(L" controls", L" 제어")
+                : connected ? UiText(L"Device information", L"기기 정보 및 제어") :
+                              UiText(L"Device controls", L"기기 제어")));
+            batteries.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
+            sectionTitles[0].Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
+            sectionTitles[1].Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
+            for (auto &item : eqButtons) item.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
+            for (size_t i = 0; i < noiseButtons.size(); ++i)
+                noiseButtons[i].Visibility((galaxy && i < 3) || (apple && (i < 3 || state.adaptive)) ? Visibility::Visible : Visibility::Collapsed);
+            touchLock.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
+            conversation.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
+            earDetection.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
+            personalizedVolume.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
+            model.Text(name.empty() ? UiText(L"No headset connected", L"연결된 이어폰이 없습니다") : name);
             const auto wear = [](int value) {
                 return value == 0 ? UiText(L"In ear", L"착용") : value == 1 ? UiText(L"Out of ear", L"미착용") :
                        value == 2 ? UiText(L"In case", L"케이스 안") : L"—";
             };
             wearStatus.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
-            if (apple) wearStatus.Text(std::wstring(UiText(L"Wear · L ", L"착용 · 왼쪽 ")) + wear(state.wear[0]) +
-                                      UiText(L" / R ", L" / 오른쪽 ") + wear(state.wear[1]));
+            if (apple) wearStatus.Text(std::wstring(UiText(L"Wear · Primary ", L"착용 · 주 ")) + wear(state.wear[0]) +
+                                      UiText(L" / Secondary ", L" / 보조 ") + wear(state.wear[1]));
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
                 : UiText(L"Device audio processing is separate from software EQ.", L"기기 자체 음향은 프로그램 EQ와 독립적입니다."));
@@ -2123,24 +2168,37 @@ namespace winrt::A2DPWBWinUI::implementation
                 switch (state.failure) {
                 case buds::Failure::StatusTimeout: return UiText(L"No status response", L"이어폰 상태 응답 시간 초과");
                 case buds::Failure::ServiceAbsent: return UiText(L"SPP service not found", L"SPP 서비스 없음");
-                case buds::Failure::ChannelClosed: return UiText(L"RFCOMM channel closed", L"RFCOMM 채널 종료");
+                case buds::Failure::ChannelClosed: return apple ? UiText(L"AAP channel closed", L"AAP 채널 종료") : UiText(L"RFCOMM channel closed", L"RFCOMM 채널 종료");
                 case buds::Failure::Sdp: return UiText(L"SDP discovery failed", L"SDP 서비스 조회 실패");
-                default: return UiText(L"RFCOMM open failed", L"RFCOMM 연결 실패");
+                default: return apple ? UiText(L"AAP L2CAP open failed", L"AAP L2CAP 연결 실패") : UiText(L"RFCOMM open failed", L"RFCOMM 연결 실패");
                 }
             };
-            budsStatus.Text(state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
+            budsStatus.Text(demo ? std::wstring(UiText(L"Preview only · Simulated data · Commands disabled", L"진단 미리보기 · 모의 데이터 · 명령 전송 꺼짐")) :
+                state.command_pending ? UiText(L"Waiting for device confirmation…", L"기기 응답 대기 중…") :
+                state.command_failed ? UiText(L"Setting not confirmed by device", L"기기가 설정 변경을 확인하지 않았습니다") :
+                state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
                 : std::wstring(state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
                     isStreaming_ ? UiText(L"No supported control protocol identified", L"지원되는 제어 프로토콜을 확인하지 못했습니다") :
                     UiText(L"No headset connected", L"연결된 이어폰이 없습니다")));
             const int values[] = {state.left, state.right, state.battery_case};
-            for (size_t i = 0; i < batteryValues.size(); ++i)
-                batteryValues[i].Text(values[i] < 0 ? std::wstring(L"—") : std::to_wstring(values[i]) + (state.charging[i] ? L"% ⚡" : L"%"));
+            for (size_t i = 0; i < batteryValues.size(); ++i) {
+                auto label = values[i] >= 0 ? std::to_wstring(values[i]) + (state.charging[i] ? L"% ⚡" : L"%") :
+                    state.last_battery[i] >= 0 ? std::wstring(UiText(L"Last ", L"마지막 ")) + std::to_wstring(state.last_battery[i]) + L"%" : L"—";
+                batteryValues[i].Text(label);
+                if (state.battery_time[i]) {
+                    const auto received = static_cast<std::time_t>(state.battery_time[i]);
+                    std::tm local{};
+                    wchar_t at[32]{};
+                    if (localtime_s(&local, &received) == 0) std::wcsftime(at, std::size(at), L"%H:%M:%S", &local);
+                    ToolTipService::SetToolTip(batteryValues[i], box_value(std::wstring(UiText(L"Last update ", L"마지막 수신 ")) + at));
+                } else ToolTipService::SetToolTip(batteryValues[i], nullptr);
+            }
             const auto highlight = [&](const auto& group, int selected) {
                 for (size_t i = 0; i < group.size(); ++i) {
                     const auto& item = group[i];
                     const bool active = state.valid && static_cast<int>(i) == selected;
-                    item.IsEnabled(state.valid && selected >= 0);
+                    item.IsEnabled(!demo && !state.command_pending && state.valid && selected >= 0);
                     item.IsChecked(active);
                 }
             };
@@ -2149,8 +2207,12 @@ namespace winrt::A2DPWBWinUI::implementation
             applying = true;
             touchLock.Header(box_value(state.touch < 0 ? UiText(L"Touch lock · unknown", L"터치 잠금 · 미조회") : UiText(L"Touch lock", L"터치 잠금")));
             conversation.Header(box_value(state.detect < 0 ? UiText(L"Conversation · unknown", L"대화 감지 · 미조회") : UiText(L"Conversation", L"대화 감지")));
-            touchLock.IsEnabled(state.valid && state.touch >= 0);
-            conversation.IsEnabled(state.valid && state.detect >= 0);
+            touchLock.IsEnabled(!demo && state.valid && state.touch >= 0);
+            conversation.IsEnabled(!demo && !state.command_pending && state.valid && state.detect >= 0);
+            earDetection.IsEnabled(!demo && !state.command_pending && state.valid && state.ear_detection >= 0);
+            personalizedVolume.IsEnabled(!demo && !state.command_pending && state.valid && state.personalized_volume >= 0);
+            if (state.ear_detection >= 0) earDetection.IsOn(state.ear_detection == 1);
+            if (state.personalized_volume >= 0) personalizedVolume.IsOn(state.personalized_volume == 1);
             if (state.touch >= 0) touchLock.IsOn(state.touch == 1);
             if (state.detect >= 0) conversation.IsOn(state.detect == 1);
             touchLock.Opacity(state.touch < 0 ? 0.55 : 1.);
@@ -2164,6 +2226,7 @@ namespace winrt::A2DPWBWinUI::implementation
         auto timer = dispatcher_.CreateTimer();
         timer.Interval(std::chrono::milliseconds(500));
         auto subscription = timer.Tick(guard("EQ status refresh", [&](auto const&, auto const&) { refresh(); }));
+        auto previewEvent = preview.SelectionChanged(guard("Device preview", [&](auto const&, auto const&) { refresh(); }));
         refresh();
 
 
@@ -2211,6 +2274,9 @@ namespace winrt::A2DPWBWinUI::implementation
         presets.SelectionChanged(presetEvent);
         touchLock.Toggled(touchEvent);
         conversation.Toggled(conversationEvent);
+        earDetection.Toggled(earsEvent);
+        personalizedVolume.Toggled(volumeEvent);
+        preview.SelectionChanged(previewEvent);
         for (const auto& [control, event] : buttons) control.Click(event);
         for (const auto& [control, event] : choiceEvents) control.Click(event);
         scroll.SizeChanged(sizeEvent);
@@ -2643,7 +2709,8 @@ namespace winrt::A2DPWBWinUI::implementation
         for (unsigned i = 0; i < 4; ++i) codecEnabled(5 + i, (caps.extra_codecs & (1u << i)) != 0);
         codecEnabled(9, (caps.supported_ssc_modes & 4) != 0);
         codecEnabled(10, (caps.supported_ssc_modes & 8) != 0);
-        for (unsigned i = 11; i <= 13; ++i) codecEnabled(i, false, false);
+        codecEnabled(11, (caps.extra_codecs & 0x10) != 0, AdaptiveEncoder::available());
+        for (unsigned i = 12; i <= 13; ++i) codecEnabled(i, false, false);
         RateCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldac_options ? L"96 kHz" : L"96 kHz SSC UHQ"));
         RateCombo().Items().GetAt(3).as<ComboBoxItem>().Content(box_value(ssc_options ? L"48 kHz SSC" : L"48 kHz"));
         for (uint32_t index = 1; index <= 5; ++index) {
@@ -3011,7 +3078,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (found == settings_.device_audio.end()) return;
         const auto& values = found->second;
         loadingDeviceAudio_ = true;
-        CodecCombo().SelectedIndex(std::clamp(values[0], 0, 10));
+        CodecCombo().SelectedIndex(std::clamp(values[0], 0, 11));
         QualityCombo().SelectedIndex(std::clamp(values[1], 0, values[0] == 3 ? 3 : 2));
         const auto rate = values[2];
         const int rateIndex = rate == 96000 ? 1 : rate == 44100 ? 2 : rate == 88200 && values[0] == 3 ? 5 :

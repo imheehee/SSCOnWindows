@@ -64,3 +64,19 @@ private:
     aptx_context *context_ = nullptr;
     uint32_t samples_ = 0, rate_ = 0;
 };
+
+class AdaptiveEncoder final : public AudioEncoder {
+public:
+    ~AdaptiveEncoder() override { shutdown(); }
+    static bool available();
+    AudioCodec codec_type() const override { return AudioCodec::AptxAdaptive; }
+    const char *codec_name() const override { return "aptX Adaptive"; }
+    bool init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) override;
+    bool encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint32_t *size, uint32_t *frames) override;
+    uint32_t get_pcm_frames_per_encode() const override { return 1200; }
+    uint32_t get_bitrate_kbps() const override { return 210; }
+    void shutdown() override;
+
+private:
+    void *context_ = nullptr;
+};

@@ -1,0 +1,17 @@
+[package]
+name = "ssc_aptx_adaptive"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+aptx-native = { path = "upstream" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
