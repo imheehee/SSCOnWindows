@@ -1469,6 +1469,8 @@ void A2dpService::streaming_thread_func_inner() {
         p.ssc_48_mode = Ssc48Mode::HiFi;
     } else if (codec_index == 10) {
         p.sample_rate = 96000;
+    } else if (codec_index == 11) {
+        p.sample_rate = 48000;
     }
 
     EncoderQuality quality = EncoderQuality::High;

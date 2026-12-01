@@ -69,3 +69,9 @@ LDAC 수신기를 연결해 자동 장치 감지와 48kHz 균형을 먼저 시�
 코덱 메뉴에서 SBC XQ, aptX, aptX HD, aptX Low Latency 및 SSC HiFi/UHQ를 선택할 수 있습니다. 연결된 기기의 호환 capability가 없으면 해당 항목이 비활성화됩니다. Adaptive, Lossless, LHDC V5는 구현 상태를 확인하기 위한 비활성 항목입니다.
 
 기기 제어는 연결 시 자동으로 시작합니다. AirPods Pro 후보는 이름이나 SDP Device ID를 바탕으로 탐색합니다. AAP 응답 후 확인된 항목만 표시하며, 모델 번호를 받으면 Lightning, USB-C, Pro 3을 구분합니다. Galaxy Buds 제어와 SM-R190 호환 설정은 자동으로 시도되며 기존 확인 주소는 이전 설정에서 읽습니다. [세부 지원 범위와 실물 시험 목록](../../DEVELOPMENT_TASKS.md)
+
+## aptX Adaptive R2와 AirPods 제어 실험
+
+- aptX Adaptive를 직접 선택하면 상대가 R2·48kHz 스테레오 능력을 광고할 때에만 협상을 시도한다. PCM은 24비트이며 한 패킷에 채널당 1200샘플과 656바이트 압축 데이터를 담는다. 전송 페이로드는 약 210kbps다. 96kHz, Adaptive 저지연, 가변 비트레이트, aptX Lossless 및 LHDC V5는 이 경로에서 제공하지 않는다.
+- EQ 창의 **기기 제어 → 기기 제어 화면 진단 미리보기**에서 AirPods Pro 2·3 화면을 확인할 수 있다. 미리보기의 모든 배터리 및 설정값은 모의 데이터이며 제어 명령을 전송하지 않는다.
+- 실제 연결에서는 AirPods의 응답을 받아 배터리와 소음 제어를 표시한다. 배터리 위에 마우스를 올리면 마지막 수신 시각을 확인할 수 있다. 착용 알림은 주 및 보조 이어버드 순서로 표시한다. 펌웨어별 제어 기능과 실제 AAC 동시 재생은 실물 검증 대상이다.

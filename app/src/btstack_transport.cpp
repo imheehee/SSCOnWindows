@@ -2096,7 +2096,7 @@ bool BtStackTransport::wait_for_event(void *event_handle, uint32_t timeout_ms) {
 buds::Status BtStackTransport::buds_status() {
     std::lock_guard<std::mutex> guard(buds_mutex_);
     auto status = buds_status_;
-    if (status.apple && status.valid && status.model == buds::Model::Unknown) {
+    if (headset_control_.load() == airpods::open && status.model == buds::Model::Unknown) {
         const auto result = pnp_result_.load();
         const headset::Pnp identity{static_cast<uint16_t>(result >> 32), static_cast<uint16_t>(result >> 16), static_cast<uint16_t>(result)};
         status.model = identity.apple_model();
@@ -2126,7 +2126,9 @@ void BtStackTransport::close_buds() {
 }
 
 void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
-    fprintf(stderr, "Buds RFCOMM: phase=%u error=%u; audio transport remains active\n", static_cast<unsigned>(failure), error);
+    fprintf(stderr, "%s control: phase=%u error=%u; audio transport remains active\n",
+            headset_control_.load() == airpods::open ? "AirPods AAP" : "Buds RFCOMM",
+            static_cast<unsigned>(failure), error);
     close_buds();
     std::lock_guard<std::mutex> guard(buds_mutex_);
     buds_status_.unavailable = true;

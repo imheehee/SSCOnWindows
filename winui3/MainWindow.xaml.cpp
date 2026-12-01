@@ -2048,7 +2048,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const auto makeChoices = [&](auto labels, uint8_t command, int count, const wchar_t* caption) {
             auto heading = sectionTitles[command == buds::equalizer ? 0 : 1];
             heading.Text(caption);
-            heading.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            heading.FontWeight(Windows::UI::Text::FontWeight{600});
             device.Children().Append(heading);
             Grid grid;
             grid.ColumnSpacing(5);
@@ -2147,7 +2147,7 @@ namespace winrt::A2DPWBWinUI::implementation
             }
             const bool connected = demo ? demo != 6 : eligible() || isStreaming_;
             const auto name = demo ? winrt::unbox_value<hstring>(preview.Items().GetAt(demo)) :
-                              apple && state.valid ? hstring(AirPodsModelName(state.model)) :
+                              apple && state.model != buds::Model::Unknown ? hstring(AirPodsModelName(state.model)) :
                               connected && !settings_.last_device_name.empty() ? AToW(settings_.last_device_name) : hstring{};
             budsTab.Content(box_value((apple || galaxy) && !name.empty() ? std::wstring(name) + UiText(L" controls", L" 제어")
                 : connected ? UiText(L"Device information", L"기기 정보 및 제어") :
@@ -2162,7 +2162,8 @@ namespace winrt::A2DPWBWinUI::implementation
             conversation.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
             earDetection.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
             personalizedVolume.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
-            model.Text(name.empty() ? UiText(L"No headset connected", L"연결된 이어폰이 없습니다") : name);
+            model.Text(!name.empty() ? name : hstring(connected ? UiText(L"Connected Bluetooth device", L"연결된 Bluetooth 기기")
+                                                                 : UiText(L"No headset connected", L"연결된 이어폰이 없습니다")));
             const auto wear = [](int value) {
                 return value == 0 ? UiText(L"In ear", L"착용") : value == 1 ? UiText(L"Out of ear", L"미착용") :
                        value == 2 ? UiText(L"In case", L"케이스 안") : L"—";
@@ -2170,6 +2171,10 @@ namespace winrt::A2DPWBWinUI::implementation
             wearStatus.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
             if (apple) wearStatus.Text(std::wstring(UiText(L"Wear · Primary ", L"착용 · 주 ")) + wear(state.wear[0]) +
                                       UiText(L" / Secondary ", L" / 보조 ") + wear(state.wear[1]));
+            if (connected && !apple && !galaxy && !demo) {
+                wearStatus.Visibility(Visibility::Visible);
+                wearStatus.Text(CodecText().Text());
+            }
             combinedEq.Text(state.valid && state.eq > 0 && enabled.IsOn()
                 ? UiText(L"Buds EQ + software EQ both active", L"버즈 자체 EQ와 프로그램 EQ가 모두 적용 중입니다.")
                 : UiText(L"Device audio processing is separate from software EQ.", L"기기 자체 음향은 프로그램 EQ와 독립적입니다."));
