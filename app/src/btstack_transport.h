@@ -200,6 +200,7 @@ public:
         if (mode) request_buds(mode);
     }
     headset::Pnp probe_headset_identity();
+    std::string remote_name();
     unsigned headset_control() const {
         return headset_control_.load();
     }
@@ -385,6 +386,12 @@ private:
     static void buds_tick(btstack_timer_source *timer);
     static void pnp_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     void *pnp_event_ = nullptr;
+    std::mutex remote_name_mutex_;
+    std::string remote_name_;
+    unsigned remote_name_attempts_ = 0;
+    size_t scan_name_index_ = 0;
+    uint64_t scan_name_deadline_ = 0;
+    uint64_t remote_name_retry_at_ = 0;
     std::atomic<bool> pnp_requested_{false};
     std::atomic<uint32_t> pnp_epoch_{0};
     std::atomic<uint64_t> pnp_result_{0};

@@ -154,6 +154,7 @@ public:
     uint32_t set_playout_buffer(uint32_t ms);
     buds::Status buds_status();
     unsigned headset_control();
+    std::string connected_device_name();
     void request_buds(unsigned command);
     uint64_t equalizer_clips() const;
     double equalizer_limiter_db() const;

@@ -947,7 +947,7 @@ void A2dpService::load_saved_devices() {
     fopen_s(&f, path.c_str(), "r");
     if (!f) return;
 
-    char line[256];
+    char line[272];
     std::lock_guard<std::mutex> lock(device_mutex_);
     while (fgets(line, sizeof(line), f)) {
         char *nl = strchr(line, '\n');
@@ -975,12 +975,18 @@ void A2dpService::load_saved_devices() {
 void A2dpService::save_device(const char *addr_str, const std::string &name) {
     std::lock_guard<std::mutex> lock(device_mutex_);
 
-    for (auto &d : device_list_) {
-        if (d.addr_str == addr_str) {
-            d.name = name;
-            d.saved = true;
-            break;
-        }
+    const auto current = std::find_if(device_list_.begin(), device_list_.end(),
+                                      [&](const DeviceEntry &device) { return device.addr_str == addr_str; });
+    if (current != device_list_.end()) {
+        current->name = name;
+        current->saved = true;
+    } else {
+        DeviceEntry device{};
+        if (!BtDeviceDiscovery::parse_address(addr_str, device.address)) return;
+        device.addr_str = addr_str;
+        device.name = name;
+        device.saved = device.audio_device = true;
+        device_list_.push_back(std::move(device));
     }
 
     std::string path = get_config_dir() + "\\devices.txt";
@@ -1539,9 +1545,11 @@ void A2dpService::streaming_thread_func_inner() {
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
     const auto pnp = transport->probe_headset_identity();
+    if (auto name = transport->remote_name(); !name.empty()) p.device_name = std::move(name);
     const auto identity = headset::identify(p.device_name, raw_caps.ssc, p.confirmed_sm_r190, pnp);
+    if (identity.control) transport->select_headset_control(identity.control);
     const bool buds_profile = identity.r190_compatibility;
-    transport->select_headset_control(identity.control);
+    if (identity.control) transport->select_headset_control(identity.control);
     uint8_t supported_modes = 0;
     if (transport->supports_ssc(44100)) supported_modes |= 1;
     if (!buds_profile) {
@@ -1750,7 +1758,7 @@ void A2dpService::streaming_thread_func_inner() {
         return;
     }
 
-    transport->select_headset_control(identity.control);
+    if (identity.control) transport->select_headset_control(identity.control);
 
     /* Create encoder */
     std::unique_ptr<AudioEncoder> encoder;
@@ -1892,7 +1900,7 @@ void A2dpService::streaming_thread_func_inner() {
                 }
             }
         }
-        save_device(p.device_address.c_str(), dev_name.empty() ? p.device_name : dev_name);
+        save_device(p.device_address.c_str(), p.device_name.empty() ? dev_name : p.device_name);
     }
 
     /* Start audio pipeline */
@@ -2021,7 +2029,7 @@ void A2dpService::streaming_thread_func_inner() {
                     break;
                 }
 
-                transport->select_headset_control(identity.control);
+                if (identity.control) transport->select_headset_control(identity.control);
                 if (selected_codec == AudioCodec::SBC || selected_codec == AudioCodec::SbcXq)
                     static_cast<SbcEncoder *>(encoder.get())->set_negotiated(transport->negotiated_sbc_bitpool(), transport->negotiated_sbc_mode());
 #ifdef AAC_ENCODER_AVAILABLE
@@ -2109,6 +2117,11 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     CoUninitialize();
+}
+
+std::string A2dpService::connected_device_name() {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    return transport_ ? transport_->remote_name() : std::string{};
 }
 
 unsigned A2dpService::headset_control() {

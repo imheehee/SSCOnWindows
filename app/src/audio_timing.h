@@ -64,9 +64,14 @@ inline double frame_ms(uint32_t samples, uint32_t rate) {
 }
 
 // Clock from RTP sample counts, retaining fractional milliseconds over time.
+inline bool aac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, uint32_t buffer_ms) {
+    return rate && static_cast<uint64_t>(newest - oldest) * 1000 >=
+                       static_cast<uint64_t>(rate) * (buffer_ms + 80u);
+}
+
 class MediaClock {
 public:
-    uint64_t due(uint32_t timestamp, uint32_t rate, uint64_t now, uint32_t buffer_ms) {
+    uint64_t due(uint32_t timestamp, uint32_t rate, uint64_t now, uint32_t buffer_ms, bool rebase_after_stall = true) {
         if (!started_) {
             started_ = true;
             base_ms_ = now + buffer_ms;
@@ -89,7 +94,7 @@ public:
         }
         auto target = base_ms_ + samples_ * 1000 / rate;
         // After an actual stall, restart the schedule without a catch-up burst.
-        if (now > target + buffer_ms) {
+        if (rebase_after_stall && now > target + buffer_ms) {
             base_ms_ += now - target;
             target = now;
             ++stalls_;

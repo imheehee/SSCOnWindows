@@ -633,7 +633,16 @@ namespace winrt::A2DPWBWinUI::implementation
         // Live stats callback (worker thread â†’ UI, ~2 s cadence)
         service_->set_stats_callback([weak = get_weak(), queue = dispatcher_](const A2dpService::StreamStats& stats) {
             queue.TryEnqueue([weak, stats]() {
-                if (auto captured = weak.get(); captured && !captured->trayExit_) captured->UpdateStats(stats);
+                if (auto captured = weak.get(); captured && !captured->trayExit_) {
+                    captured->UpdateStats(stats);
+                    auto name = captured->service_->connected_device_name();
+                    if (!name.empty() && name != captured->settings_.last_device_name) {
+                        captured->service_->save_device(captured->settings_.last_device_mac.c_str(), name);
+                        captured->settings_.last_device_name = name;
+                        captured->settings_.save();
+                        captured->UpdateStatusDevice(name, captured->settings_.last_device_mac);
+                    }
+                }
             });
         });
 
@@ -650,7 +659,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     captured->AppendLog(LogTag::Ok, "Found " + std::to_string(devices.size()) + " device(s).");
                     for (const auto& dev : devices) {
                         captured->DeviceListView().Items().Append(
-                            winrt::box_value(AToW(dev.name + " (" + dev.addr_str + ")")));
+                            winrt::box_value(AToW((dev.name.empty() || dev.name == dev.addr_str ? std::string(UiText("Unknown device", "알 수 없는 기기")) : dev.name) + "\n(" + dev.addr_str + ")")));
                     }
                 }
             });
@@ -2140,6 +2149,9 @@ namespace winrt::A2DPWBWinUI::implementation
                 address = settings_.last_device_mac;
                 loadDevice();
             }
+            const bool live = controlCommand() || isStreaming_;
+            if (live && preview.SelectedIndex() != 0) preview.SelectedIndex(0);
+            preview.IsEnabled(!live);
             const int demo = preview.SelectedIndex();
             auto state = eligible() ? service_->buds_status() : buds::Status{};
             const auto kind = demo ? demo <= 2 ? buds::open_vendor : demo <= 4 ? airpods::open : 0 : controlCommand();
@@ -2984,7 +2996,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateStatusDevice(const std::string& name, const std::string& mac)
     {
-        StatusDeviceText().Text(name.empty() ? hstring(L"\u2014") : AToW(name));
+        StatusDeviceText().Text(mac.empty() ? hstring(L"\u2014") : name.empty() || name == mac ? hstring(UiText(L"Unknown device", L"알 수 없는 기기")) : AToW(name));
         StatusDeviceMacText().Text(mac.empty() ? hstring(L"") : AToW(mac));
     }
 

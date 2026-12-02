@@ -36,7 +36,7 @@ inline Identity identify(std::string_view name, bool samsung_codec, bool legacy_
     if (name == "Galaxy Buds2" || name == "SM-R177" ||
         name == "Galaxy Buds2 Pro" || name == "SM-R510")
         return {buds::open_vendor, false};
-    if (pnp.airpods_pro() || airpods::candidate(name)) return {airpods::open, false};
+    if (pnp.apple() || airpods::candidate(name)) return {airpods::open, false};
     return {};
 }
 } // namespace headset

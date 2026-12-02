@@ -827,6 +827,12 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
         buds_did_retry_ = false;
     }
 
+    {
+        std::lock_guard<std::mutex> guard(remote_name_mutex_);
+        remote_name_.clear();
+        remote_name_attempts_ = 0;
+        remote_name_retry_at_ = 0;
+    }
     memcpy(remote_addr_be_, addr, 6);
     has_remote_addr_ = true;
 
@@ -1317,7 +1323,7 @@ void BtStackTransport::request_media_when_due() {
     LARGE_INTEGER counter{};
     QueryPerformanceCounter(&counter);
     const uint64_t now = counter.QuadPart * 1000 / frequency;
-    const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer());
+    const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer(), selected_codec_ != AudioCodec::AAC);
     playout_stalls_.store(media_clock_.stalls());
     applied_playout_ms_.store(media_clock_.applied_buffer(), std::memory_order_relaxed);
     if (due > now) {
@@ -1341,7 +1347,7 @@ void BtStackTransport::request_media_when_due() {
         btstack_run_loop_add_timer(timer);
         return;
     }
-    if (selected_codec_ == AudioCodec::LDAC) {
+    if (selected_codec_ == AudioCodec::LDAC || selected_codec_ == AudioCodec::AAC) {
         if (const auto *link = hci_connection_for_bd_addr_and_type(remote_addr_be_, BD_ADDR_TYPE_ACL);
             link && hci_number_free_acl_slots_for_handle(link->con_handle) == 0)
             acl_credit_waits_.fetch_add(1, std::memory_order_relaxed);
@@ -1366,6 +1372,16 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
         const auto limit = std::min(buffer_size, mtu ? mtu : 679u);
         const bool aac = codec == AudioCodec::AAC;
         const bool frame_count_header = codec == AudioCodec::SBC || codec == AudioCodec::SbcXq || codec == AudioCodec::LDAC;
+        const auto queued = media_queue_count_.load();
+        // Bound latency in sample time, independently of how many RTP fragments
+        // an access unit occupies. Never enqueue a partial LATM access unit.
+        if (aac && queued && audio_timing::aac_backlog_full(timestamp, media_queue_[media_queue_tail_].timestamp, sample_rate_, playout_buffer())) {
+            const auto rejected = send_failure_count_.fetch_add(1);
+            if (rejected % 32 == 0)
+                log_negotiation("AAC queue backpressure: depth=%d MTU=%u queued_samples=%u\n", queued, mtu,
+                                timestamp - media_queue_[media_queue_tail_].timestamp);
+            return false;
+        }
         const auto count = aac ? audio_codec_config::aac_fragment_count(size, limit) : 1u;
         if (size == 0 || !count ||
             count > static_cast<uint32_t>(MEDIA_QUEUE_CAPACITY - media_queue_count_.load()) ||
@@ -1549,6 +1565,36 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             break;
         }
 
+        case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE: {
+            if (size < 9) break;
+            bd_addr_t addr;
+            hci_event_remote_name_request_complete_get_bd_addr(packet, addr);
+            const auto status = hci_event_remote_name_request_complete_get_status(packet);
+            const auto *start = hci_event_remote_name_request_complete_get_remote_name(packet);
+            const auto *end = std::find(start, start + std::min<unsigned>(size - 9, 248), char{0});
+            if (scan_name_deadline_ && scan_name_index_ < discovered_devices_.size()) {
+                auto &device = discovered_devices_[scan_name_index_];
+                if (memcmp(addr, device.address, 6) == 0) {
+                    if (!status) device.name.assign(start, end - start);
+                    scan_name_deadline_ = 0;
+                    log_negotiation("Inquiry Remote Name Complete: status=0x%02X name=%s\n", status, device.name.c_str());
+                    signal_event(inquiry_event_, true);
+                    break;
+                }
+            }
+            if (!connected_.load() || memcmp(addr, remote_addr_be_, 6) != 0) break;
+            if (!status) {
+                std::lock_guard<std::mutex> guard(remote_name_mutex_);
+                remote_name_.assign(start, end - start);
+            }
+            const auto name = remote_name();
+            log_negotiation("Remote Name Complete: status=0x%02X name=%s\n", status, name.c_str());
+            if (!headset_control() && airpods::candidate(name)) select_headset_control(airpods::open);
+            if (!headset_control() && remote_caps_.ssc && codec_policy::buds_pro_44k_profile(name))
+                select_headset_control(buds::open);
+            break;
+        }
+
         case GAP_EVENT_INQUIRY_RESULT: {
             bd_addr_t addr;
             gap_event_inquiry_result_get_bd_addr(packet, addr);
@@ -1587,8 +1633,18 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             fprintf(stderr, "BTstack: Inquiry complete (%u devices found)\n",
                     inquiry_found_count_.load());
             fflush(stderr);
-            inquiry_active_.store(false);
-            signal_event(inquiry_event_, true);
+            if (!inquiry_active_.exchange(false)) break;
+            for (size_t i = 0; i < discovered_devices_.size(); ++i) {
+                const auto &device = discovered_devices_[i];
+                if (!device.name.empty() || (device.cod & 0x1f00) != 0x0400) continue;
+                if (gap_remote_name_request(device.address, 2, 0) == 0) {
+                    scan_name_index_ = i;
+                    scan_name_deadline_ = GetTickCount64() + 2500;
+                    log_negotiation("Inquiry Remote Name Request: no EIR name\n");
+                    break;
+                }
+            }
+            if (!scan_name_deadline_) signal_event(inquiry_event_, true);
             break;
 
         case HCI_EVENT_DISCONNECTION_COMPLETE: {
@@ -2143,6 +2199,11 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     auto &self = *instance_;
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
+    if (self.scan_name_deadline_ && GetTickCount64() >= self.scan_name_deadline_) {
+        self.scan_name_deadline_ = 0;
+        self.log_negotiation("Inquiry Remote Name Request: timed out\n");
+        self.signal_event(self.inquiry_event_, true);
+    }
     if (self.buds_deadline_ && GetTickCount64() >= self.buds_deadline_) {
         if (!self.buds_status().valid) self.buds_failed(buds::Failure::StatusTimeout, 0);
         self.buds_deadline_ = 0;
@@ -2154,6 +2215,16 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         self.buds_status_.command_failed = true;
     }
     const bool connected = self.connected_.load();
+    if (connected) {
+        std::lock_guard<std::mutex> guard(self.remote_name_mutex_);
+        const auto now = GetTickCount64();
+        if (self.remote_name_.empty() && self.remote_name_attempts_ < 2 && now >= self.remote_name_retry_at_) {
+            const auto result = gap_remote_name_request(self.remote_addr_be_, 2, 0);
+            ++self.remote_name_attempts_;
+            self.remote_name_retry_at_ = now + 5000;
+            self.log_negotiation("Remote Name Request: attempt=%u rc=0x%02X\n", self.remote_name_attempts_, result);
+        }
+    }
     if (connected && self.pnp_requested_.load() && sdp_client_ready() && self.pnp_requested_.exchange(false)) {
         self.pnp_record_ = UINT16_MAX;
         self.pnp_pending_ = {};
@@ -2182,6 +2253,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         }
         self.airpods_init_step_ = 0;
         const auto rc = l2cap_create_channel(&airpods_packet, self.remote_addr_be_, airpods::psm, 1024, &self.airpods_cid_);
+        self.log_negotiation("AAP L2CAP request: PSM=0x%04X local MTU=1024 rc=0x%02X\n", airpods::psm, rc);
         if (rc)
             self.buds_failed(buds::Failure::Open, rc);
         else
@@ -2317,12 +2389,16 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
     }
 }
 
+std::string BtStackTransport::remote_name() {
+    std::lock_guard<std::mutex> guard(remote_name_mutex_);
+    return connected_.load() ? remote_name_ : std::string{};
+}
+
 headset::Pnp BtStackTransport::probe_headset_identity() {
     if (!pnp_event_ || !connected_.load()) return {};
     ResetEvent(pnp_event_);
     pnp_requested_.store(true);
     wait_for_event(pnp_event_, 750);
-    pnp_requested_.store(false);
     const auto result = pnp_result_.load();
     return {static_cast<uint16_t>(result >> 32), static_cast<uint16_t>(result >> 16), static_cast<uint16_t>(result)};
 }
@@ -2351,6 +2427,7 @@ void BtStackTransport::pnp_packet(uint8_t type, uint16_t, uint8_t *packet, uint1
         if (!sdp_event_query_complete_get_status(packet)) {
             const auto &id = self.pnp_pending_;
             self.pnp_result_.store((uint64_t{id.vendor} << 32) | (uint64_t{id.product} << 16) | id.source);
+            if (id.apple() && !self.headset_control()) self.select_headset_control(airpods::open);
             self.log_negotiation("PnP Device ID: source=%u vendor=0x%04X product=0x%04X\n", id.source, id.vendor, id.product);
         }
         SetEvent(self.pnp_event_);
@@ -2365,7 +2442,9 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
     if (!self.airpods_cid_) return;
     if (type == L2CAP_DATA_PACKET && channel == self.airpods_cid_) {
         std::lock_guard<std::mutex> guard(self.buds_mutex_);
-        if (airpods::update(packet, size, self.buds_status_) && self.airpods_command_deadline_ &&
+        const bool parsed = airpods::update(packet, size, self.buds_status_);
+        self.log_negotiation("AAP RX: opcode=0x%02X bytes=%u parsed=%d\n", size > 4 ? packet[4] : 0, size, parsed);
+        if (parsed && self.airpods_command_deadline_ &&
             size >= 8 && packet[4] == 9 && packet[6] == self.airpods_command_id_ && packet[7] == self.airpods_command_value_) {
             self.airpods_command_deadline_ = 0;
             self.buds_status_.command_pending = false;
@@ -2379,6 +2458,7 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
     case L2CAP_EVENT_CHANNEL_OPENED: {
         if (l2cap_event_channel_opened_get_local_cid(packet) != cid) break;
         const auto status = l2cap_event_channel_opened_get_status(packet);
+        self.log_negotiation("AAP L2CAP opened: status=0x%02X cid=0x%04X\n", status, cid);
         if (!status)
             l2cap_request_can_send_now_event(cid);
         else {
@@ -2402,6 +2482,7 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
             const auto step = self.airpods_init_step_++;
             const auto result = step == 0 ? send(airpods::handshake) : step == 1 ? send(airpods::features)
                                                                                  : send(airpods::notifications);
+            self.log_negotiation("AAP init: step=%u rc=0x%02X\n", step + 1, result);
             if (result)
                 self.buds_failed(buds::Failure::Open, result);
             else if (self.airpods_init_step_ < 3)

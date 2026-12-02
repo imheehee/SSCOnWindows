@@ -139,3 +139,13 @@ TEST_CASE("Playout buffer changes gradually for each queued timestamp") {
     CHECK(clock.due(960, 48000, 1008, 50) == 1060);
     CHECK(clock.applied_buffer() == 40);
 }
+
+TEST_CASE("AAC deadline survives a blocked link and backlog is bounded in samples") {
+    audio_timing::MediaClock clock;
+    CHECK(clock.due(0, 48000, 100, 40, false) == 140);
+    CHECK(clock.due(1024, 48000, 300, 40, false) == 161);
+    CHECK(clock.due(2048, 48000, 301, 40, false) == 182);
+    CHECK_FALSE(audio_timing::aac_backlog_full(5 * 1024, 0, 48000, 40));
+    CHECK(audio_timing::aac_backlog_full(6 * 1024, 0, 48000, 40));
+    CHECK(audio_timing::aac_backlog_full(6 * 1024 - 100, UINT32_MAX - 99, 44100, 40));
+}
