@@ -150,6 +150,8 @@ namespace winrt::A2DPWBWinUI::implementation
         unsigned startupRetries_ = 0;
         bool startupConnecting_ = false;
         bool userDisconnected_ = false;
+        bool releasingSession_ = false;
+        std::string queuedReconnectAddress_, queuedReconnectName_;
         uint64_t adapterProbeAt_ = 0;
         bool a760ReplugPending_ = false;
         std::string trayFormat_;

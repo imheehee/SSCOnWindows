@@ -1072,6 +1072,12 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
         if (!service_ || a760Busy_ || sscBusy_) return;
+        if (releasingSession_) {
+            queuedReconnectAddress_ = hasSelectedDevice_ ? selectedDevice_.addr_str : startingProfile_.device_address;
+            queuedReconnectName_ = hasSelectedDevice_ ? selectedDevice_.name : startingProfile_.device_name;
+            ConnectButton().IsEnabled(false);
+            return;
+        }
         if (service_->state() == A2dpService::State::Connecting || service_->state() == A2dpService::State::Reconnecting) {
             ConnectButton().IsEnabled(false);
             StopStream();
@@ -1589,6 +1595,9 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!service_ || applyingAudioSettings_) return;
         startupConnecting_ = false;
         userDisconnected_ = true;
+        releasingSession_ = true;
+        queuedReconnectAddress_.clear();
+        queuedReconnectName_.clear();
         UpdateIncomingPermission();
         if (audioSettingsTimer_) audioSettingsTimer_.Stop();
         pendingAudioSettings_ = false;
@@ -1641,6 +1650,12 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!service_) return;
         if (settings_.last_device_mac.empty()) {
             AppendLog(LogTag::Warn, "No previous device. Connect once via Scan/Direct Connect first.");
+            return;
+        }
+        if (releasingSession_) {
+            queuedReconnectAddress_ = settings_.last_device_mac;
+            queuedReconnectName_ = settings_.last_device_name;
+            ConnectButton().IsEnabled(false);
             return;
         }
         userDisconnected_ = false;
@@ -3038,6 +3053,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         trayState_ = state;
         if (state == A2dpService::State::Streaming) {
+            releasingSession_ = false;
             startupConnecting_ = false;
             startupRetries_ = 0;
             if (startupTimer_) startupTimer_.Stop();
@@ -3053,16 +3069,26 @@ namespace winrt::A2DPWBWinUI::implementation
 
         switch (state) {
         case A2dpService::State::Idle:
+            releasingSession_ = false;
             SetStreamingUi(false);
             RefreshDeviceList();
             ConnectButton().IsEnabled(hasSelectedDevice_);
             ScanButton().IsEnabled(true);
+            if (!queuedReconnectAddress_.empty()) {
+                const auto address = std::exchange(queuedReconnectAddress_, {});
+                const auto name = std::exchange(queuedReconnectName_, {});
+                userDisconnected_ = false;
+                startupRetries_ = 0;
+                LoadDeviceAudio(address);
+                StartStream(address, name, UiText("Queued reconnect", "예약된 재연결"));
+            }
             break;
         case A2dpService::State::Connecting:
             ScanButton().IsEnabled(false);
-            ConnectButton().Content(box_value(text == "status.disconnecting" ? UiText(L"Disconnecting…", L"연결 해제 중…")
+            ConnectButton().Content(box_value(text == "status.disconnecting" ? UiText(L"Reconnect after disconnect", L"해제 후 다시 연결")
                                                                             : UiText(L"Cancel", L"연결 취소")));
-            ConnectButton().IsEnabled(text != "status.disconnecting");
+            ConnectButton().IsEnabled(text != "status.disconnecting" ||
+                (releasingSession_ && queuedReconnectAddress_.empty() && !startingProfile_.device_address.empty()));
             DirectConnectButton().IsEnabled(false);
             break;
         case A2dpService::State::Streaming:
