@@ -2186,6 +2186,12 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
             fprintf(stderr, "BTstack: AVRCP connection failed (0x%02x)\n", status);
             break;
         }
+        bd_addr_t peer;
+        avrcp_subevent_connection_established_get_bd_addr(packet, peer);
+        if (!connected_.load() || memcmp(peer, remote_addr_be_, 6) != 0 || (avrcp_cid_ && avrcp_cid_ != cid)) {
+            avrcp_disconnect(cid);
+            break;
+        }
         avrcp_cid_ = cid;
         fprintf(stderr, "BTstack: AVRCP connected (cid=0x%04x)\n", cid);
 
@@ -2196,6 +2202,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
     }
 
     case AVRCP_SUBEVENT_CONNECTION_RELEASED:
+        if (avrcp_subevent_connection_released_get_avrcp_cid(packet) != avrcp_cid_) break;
         fprintf(stderr, "BTstack: AVRCP disconnected (cid=0x%04x)\n",
                 avrcp_subevent_connection_released_get_avrcp_cid(packet));
         avrcp_cid_ = 0;
@@ -2203,6 +2210,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         break;
 
     case AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED: {
+        if (!avrcp_cid_ || avrcp_subevent_notification_volume_changed_get_avrcp_cid(packet) != avrcp_cid_) break;
         uint8_t vol = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
         fprintf(stderr, "BTstack: AVRCP volume changed to %u (%u%%)\n",
                 vol, vol * 100 / 127);
@@ -2217,6 +2225,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
     }
 
     case AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE: {
+        if (!avrcp_cid_ || avrcp_subevent_set_absolute_volume_response_get_avrcp_cid(packet) != avrcp_cid_) break;
         uint8_t vol = avrcp_subevent_set_absolute_volume_response_get_absolute_volume(packet);
         fprintf(stderr, "BTstack: AVRCP absolute volume confirmed: %u (%u%%)\n",
                 vol, vol * 100 / 127);
