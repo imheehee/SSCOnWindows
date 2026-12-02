@@ -875,80 +875,81 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
         addr[i] = remote_addr[5 - i];
     }
 
-    // A receiver may have opened signaling while the UI was idle. Adopt it
-    // only for the same selected address and run the normal source negotiation.
-    bool adopt = false;
+    // Close a previous session unless this worker can adopt the receiver's
+    // signaling. Check again after disconnect in case the receiver won the race.
     {
-        std::lock_guard<std::mutex> guard(peer_mutex_);
-        adopt = incoming_pending_ && a2dp_cid_.load() && memcmp(remote_addr_be_, addr, 6) == 0;
-        if (adopt) incoming_pending_ = false;
+        std::unique_lock<std::mutex> lock(peer_mutex_);
+        const auto can_adopt = [&] {
+            return incoming_pending_ && a2dp_cid_.load() && memcmp(remote_addr_be_, addr, 6) == 0;
+        };
+        if (a2dp_cid_.load() && !can_adopt()) {
+            lock.unlock();
+            if (!disconnect()) return false;
+            lock.lock();
+        }
+        if (can_adopt()) {
+            incoming_pending_ = false;
+            standby_acl_ready_at_ = 0;
+            lock.unlock();
+            log_negotiation("Session adopted receiver-initiated AVDTP signaling: handle=0x%04X CID=%u\n",
+                            session_acl_handle_.load(), a2dp_cid_.load());
+            const bool ready = connected_.load() || wait_for_event(connect_event_, CONNECT_TIMEOUT_MS);
+            if (ready && connect_result_.load()) return true;
+            disconnect();
+            return false;
+        }
+        if (a2dp_cid_.load()) return false;
         if (memcmp(standby_peer_.data(), addr, 6) == 0) standby_acl_ready_at_ = 0;
-    }
-    if (adopt) {
-        log_negotiation("Session adopted receiver-initiated AVDTP signaling: handle=0x%04X CID=%u\n",
-                        session_acl_handle_.load(), a2dp_cid_.load());
-        const bool ready = connected_.load() || wait_for_event(connect_event_, CONNECT_TIMEOUT_MS);
-        if (ready && connect_result_.load()) return true;
-        disconnect();
-        return false;
-    }
-    if (!disconnect()) return false;
 
-    pnp_requested_.store(false);
-    pnp_epoch_.fetch_add(1);
-    pnp_result_.store(0);
-    /* Store address for reconnection and invalidate controls for another peer. */
-    if (!has_remote_addr_ || memcmp(remote_addr_be_, addr, sizeof(addr)) != 0) {
-        headset_control_.store(0);
-        aap_pro_family_.store(false);
-        buds_did_retry_ = false;
-    }
+        pnp_requested_.store(false);
+        pnp_epoch_.fetch_add(1);
+        pnp_result_.store(0);
+        if (!has_remote_addr_ || memcmp(remote_addr_be_, addr, sizeof(addr)) != 0) {
+            headset_control_.store(0);
+            aap_pro_family_.store(false);
+            buds_did_retry_ = false;
+        }
+        {
+            std::lock_guard<std::mutex> guard(remote_name_mutex_);
+            remote_name_.clear();
+            remote_name_attempts_ = 0;
+            remote_name_retry_at_ = 0;
+        }
 
-    {
-        std::lock_guard<std::mutex> guard(remote_name_mutex_);
-        remote_name_.clear();
-        remote_name_attempts_ = 0;
-        remote_name_retry_at_ = 0;
-    }
-    {
-        std::lock_guard<std::mutex> guard(peer_mutex_);
+        remote_caps_ = {};
+        session_acl_handle_.store(HCI_CON_HANDLE_INVALID);
+        disconnect_reason_.store(0);
+        signaling_released_at_.store(0);
+        disconnect_occurred_.store(false);
+        ResetEvent(static_cast<HANDLE>(connect_event_));
+        connect_result_.store(false);
+        signaling_failure_.store(0);
+        preflight_failure_.store(nullptr);
+        ResetEvent(static_cast<HANDLE>(stream_event_));
+        stream_result_.store(false);
+
         memcpy(remote_addr_be_, addr, 6);
         has_remote_addr_ = true;
         incoming_pending_ = false;
         outgoing_pending_ = true;
         connection_tick_ = GetTickCount64();
+        if (authenticate_first) security_stage_.store(SecurityStage::OpenAcl);
     }
     log_negotiation("Session outgoing A2DP request: peer=%02X:%02X:%02X:%02X:%02X:%02X security-first=%d tick=%llu\n",
                     addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], authenticate_first,
                     static_cast<unsigned long long>(connection_tick_.load()));
 
-    /* Reset remote capabilities */
-    remote_caps_ = {};
-    session_acl_handle_.store(HCI_CON_HANDLE_INVALID);
-    disconnect_reason_.store(0);
-    signaling_released_at_.store(0);
-    disconnect_occurred_.store(false);
-
-    /* Clear stale events from any previous attempt */
-    ResetEvent(static_cast<HANDLE>(connect_event_));
-    connect_result_.store(false);
-    signaling_failure_.store(0);
-    preflight_failure_.store(nullptr);
-    ResetEvent(static_cast<HANDLE>(stream_event_));
-    stream_result_.store(false);
-
-    fprintf(stderr, "BTstack: Connecting to %02X:%02X:%02X:%02X:%02X:%02X...\n",
-            addr[0], addr[1], addr[2], addr[3], addr[4], addr[5]);
-
-    if (authenticate_first) {
-        security_stage_.store(SecurityStage::OpenAcl);
-    } else {
+    if (!authenticate_first) {
         /* Dispatch a2dp_source_establish_stream to BTstack thread */
         RunLoopRequest req = {};
         req.done_event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
         memcpy(req.addr, addr, 6);
         req.reg.callback = [](void *ctx) {
             auto *r = static_cast<RunLoopRequest *>(ctx);
+            if (instance_->a2dp_cid_.load()) {
+                SetEvent(r->done_event);
+                return;
+            }
             uint16_t cid = 0;
             r->u8_result = a2dp_source_establish_stream(r->addr, &cid);
             if (r->u8_result == ERROR_CODE_SUCCESS && cid) instance_->a2dp_cid_.store(cid);

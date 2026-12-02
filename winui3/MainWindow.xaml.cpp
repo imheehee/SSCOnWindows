@@ -623,7 +623,9 @@ namespace winrt::A2DPWBWinUI::implementation
                 }
                 captured->AppendLog(LogTag::Data, "UI active BTstack stream: peer=" +
                     captured->startingProfile_.device_address + " codec=" + info.codec +
+                    " negotiated_hz=" + std::to_string(info.negotiated_rate) +
                     " input_bits=" + std::to_string(info.pcm_input_bits) +
+                    " encoder_kbps=" + std::to_string(info.bitrate_kbps) +
                     " session=" + std::to_string(generation));
                 captured->trayFormat_ = info.codec + " " + std::to_string(info.negotiated_rate) + " Hz " +
                     std::to_string(info.bitrate_kbps) + " kbps";
