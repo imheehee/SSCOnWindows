@@ -94,11 +94,15 @@ public:
         }
         auto target = base_ms_ + samples_ * 1000 / rate;
         // After an actual stall, restart the schedule without a catch-up burst.
-        if (rebase_after_stall && now > target + buffer_ms) {
+        const bool overdue = now > target + buffer_ms;
+        if (overdue && rebase_after_stall) {
             base_ms_ += now - target;
             target = now;
             ++stalls_;
+        } else if (overdue && !was_overdue_) {
+            ++stalls_;
         }
+        was_overdue_ = overdue;
         return target;
     }
 
@@ -118,6 +122,7 @@ private:
     uint32_t previous_timestamp_ = 0;
     uint32_t buffer_ms_ = 0;
     bool started_ = false;
+    bool was_overdue_ = false;
 };
 
 // Each input frame produces exactly two output frames across callback boundaries.

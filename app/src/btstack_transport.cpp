@@ -1353,6 +1353,7 @@ void BtStackTransport::request_media_when_due() {
             acl_credit_waits_.fetch_add(1, std::memory_order_relaxed);
     }
     media_can_send_pending_ = true;
+    media_can_send_requested_at_ = GetTickCount64();
     a2dp_source_stream_endpoint_request_can_send_now(a2dp_cid_, local_seid_);
 }
 
@@ -1893,6 +1894,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
+        if (size < 6 || a2dp_subevent_streaming_can_send_media_packet_now_get_a2dp_cid(packet) != a2dp_cid_.load() ||
+            a2dp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet) != local_seid_) break;
         media_can_send_pending_ = false;
         if (!streaming_.load() || !a2dp_cid_) break;
         /* Dequeue one media packet, then send it OUTSIDE the lock
@@ -2204,6 +2207,18 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     auto &self = *instance_;
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
+    if (self.streaming_.load() && self.media_queue_count_.load() && self.selected_codec_ == AudioCodec::AAC &&
+        self.media_can_send_pending_ && GetTickCount64() - self.media_can_send_requested_at_ >= 300) {
+        const auto *link = hci_connection_for_bd_addr_and_type(self.remote_addr_be_, BD_ADDR_TYPE_ACL);
+        const auto credits = link ? hci_number_free_acl_slots_for_handle(link->con_handle) : 0;
+        if (!self.sent_rtp_bytes_.load())
+            self.log_negotiation("AAC awaiting CAN_SEND_NOW: depth=%d MTU=%u ACL credits=%d\n",
+                                 self.media_queue_count_.load(), self.get_media_mtu(), credits);
+        // This is a level request in BTstack. Re-arm the same endpoint,
+        // without dequeuing media or bypassing L2CAP's credit check.
+        self.media_can_send_pending_ = false;
+        self.request_media_when_due();
+    }
     if (self.scan_name_deadline_ && GetTickCount64() >= self.scan_name_deadline_) {
         self.scan_name_deadline_ = 0;
         self.log_negotiation("Inquiry Remote Name Request: timed out\n");
