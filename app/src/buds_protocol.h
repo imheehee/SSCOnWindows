@@ -65,6 +65,8 @@ struct Status {
     unsigned error = 0;
     bool connecting = false;
     bool apple = false;
+    bool control_initialized = false;
+    uint64_t channel_open_tick = 0, noise_ready_tick = 0;
     bool adaptive = false;
     Model model = Model::Unknown;
     std::array<bool, 3> charging{};

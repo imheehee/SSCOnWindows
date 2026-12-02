@@ -134,3 +134,28 @@ TEST_CASE("Bluetooth signaling admits the selected peer and rejects stale sessio
     CHECK(current_generation(10, 10));
     CHECK_FALSE(current_generation(11, 10));
 }
+
+TEST_CASE("Explicit or power-off ACL disconnects wait for the saved headset") {
+    for (const uint8_t reason : {0x13, 0x15, 0x16})
+        CHECK(connection_session::wait_after_disconnect(reason));
+    for (const uint8_t reason : {0x00, 0x08, 0x22})
+        CHECK_FALSE(connection_session::wait_after_disconnect(reason));
+}
+
+TEST_CASE("AAP noise controls wait for initialization and real capability evidence") {
+    buds::Status state;
+    state.apple = true;
+    state.model = buds::Model::AirPodsPro3;
+    CHECK_FALSE(airpods::can_control_noise(state));
+    const uint8_t battery[]{4, 0, 4, 0, 4, 0, 2, 4, 0, 77, 1, 0, 8, 0, 91, 4, 0};
+    REQUIRE(airpods::update(battery, sizeof(battery), state));
+    CHECK_FALSE(airpods::can_control_noise(state));
+    state.control_initialized = true;
+    CHECK(airpods::can_control_noise(state));
+    CHECK(state.noise_mode == -1);
+    state.model = buds::Model::Unknown;
+    CHECK_FALSE(airpods::can_control_noise(state));
+    const auto active_mode = airpods::setting(airpods::listening_mode, 2);
+    REQUIRE(airpods::update(active_mode.data(), active_mode.size(), state));
+    CHECK(airpods::can_control_noise(state));
+}

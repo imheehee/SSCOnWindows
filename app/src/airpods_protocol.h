@@ -14,6 +14,11 @@ inline constexpr uint8_t notifications[] = {4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xf
 inline constexpr uint32_t open = 0x10002;
 inline constexpr uint8_t ear_detection = 0x0a, personalized_volume = 0x26;
 inline constexpr uint8_t listening_mode = 0x0d, conversation = 0x28, allow_noise_off = 0x34;
+inline bool can_control_noise(const buds::Status &state) {
+    return state.apple && state.valid && state.control_initialized &&
+           (state.noise_mode >= 0 || state.model != buds::Model::Unknown);
+}
+
 inline bool can_set_optional(const buds::Status &state) {
     return state.apple && state.valid && state.model != buds::Model::Unknown;
 }

@@ -155,6 +155,10 @@ public:
     void set_ldac_quality(int index);
     uint32_t set_playout_buffer(uint32_t ms);
     buds::Status buds_status();
+    void set_headset_status_callback(std::function<void()> cb);
+    bool can_step_device_volume(bool up);
+    void step_device_volume(bool up);
+    void log_device_control_ui(uint64_t ready_tick);
     unsigned headset_control();
     std::string connected_device_name();
     void request_buds(unsigned command);
@@ -284,6 +288,7 @@ private:
     ScanCompleteCallback scan_complete_cb_;
     StatsCallback stats_cb_;
     VolumeChangedCallback volume_cb_;
+    std::function<void()> headset_status_cb_;
     std::mutex cb_mutex_;
     std::mutex ssc_error_mutex_;
     std::string ssc_error_;

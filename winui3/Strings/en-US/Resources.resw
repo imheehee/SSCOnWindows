@@ -55,10 +55,10 @@
     <value>Device</value>
   </data>
   <data name="ConnectedDevice.Text" xml:space="preserve">
-    <value>Connected device</value>
+    <value>Saved and discovered devices</value>
   </data>
   <data name="DeviceListView.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
-    <value>Nearby Bluetooth audio devices</value>
+    <value>Saved and discovered devices</value>
   </data>
   <data name="DeviceListView.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>Pick a device, then press Connect</value>

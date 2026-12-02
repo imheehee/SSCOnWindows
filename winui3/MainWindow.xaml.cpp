@@ -320,6 +320,11 @@ namespace
                 UiText("No device connected yet.", "연결된 장치가 없습니다."),
                 UiText("Press 'Scan Devices' to look for headsets, or 'Direct Connect' if you know the address.", "장치 검색으로 헤드셋을 찾거나 주소로 연결하세요."),
                 kGlyphInfo, Tone::Info } },
+            { "status.waiting_saved_device",
+              { UiText("Waiting for the headset", "저장된 기기 대기 중"),
+                UiText("A760 is listening for the saved device to reconnect.", "A760에서 저장된 기기의 재연결을 기다립니다."),
+                UiText("Open the case or turn on the receiver. You can also select the device and press Connect.", "케이스를 열거나 수신기 전원을 켜세요. 기기를 선택하고 직접 연결할 수도 있습니다."),
+                kGlyphInfo, Tone::Info } },
             { "status.initializing",
               { UiText("Starting up", "시작 중"),
                 UiText("Bringing up the Bluetooth stack.", "Bluetooth 스택을 시작하고 있습니다."),
@@ -562,7 +567,8 @@ namespace winrt::A2DPWBWinUI::implementation
         });
         const auto adjustRemote = [this](int delta) {
             const int reported = service_->reported_device_volume();
-            if (reported <= 127) service_->set_device_volume(std::clamp(reported + delta, 0, 127) / 127.f);
+            if (service_->can_step_device_volume(delta > 0)) service_->step_device_volume(delta > 0);
+            else if (reported <= 127) service_->set_device_volume(std::clamp(reported + delta, 0, 127) / 127.f);
         };
         RemoteVolumeDown().Click([adjustRemote](auto const&, auto const&) { adjustRemote(-5); });
         RemoteVolumeUp().Click([adjustRemote](auto const&, auto const&) { adjustRemote(5); });
@@ -590,6 +596,15 @@ namespace winrt::A2DPWBWinUI::implementation
                 if (auto captured = weak.get(); captured && !captured->trayExit_ &&
                     connection_session::current_generation(captured->service_->connection_generation(), generation) &&
                     state == captured->service_->state()) captured->UpdateUI(state, text);
+            });
+        });
+
+        service_->set_headset_status_callback([weak = get_weak(), queue = dispatcher_, service = service_.get()] {
+            const auto generation = service->connection_generation();
+            queue.TryEnqueue([weak, generation] {
+                if (auto self = weak.get(); self && !self->trayExit_ &&
+                    connection_session::current_generation(self->service_->connection_generation(), generation) &&
+                    self->refreshDeviceControls_) self->refreshDeviceControls_();
             });
         });
 
@@ -675,11 +690,15 @@ namespace winrt::A2DPWBWinUI::implementation
                         captured->VolumeBoostText().Text(label);
                     }
                     const auto reported = captured->service_->reported_device_volume();
-                    captured->RemoteVolumeDown().IsEnabled(reported <= 127);
-                    captured->RemoteVolumeUp().IsEnabled(reported <= 127);
+                    const bool step_down = captured->service_->can_step_device_volume(false);
+                    const bool step_up = captured->service_->can_step_device_volume(true);
+                    captured->RemoteVolumeDown().IsEnabled(reported <= 127 || step_down);
+                    captured->RemoteVolumeUp().IsEnabled(reported <= 127 || step_up);
                     captured->RemoteVolumeText().Text(reported <= 127
                         ? std::wstring(UiText(L"Device volume · ", L"기기 볼륨 · ")) + std::to_wstring((reported * 100 + 63) / 127) + L"%"
-                        : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
+                        : (step_down || step_up)
+                            ? UiText(L"Device volume · relative control", L"기기 볼륨 · 상대 조절")
+                            : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
                     auto name = captured->service_->connected_device_name();
                     if (!name.empty() && name != captured->settings_.last_device_name) {
                         captured->service_->save_device(captured->settings_.last_device_mac.c_str(), name);
@@ -1038,11 +1057,13 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!service_->bluetooth_busy()) startupConnecting_ = false;
     }
 
-    bool MainWindow::ScheduleStartupRetry()
+    bool MainWindow::ScheduleStartupRetry(bool waitingForWake)
     {
         if (startupRetries_ >= 3 || !settings_.auto_connect_on_start || userDisconnected_ || trayExit_) return false;
         constexpr int retry_seconds[]{5, 15, 30};
-        const auto delay = retry_seconds[startupRetries_++];
+        constexpr int wake_retry_seconds[]{10, 30, 90};
+        const auto delay = (waitingForWake ? wake_retry_seconds : retry_seconds)[startupRetries_++];
+        startupWaitingForWake_ = waitingForWake;
         if (startupTimer_) startupTimer_.Stop();
         startupTimer_ = dispatcher_.CreateTimer();
         startupTimer_.IsRepeating(false);
@@ -1061,8 +1082,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         AppendLog(UiText("Scanning for Bluetooth audio devices (about 8 seconds)…", "Bluetooth 오디오 장치를 검색하고 있습니다. 약 8초 걸립니다."));
         ScanButton().IsEnabled(false);
-        DeviceListView().Items().Clear();
-        hasSelectedDevice_ = false;
+        RefreshDeviceList();
         ConnectButton().IsEnabled(false);
 
         service_->start_scan();
@@ -2281,7 +2301,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const wchar_t* noiseNames[] = {UiText(L"Off", L"끄기"), L"ANC", UiText(L"Ambient", L"주변 소리"), UiText(L"Adaptive", L"적응형")};
         auto eqButtons = makeChoices(eqNames, buds::equalizer, 6, UiText(L"Buds sound preset", L"버즈 순정 EQ"));
         auto noiseButtons = makeChoices(noiseNames, buds::noise, 4, UiText(L"Noise control", L"소음 제어"));
-        ToggleSwitch touchLock, conversation, earDetection, personalizedVolume;
+        ToggleSwitch touchLock, conversation;
         const auto setupSwitch = [&](auto control) {
             control.OnContent(box_value(UiText(L"On", L"켜짐")));
             control.OffContent(box_value(UiText(L"Off", L"꺼짐")));
@@ -2290,16 +2310,6 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         setupSwitch(touchLock);
         setupSwitch(conversation);
-        setupSwitch(earDetection);
-        setupSwitch(personalizedVolume);
-        earDetection.Header(box_value(UiText(L"Automatic ear detection", L"자동 착용 감지")));
-        personalizedVolume.Header(box_value(UiText(L"Personalized volume", L"개인 맞춤형 음량")));
-        auto earsEvent = earDetection.Toggled([&](auto const&, auto const&) {
-            if (!applying) apply(airpods::ear_detection, earDetection.IsOn());
-        });
-        auto volumeEvent = personalizedVolume.Toggled([&](auto const&, auto const&) {
-            if (!applying) apply(airpods::personalized_volume, personalizedVolume.IsOn());
-        });
         auto touchEvent = touchLock.Toggled([&](auto const&, auto const&) {
             if (!applying && service_->buds_status().touch >= 0) apply(buds::touch_lock, touchLock.IsOn());
         });
@@ -2307,7 +2317,7 @@ namespace winrt::A2DPWBWinUI::implementation
             if (!applying) apply(buds::conversation, conversation.IsOn());
         });
         unsigned drawnRate = activeEncodedRate_;
-        const auto refresh = [&] {
+        const auto refreshMeters = [&] {
             if (drawnRate != activeEncodedRate_) {
                 drawnRate = activeEncodedRate_;
                 update();
@@ -2322,6 +2332,9 @@ namespace winrt::A2DPWBWinUI::implementation
                     ? std::wstring(UiText(L"Clipping detected · ", L"클리핑 감지 · ")) + meterLabel
                     : std::wstring(meterLabel));
             } else clipStatus.Text(UiText(L"Peak reduction — · Clipping —", L"피크 감쇄 — · 클리핑 —"));
+        };
+        uint64_t loggedNoiseReady = 0;
+        const auto refresh = [&] {
             if (address != settings_.last_device_mac) {
                 address = settings_.last_device_mac;
                 loadDevice();
@@ -2342,7 +2355,6 @@ namespace winrt::A2DPWBWinUI::implementation
                 state.touch = galaxy ? 0 : -1;
                 state.adaptive = apple;
                 state.wear = {0, 1};
-                state.ear_detection = state.personalized_volume = apple ? 1 : -1;
                 state.model = demo == 4 ? buds::Model::AirPodsPro3 : buds::Model::AirPodsPro2UsbC;
             }
             const bool connected = demo ? demo != 6 : eligible() || isStreaming_;
@@ -2360,9 +2372,7 @@ namespace winrt::A2DPWBWinUI::implementation
             for (size_t i = 0; i < noiseButtons.size(); ++i)
                 noiseButtons[i].Visibility((galaxy && i < 3) || (apple && (i < 3 || state.adaptive || airpods::can_set_optional(state))) ? Visibility::Visible : Visibility::Collapsed);
             touchLock.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
-            conversation.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
-            earDetection.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
-            personalizedVolume.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
+            conversation.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
             model.Text(!name.empty() ? name : hstring(connected ? UiText(L"Connected Bluetooth device", L"연결된 Bluetooth 기기")
                                                                  : UiText(L"No headset connected", L"연결된 이어폰이 없습니다")));
             const auto wear = [](int value) {
@@ -2425,21 +2435,28 @@ namespace winrt::A2DPWBWinUI::implementation
             };
             highlight(eqButtons, state.eq);
             highlight(noiseButtons, state.noise_mode);
-            if (apple && state.allow_noise_off == 0) {
-                noiseButtons[0].IsEnabled(false);
-                ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(L"Off is disabled on the AirPods", L"AirPods에서 소음 제어 끄기를 허용하지 않았습니다")));
-            } else ToolTipService::SetToolTip(noiseButtons[0], nullptr);
+            if (apple) {
+                const bool ready = !demo && !state.command_pending && airpods::can_control_noise(state);
+                const bool off = state.allow_noise_off == 1 || state.noise_mode == 0;
+                noiseButtons[0].IsEnabled(ready && off);
+                noiseButtons[1].IsEnabled(ready);
+                noiseButtons[2].IsEnabled(ready);
+                noiseButtons[3].IsEnabled(ready && (state.adaptive || airpods::can_set_optional(state)));
+                if (!off) ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(
+                    L"Off requires permission reported by the AirPods", L"AirPods에서 소음 제어 끄기 허용 상태를 확인해야 합니다")));
+                else ToolTipService::SetToolTip(noiseButtons[0], nullptr);
+                if (ready && state.noise_ready_tick && loggedNoiseReady != state.noise_ready_tick) {
+                    loggedNoiseReady = state.noise_ready_tick;
+                    service_->log_device_control_ui(loggedNoiseReady);
+                }
+            } else {
+                ToolTipService::SetToolTip(noiseButtons[0], nullptr);
+            }
             applying = true;
             touchLock.Header(box_value(state.touch < 0 ? UiText(L"Touch lock · unknown", L"터치 잠금 · 미조회") : UiText(L"Touch lock", L"터치 잠금")));
             conversation.Header(box_value(state.detect < 0 ? UiText(L"Conversation · unknown", L"대화 감지 · 미조회") : UiText(L"Conversation", L"대화 감지")));
             touchLock.IsEnabled(!demo && state.valid && state.touch >= 0);
-            conversation.IsEnabled(!demo && !state.command_pending && state.valid && (state.detect >= 0 || airpods::can_set_optional(state)));
-            earDetection.IsEnabled(!demo && !state.command_pending && state.valid && (state.ear_detection >= 0 || airpods::can_set_optional(state)));
-            personalizedVolume.IsEnabled(!demo && !state.command_pending && state.valid && (state.personalized_volume >= 0 || airpods::can_set_optional(state)));
-            earDetection.IsOn(state.ear_detection == 1);
-            earDetection.OffContent(box_value(state.ear_detection < 0 ? L"—" : UiText(L"Off", L"꺼짐")));
-            personalizedVolume.IsOn(state.personalized_volume == 1);
-            personalizedVolume.OffContent(box_value(state.personalized_volume < 0 ? L"—" : UiText(L"Off", L"꺼짐")));
+            conversation.IsEnabled(!demo && state.valid && state.detect >= 0);
             if (state.touch >= 0) touchLock.IsOn(state.touch == 1);
             if (state.detect >= 0) conversation.IsOn(state.detect == 1);
             touchLock.Opacity(state.touch < 0 ? 0.55 : 1.);
@@ -2452,10 +2469,10 @@ namespace winrt::A2DPWBWinUI::implementation
         };
         auto timer = dispatcher_.CreateTimer();
         timer.Interval(std::chrono::milliseconds(500));
-        auto subscription = timer.Tick(guard("EQ status refresh", [&](auto const&, auto const&) { refresh(); }));
+        auto subscription = timer.Tick(guard("EQ meter refresh", [&](auto const&, auto const&) { refreshMeters(); }));
         auto previewEvent = preview.SelectionChanged(guard("Device preview", [&](auto const&, auto const&) { refresh(); }));
+        refreshMeters();
         refresh();
-
 
         winrt::handle closed{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
         if (!closed) winrt::throw_last_error();
@@ -2463,6 +2480,7 @@ namespace winrt::A2DPWBWinUI::implementation
             try {
                 timer.Stop();
                 if (auto self = weak.get()) {
+                    self->refreshDeviceControls_ = {};
                     self->equalizerWindow_ = nullptr;
                     self->settings_.save();
                 }
@@ -2481,9 +2499,14 @@ namespace winrt::A2DPWBWinUI::implementation
         panel.Content(back);
         equalizerWindow_ = panel;
         try {
+            refreshDeviceControls_ = [&refresh] {
+                try { refresh(); }
+                catch (...) { eq_diagnostics::current_exception("EQ device status refresh"); }
+            };
             panel.Activate();
             eq_diagnostics::log("EQ activated");
         } catch (...) {
+            refreshDeviceControls_ = {};
             equalizerWindow_ = nullptr;
             timer.Stop();
             panel.Closed(closeEvent);
@@ -2501,8 +2524,6 @@ namespace winrt::A2DPWBWinUI::implementation
         presets.SelectionChanged(presetEvent);
         touchLock.Toggled(touchEvent);
         conversation.Toggled(conversationEvent);
-        earDetection.Toggled(earsEvent);
-        personalizedVolume.Toggled(volumeEvent);
         preview.SelectionChanged(previewEvent);
         for (const auto& [control, event] : buttons) control.Click(event);
         for (const auto& [control, event] : choiceEvents) control.Click(event);
@@ -3056,11 +3077,16 @@ namespace winrt::A2DPWBWinUI::implementation
             releasingSession_ = false;
             startupConnecting_ = false;
             startupRetries_ = 0;
+            startupWaitingForWake_ = false;
             if (startupTimer_) startupTimer_.Stop();
+        }
+        if (state == A2dpService::State::Idle && text == "status.waiting_saved_device") {
+            startupConnecting_ = false;
+            ScheduleStartupRetry(true);
         }
         if (state == A2dpService::State::Error && startupConnecting_) {
             startupConnecting_ = false;
-            if (ScheduleStartupRetry()) {
+            if (ScheduleStartupRetry(startupWaitingForWake_)) {
                 AppendLog(LogTag::Warn, UiText("A saved-device connection retry was scheduled.", "저장된 장치의 자동 연결 재시도를 예약했습니다."));
             }
         }
@@ -3156,6 +3182,7 @@ namespace winrt::A2DPWBWinUI::implementation
             audioApplyTick_ = 0;
             ReconnectSettingsText().Text(UiText(L"Previous settings could not be restored.", L"이전 설정을 복구할 수 없습니다."));
         }
+        if (refreshDeviceControls_) refreshDeviceControls_();
         AppendLog(LogTag::Data, "[State] " + text);
     }
 

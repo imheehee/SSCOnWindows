@@ -140,7 +140,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <TextBlock x:Uid="ConnectedDevice" Text="Connected device" Style="{StaticResource SectionLabelTextStyle}" />
+                    <TextBlock x:Uid="ConnectedDevice" Text="Saved and discovered devices" Style="{StaticResource SectionLabelTextStyle}" />
 
                     <ListView x:Uid="DeviceListView" x:Name="DeviceListView" Grid.Row="1" MinHeight="96" MaxHeight="280"
                               SelectionChanged="OnDeviceSelectionChanged"

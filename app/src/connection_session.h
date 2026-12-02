@@ -21,6 +21,12 @@ constexpr bool accepts_media_event(uint16_t active_cid, uint8_t active_seid, uin
     return active_cid && active_seid && active_cid == cid && active_seid == seid;
 }
 
+// AVDTP release has no power state; only the active ACL's HCI reason
+// can justify skipping immediate retries.
+constexpr bool wait_after_disconnect(uint8_t reason) {
+    return reason == 0x13 || reason == 0x15 || reason == 0x16;
+}
+
 constexpr bool current_generation(uint64_t active, uint64_t posted) {
     return active == posted;
 }

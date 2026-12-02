@@ -10,6 +10,7 @@
 #include "audio_device_enum.h"
 #include "bt_adapter_enum.h"
 #include "btstack_transport.h"
+#include "connection_session.h"
 #include "capture_mode.h"
 #include "config_path.h"
 #include "debug_log.h"
@@ -1168,6 +1169,10 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
         std::lock_guard<std::mutex> lk(cb_mutex_);
         if (volume_cb_) volume_cb_(vol);
     });
+    transport_->set_headset_status_callback([this] {
+        std::lock_guard<std::mutex> lock(cb_mutex_);
+        if (headset_status_cb_) headset_status_cb_();
+    });
     transport_->set_hci_dump_enabled(false);
     if (debug_mode_) {
         transport_->set_hci_dump_file(get_config_dir() + "\\hci_dump.pklg");
@@ -1969,6 +1974,7 @@ void A2dpService::streaming_thread_func_inner() {
     bool startup_retried = false;
     auto capture_started_at = GetTickCount64();
     bool first_pcm = false;
+    bool wait_for_saved_device = false;
     notify_state(State::Connecting, "status.waiting_audio");
     transport->log_audio_diagnostic("Capture started: tick=" + std::to_string(capture_started_at));
 
@@ -2009,6 +2015,14 @@ void A2dpService::streaming_thread_func_inner() {
                 transport->log_audio_diagnostic("Encoded PCM but no first media accepted; rebuilding session once");
             }
             const bool link_lost = transport->check_disconnected();
+            if (link_lost) {
+                const auto reason = transport->disconnect_reason();
+                if (connection_session::wait_after_disconnect(reason)) {
+                    transport->log_audio_diagnostic("Peer disconnected: skipping fast reconnect, reason=" + std::to_string(reason));
+                    wait_for_saved_device = true;
+                    break;
+                }
+            }
             const bool downgrade = selected_codec == AudioCodec::SSC &&
                                    static_cast<SscEncoder *>(encoder.get())->using_experimental_bitrate() &&
                                    (link_lost || transport->link_send_errors() >= 3 || g_ctx.stats_send_fails.load(std::memory_order_relaxed) >= 3 ||
@@ -2032,13 +2046,12 @@ void A2dpService::streaming_thread_func_inner() {
                 encoder->shutdown();
 
                 bool reconnected = false;
-                const int max_attempts = downgrade || startup_stalled ? 1 : 3;
+                const int max_attempts = downgrade || startup_stalled ? 1 : 2;
                 for (int attempt = 1; attempt <= max_attempts && !stop_requested_.load(); attempt++) {
                     char msg[64];
                     snprintf(msg, sizeof(msg), L("status.reconnect_attempt"), attempt, max_attempts);
                     notify_state(State::Reconnecting, msg);
-                    const int delay_ms = attempt == 1 ? 300 : attempt == 2 ? 3000
-                                                                           : 8000;
+                    const int delay_ms = attempt == 1 ? 300 : 3000;
                     for (int elapsed = 0; elapsed < delay_ms && !stop_requested_.load(); elapsed += 100) Sleep(100);
                     transport->log_audio_diagnostic("Reconnect attempt " + std::to_string(attempt) + "/" + std::to_string(max_attempts));
 
@@ -2053,7 +2066,10 @@ void A2dpService::streaming_thread_func_inner() {
                 }
 
                 if (!reconnected) {
-                    notify_state(State::Error, L("error.reconnect_failed"));
+                    if (link_lost)
+                        wait_for_saved_device = true;
+                    else
+                        notify_state(State::Error, L("error.reconnect_failed"));
                     break;
                 }
 
@@ -2136,6 +2152,8 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     encoder->shutdown();
+    if (wait_for_saved_device && !stop_requested_.load())
+        notify_state(State::Idle, "status.waiting_saved_device");
 }
 
 std::string A2dpService::connected_device_name() {
@@ -2146,6 +2164,27 @@ std::string A2dpService::connected_device_name() {
 unsigned A2dpService::headset_control() {
     std::lock_guard<std::mutex> guard(transport_mutex_);
     return transport_ ? transport_->headset_control() : 0;
+}
+
+void A2dpService::set_headset_status_callback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(cb_mutex_);
+    headset_status_cb_ = std::move(cb);
+}
+
+bool A2dpService::can_step_device_volume(bool up) {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    return transport_ && transport_->can_step_volume(up);
+}
+
+void A2dpService::step_device_volume(bool up) {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    if (transport_) transport_->step_volume(up);
+}
+
+void A2dpService::log_device_control_ui(uint64_t ready_tick) {
+    std::lock_guard<std::mutex> guard(transport_mutex_);
+    if (transport_) transport_->log_audio_diagnostic("AAP noise controls shown: ready_to_ui=" +
+                                                     std::to_string(GetTickCount64() - ready_tick) + " ms; session=" + std::to_string(connection_generation()));
 }
 
 buds::Status A2dpService::buds_status() {

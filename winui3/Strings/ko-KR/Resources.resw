@@ -55,10 +55,10 @@
     <value>장치</value>
   </data>
   <data name="ConnectedDevice.Text" xml:space="preserve">
-    <value>연결된 장치</value>
+    <value>등록 및 검색된 장치</value>
   </data>
   <data name="DeviceListView.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
-    <value>주변 Bluetooth 오디오 장치</value>
+    <value>등록 및 검색된 장치</value>
   </data>
   <data name="DeviceListView.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>장치를 선택한 후 연결을 누르세요.</value>

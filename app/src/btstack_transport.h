@@ -201,6 +201,11 @@ public:
         buds_request_.store(command);
     }
     buds::Status buds_status();
+    void set_headset_status_callback(std::function<void()> callback) {
+        headset_status_cb_ = std::move(callback);
+    }
+    bool can_step_volume(bool up) const;
+    bool step_volume(bool up);
     void select_headset_control(unsigned mode) {
         headset_control_.store(mode);
         if (mode) request_buds(mode);
@@ -251,6 +256,9 @@ public:
      * Returns true once per disconnect event (auto-resets).
      */
     bool check_disconnected();
+    uint8_t disconnect_reason() const {
+        return disconnect_reason_.load();
+    }
 
     /* Codec support flags discovered from remote device */
     uint32_t playout_buffer() const {
@@ -351,6 +359,9 @@ private:
     bool standby_enabled_ = false;
     bool standby_applied_ = false;
     bool incoming_pending_ = false;
+    bool standby_acl_requested_ = false;
+    uint16_t standby_acl_handle_ = 0xffff;
+    uint64_t standby_acl_ready_at_ = 0;
     bool outgoing_pending_ = false;
     uint64_t connection_tick_ = 0;
 
@@ -359,9 +370,10 @@ private:
 
     /* BTstack state */
     std::atomic<uint16_t> a2dp_cid_{0}; /* A2DP connection ID */
-    uint16_t avrcp_cid_ = 0;            /* AVRCP connection ID (volume control) */
-    uint8_t local_seid_ = 0;            /* Currently active local SEID */
-    uint8_t remote_seid_ = 0;           /* Currently active remote SEID */
+    std::atomic<uint16_t> avrcp_cid_{0};
+    std::atomic<unsigned> rejected_volume_steps_{0}; /* AVRCP connection ID (volume control) */
+    uint8_t local_seid_ = 0;                         /* Currently active local SEID */
+    uint8_t remote_seid_ = 0;                        /* Currently active remote SEID */
     uint16_t media_mtu_ = 0;
     std::atomic<uint32_t> negotiated_rate_{0};
     uint8_t requested_ssc_config_ = 0;
@@ -430,6 +442,9 @@ private:
     uint64_t buds_retry_at_ = 0;
     std::atomic<bool> buds_did_retry_{false};
     std::mutex buds_mutex_;
+    std::function<void()> headset_status_cb_;
+    void notify_headset_status();
+    void update_airpods_readiness();
     buds::Status buds_status_{};
     buds::Decoder buds_decoder_;
     uint16_t buds_cid_ = 0;
@@ -465,6 +480,9 @@ private:
 
     /* Disconnect notification flag (set by event handler, cleared by check_disconnected) */
     std::atomic<bool> disconnect_occurred_{false};
+    std::atomic<uint16_t> session_acl_handle_{0xffff};
+    std::atomic<uint8_t> disconnect_reason_{0};
+    std::atomic<uint64_t> signaling_released_at_{0};
 
     /* Inquiry state */
     std::atomic<bool> inquiry_active_{false};

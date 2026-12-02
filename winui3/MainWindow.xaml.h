@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 #include "MainWindow.g.h"
 #include "app_settings.h"
@@ -136,11 +137,12 @@ namespace winrt::A2DPWBWinUI::implementation
         void RestoreFromTray();
         void ShowTrayMenu();
         void ApplyPlaybackVolume(uint32_t percent);
-        bool ScheduleStartupRetry();
+        bool ScheduleStartupRetry(bool waitingForWake = false);
         void StartLastAtLaunch();
         void UpdateDeviceCompatibility();
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
         std::wstring equalizerCapturePath_;
+        std::function<void()> refreshDeviceControls_;
         Microsoft::UI::Xaml::Window equalizerWindow_{nullptr};
         HWND trayHwnd_ = nullptr;
         bool trayRegistered_ = false;
@@ -149,6 +151,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uint32_t muteRestore_ = 100;
         unsigned startupRetries_ = 0;
         bool startupConnecting_ = false;
+        bool startupWaitingForWake_ = false;
         bool userDisconnected_ = false;
         bool releasingSession_ = false;
         std::string queuedReconnectAddress_, queuedReconnectName_;

@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <windows.h>
 
 /* BTstack headers (C) — must come before our avdtp.h to avoid include guard collision */
@@ -817,13 +818,21 @@ void BtStackTransport::set_incoming_peer(const std::string &address) {
     bd_addr_t parsed{};
     std::lock_guard<std::mutex> guard(peer_mutex_);
     standby_enabled_ = address.size() == 17 && sscanf_bd_addr(address.c_str(), parsed);
+    if (!standby_enabled_ || memcmp(parsed, standby_peer_.data(), 6) != 0) {
+        standby_acl_requested_ = false;
+        standby_acl_ready_at_ = 0;
+        standby_acl_handle_ = HCI_CON_HANDLE_INVALID;
+    }
     std::copy_n(parsed, 6, standby_peer_.begin());
 }
 
 bool BtStackTransport::has_incoming_peer() {
     std::lock_guard<std::mutex> guard(peer_mutex_);
-    return standby_enabled_ && incoming_pending_ && a2dp_cid_.load() &&
-           memcmp(remote_addr_be_, standby_peer_.data(), 6) == 0;
+    if (!standby_enabled_) return false;
+    if (incoming_pending_ && a2dp_cid_.load() && memcmp(remote_addr_be_, standby_peer_.data(), 6) == 0)
+        return true;
+    return !a2dp_cid_.load() && !outgoing_pending_ && standby_acl_ready_at_ &&
+           GetTickCount64() >= standby_acl_ready_at_;
 }
 
 bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
@@ -842,6 +851,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
         std::lock_guard<std::mutex> guard(peer_mutex_);
         adopt = incoming_pending_ && a2dp_cid_.load() && memcmp(remote_addr_be_, addr, 6) == 0;
         if (adopt) incoming_pending_ = false;
+        if (memcmp(standby_peer_.data(), addr, 6) == 0) standby_acl_ready_at_ = 0;
     }
     if (adopt) {
         log_negotiation("Session adopted receiver-initiated AVDTP signaling\n");
@@ -879,6 +889,9 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
 
     /* Reset remote capabilities */
     remote_caps_ = {};
+    session_acl_handle_.store(HCI_CON_HANDLE_INVALID);
+    disconnect_reason_.store(0);
+    signaling_released_at_.store(0);
     disconnect_occurred_.store(false);
 
     /* Clear stale events from any previous attempt */
@@ -1237,6 +1250,10 @@ bool BtStackTransport::disconnect() {
 }
 
 bool BtStackTransport::check_disconnected() {
+    if (!disconnect_occurred_.load()) return false;
+    const auto released = signaling_released_at_.load();
+    // The L2CAP release can be dispatched before the HCI reason.
+    if (released && !disconnect_reason_.load() && GetTickCount64() - released < 300) return false;
     return disconnect_occurred_.exchange(false);
 }
 
@@ -1609,9 +1626,19 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             log_negotiation("HCI encryption change: status=0x%02X enabled=%u\n",
                             hci_event_encryption_change_get_status(packet), hci_event_encryption_change_get_encryption_enabled(packet));
             break;
-        case HCI_EVENT_CONNECTION_REQUEST:
-            log_negotiation("HCI incoming connection request: link type=%u\n", hci_event_connection_request_get_link_type(packet));
+        case HCI_EVENT_CONNECTION_REQUEST: {
+            bd_addr_t peer;
+            hci_event_connection_request_get_bd_addr(packet, peer);
+            const auto type = hci_event_connection_request_get_link_type(packet);
+            if (type == 1) {
+                std::lock_guard<std::mutex> guard(peer_mutex_);
+                if (standby_enabled_ && !outgoing_pending_ && !a2dp_cid_.load() &&
+                    memcmp(peer, standby_peer_.data(), 6) == 0)
+                    standby_acl_requested_ = true;
+            }
+            log_negotiation("HCI incoming connection request: link type=%u\n", type);
             break;
+        }
         case HCI_EVENT_LINK_KEY_REQUEST: {
             bd_addr_t peer;
             hci_event_link_key_request_get_bd_addr(packet, peer);
@@ -1630,6 +1657,23 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             bd_addr_t addr;
             hci_event_connection_complete_get_bd_addr(packet, addr);
             log_negotiation("HCI ACL complete: status=0x%02X\n", status);
+            if (hci_event_connection_complete_get_link_type(packet) == 1) {
+                std::lock_guard<std::mutex> guard(peer_mutex_);
+                if (standby_acl_requested_ && memcmp(addr, standby_peer_.data(), 6) == 0) {
+                    standby_acl_requested_ = false;
+                    if (!status && standby_enabled_ && !outgoing_pending_ && !a2dp_cid_.load()) {
+                        link_key_t key{};
+                        link_key_type_t type;
+                        const bool bonded = gap_get_link_key_for_bd_addr(addr, key, &type);
+                        SecureZeroMemory(key, sizeof(key));
+                        if (bonded) {
+                            standby_acl_handle_ = hci_event_connection_complete_get_connection_handle(packet);
+                            standby_acl_ready_at_ = GetTickCount64() + 500;
+                            log_negotiation("Bonded receiver ACL ready: waiting briefly for AVDTP signal\n");
+                        }
+                    }
+                }
+            }
             if (status != 0) {
                 fprintf(stderr, "BTstack: HCI connection to %02X:%02X:%02X:%02X:%02X:%02X "
                                 "FAILED: 0x%02X (%s)\n",
@@ -1725,13 +1769,26 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             if (!scan_name_deadline_) signal_event(inquiry_event_, true);
             break;
 
-        case HCI_EVENT_DISCONNECTION_COMPLETE:
-            // AVDTP emits a CID-scoped release for our peer. An unrelated ACL
-            // disconnect must not stop the current media session.
-            log_negotiation("HCI ACL disconnected: handle=0x%04X reason=0x%02X\n",
-                            hci_event_disconnection_complete_get_connection_handle(packet),
-                            hci_event_disconnection_complete_get_reason(packet));
+        case GAP_EVENT_SECURITY_LEVEL:
+            log_negotiation("GAP security: handle=0x%04X achieved=%u required=%u status=0x%02X\n",
+                            gap_event_security_level_get_handle(packet), gap_event_security_level_get_security_level(packet),
+                            gap_get_security_level(), gap_event_security_level_get_status(packet));
             break;
+
+        case HCI_EVENT_DISCONNECTION_COMPLETE: {
+            const auto handle = hci_event_disconnection_complete_get_connection_handle(packet);
+            const auto reason = hci_event_disconnection_complete_get_reason(packet);
+            if (handle == session_acl_handle_.load()) disconnect_reason_.store(reason);
+            {
+                std::lock_guard<std::mutex> guard(peer_mutex_);
+                if (handle == standby_acl_handle_) {
+                    standby_acl_ready_at_ = 0;
+                    standby_acl_handle_ = HCI_CON_HANDLE_INVALID;
+                }
+            }
+            log_negotiation("HCI ACL disconnected: handle=0x%04X reason=0x%02X\n", handle, reason);
+            break;
+        }
 
         case HCI_EVENT_A2DP_META:
             handle_a2dp_event(packet, size);
@@ -1779,6 +1836,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                     memcpy(remote_addr_be_, peer, 6);
                     has_remote_addr_ = true;
                     incoming_pending_ = true;
+                    standby_acl_ready_at_ = 0;
+                    disconnect_reason_.store(0);
+                    signaling_released_at_.store(0);
+                    signaling_failure_.store(0);
                     connection_tick_ = GetTickCount64();
                     remote_caps_ = {};
                     disconnect_occurred_.store(false);
@@ -1807,6 +1868,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             signal_event(connect_event_, false);
             SetEvent(disconnect_event_);
         } else {
+            session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
             log_negotiation("AVDTP signaling ready: CID=%u elapsed=%llu ms\n", cid,
                             static_cast<unsigned long long>(GetTickCount64() - connection_tick_));
             /* Don't signal yet — wait for capability discovery to complete */
@@ -2147,6 +2209,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             avrcp_cid_ = 0;
             remote_volume_.store(255);
         }
+        signaling_released_at_.store(GetTickCount64());
         disconnect_occurred_.store(true);
         signal_event(disconnect_event_, true);
         break;
@@ -2193,6 +2256,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
             break;
         }
         avrcp_cid_ = cid;
+        rejected_volume_steps_.store(0);
         fprintf(stderr, "BTstack: AVRCP connected (cid=0x%04x)\n", cid);
 
         /* Subscribe to volume change notifications */
@@ -2230,12 +2294,50 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         fprintf(stderr, "BTstack: AVRCP absolute volume confirmed: %u (%u%%)\n",
                 vol, vol * 100 / 127);
         remote_volume_.store(vol);
+        log_negotiation("AVRCP absolute volume reported: value=%u/127\n", vol);
+        break;
+    }
+
+    case AVRCP_SUBEVENT_OPERATION_COMPLETE: {
+        if (avrcp_subevent_operation_complete_get_avrcp_cid(packet) != avrcp_cid_.load()) break;
+        const auto operation = avrcp_subevent_operation_complete_get_operation_id(packet);
+        if (operation != AVRCP_OPERATION_ID_VOLUME_UP && operation != AVRCP_OPERATION_ID_VOLUME_DOWN) break;
+        const auto response = avrcp_subevent_operation_complete_get_command_type(packet);
+        const auto status = avrcp_subevent_operation_complete_get_status(packet);
+        log_negotiation("AVRCP volume pass-through response: op=0x%02X response=0x%02X status=0x%02X\n",
+                        operation, response, status);
+        if (response == AVRCP_CTYPE_RESPONSE_NOT_IMPLEMENTED || response == AVRCP_CTYPE_RESPONSE_REJECTED)
+            rejected_volume_steps_.fetch_or(operation == AVRCP_OPERATION_ID_VOLUME_UP ? 1u : 2u);
         break;
     }
 
     default:
         break;
     }
+}
+
+bool BtStackTransport::can_step_volume(bool up) const {
+    return connected_.load() && avrcp_cid_.load() && headset_control_.load() == buds::open &&
+           !(rejected_volume_steps_.load() & (up ? 1u : 2u));
+}
+
+bool BtStackTransport::step_volume(bool up) {
+    if (!can_step_volume(up)) return false;
+    struct StepRequest {
+        btstack_context_callback_registration_t reg{};
+        uint16_t cid;
+        bool up;
+    };
+    auto *request = new StepRequest{{}, avrcp_cid_.load(), up};
+    request->reg.context = request;
+    request->reg.callback = [](void *ctx) {
+        std::unique_ptr<StepRequest> r(static_cast<StepRequest *>(ctx));
+        if (!instance_ || instance_->avrcp_cid_.load() != r->cid || !instance_->can_step_volume(r->up)) return;
+        const auto status = r->up ? avrcp_controller_volume_up(r->cid) : avrcp_controller_volume_down(r->cid);
+        instance_->log_negotiation("AVRCP Buds relative volume %s: rc=0x%02X\n", r->up ? "up" : "down", status);
+    };
+    btstack_run_loop_execute_on_main_thread(&request->reg);
+    return true;
 }
 
 bool BtStackTransport::set_absolute_volume(uint8_t volume) {
@@ -2253,7 +2355,10 @@ bool BtStackTransport::set_absolute_volume(uint8_t volume) {
     req->volume = volume;
     req->reg.callback = [](void *ctx) {
         auto *r = static_cast<VolumeRequest *>(ctx);
-        avrcp_controller_set_absolute_volume(r->cid, r->volume);
+        if (instance_ && instance_->avrcp_cid_.load() == r->cid) {
+            const auto status = avrcp_controller_set_absolute_volume(r->cid, r->volume);
+            instance_->log_negotiation("AVRCP absolute volume request: value=%u/127 rc=0x%02X\n", r->volume, status);
+        }
         delete r;
     };
     req->reg.context = req;
@@ -2313,6 +2418,24 @@ buds::Status BtStackTransport::buds_status() {
     return status;
 }
 
+void BtStackTransport::notify_headset_status() {
+    if (headset_status_cb_) headset_status_cb_();
+}
+
+void BtStackTransport::update_airpods_readiness() {
+    auto state = buds_status();
+    if (!airpods::can_control_noise(state) || state.noise_ready_tick) return;
+    const auto now = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> guard(buds_mutex_);
+        buds_status_.noise_ready_tick = now;
+    }
+    log_negotiation("AAP noise controls ready: tick=%llu channel_open_to_ready=%llu ms mode_known=%d\n",
+                    static_cast<unsigned long long>(now),
+                    static_cast<unsigned long long>(state.channel_open_tick ? now - state.channel_open_tick : 0),
+                    state.noise_mode >= 0);
+}
+
 void BtStackTransport::close_buds() {
     buds_request_.store(0);
     buds_query_stale_ = buds_query_;
@@ -2332,6 +2455,7 @@ void BtStackTransport::close_buds() {
     const auto apple = airpods_cid_;
     airpods_cid_ = 0;
     if (apple) l2cap_disconnect(apple);
+    notify_headset_status();
 }
 
 void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
@@ -2339,11 +2463,14 @@ void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
             headset_control_.load() == airpods::open ? "AirPods AAP" : "Buds RFCOMM",
             static_cast<unsigned>(failure), error);
     close_buds();
-    std::lock_guard<std::mutex> guard(buds_mutex_);
-    buds_status_.unavailable = true;
-    buds_status_.failure = failure;
-    buds_status_.error = error;
+    {
+        std::lock_guard<std::mutex> guard(buds_mutex_);
+        buds_status_.unavailable = true;
+        buds_status_.failure = failure;
+        buds_status_.error = error;
+    }
     if (failure == buds::Failure::ChannelClosed && !buds_did_retry_) buds_retry_at_ = GetTickCount64() + 1000;
+    notify_headset_status();
 }
 
 void BtStackTransport::buds_tick(btstack_timer_source *timer) {
@@ -2373,10 +2500,13 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     }
     if (self.airpods_command_deadline_ && GetTickCount64() >= self.airpods_command_deadline_) {
         self.airpods_command_deadline_ = 0;
-        std::lock_guard<std::mutex> guard(self.buds_mutex_);
-        self.buds_status_.command_pending = false;
-        self.buds_status_.command_failed = true;
-        self.buds_status_.command_outcome = buds::Status::CommandOutcome::Timeout;
+        {
+            std::lock_guard<std::mutex> guard(self.buds_mutex_);
+            self.buds_status_.command_pending = false;
+            self.buds_status_.command_failed = true;
+            self.buds_status_.command_outcome = buds::Status::CommandOutcome::Timeout;
+        }
+        self.notify_headset_status();
         self.log_negotiation("AAP setting response timeout: id=0x%02X value=%u\n",
                              self.airpods_command_id_, self.airpods_command_value_);
     }
@@ -2436,6 +2566,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
             self.buds_status_.connecting = true;
             self.buds_status_.apple = true;
         }
+        self.notify_headset_status();
         self.airpods_init_step_ = 0;
         const auto rc = l2cap_create_channel(&airpods_packet, self.remote_addr_be_, airpods::psm, 1024, &self.airpods_cid_);
         self.log_negotiation("AAP L2CAP request: PSM=0x%04X local MTU=1024 rc=0x%02X\n", airpods::psm, rc);
@@ -2450,7 +2581,8 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         const auto value = request & 255;
         const auto command = request >> 8;
         if (!self.airpods_cid_ || !state.valid || state.command_pending || self.airpods_init_step_ < 3 ||
-            !((command == buds::noise && state.noise_mode >= 0 && (value != 0 || state.allow_noise_off != 0) &&
+            !((command == buds::noise && airpods::can_control_noise(state) &&
+               (value != 0 || state.allow_noise_off == 1 || (state.allow_noise_off != 0 && state.noise_mode == 0)) &&
                (value < 3 || (value == 3 && (state.adaptive || airpods::can_set_optional(state))))) ||
               (value <= 1 && ((command == buds::conversation && (state.detect >= 0 || airpods::can_set_optional(state))) ||
                               (command == airpods::ear_detection && (state.ear_detection >= 0 || airpods::can_set_optional(state))) ||
@@ -2521,6 +2653,7 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
             if (!self.buds_vendor_spp_ && data[0] == buds::touch_lock && data[1] <= 1) status.touch = data[1];
             if (!self.buds_vendor_spp_ && data[0] == buds::conversation && data[1] <= 1) status.detect = data[1];
         });
+        self.notify_headset_status();
         return;
     }
     if (type != HCI_EVENT_PACKET || !size) return;
@@ -2613,6 +2746,8 @@ void BtStackTransport::pnp_packet(uint8_t type, uint16_t, uint8_t *packet, uint1
             self.pnp_result_.store((uint64_t{id.vendor} << 32) | (uint64_t{id.product} << 16) | id.source);
             if (id.apple() && !self.headset_control()) self.select_headset_control(airpods::open);
             self.log_negotiation("PnP Device ID: source=%u vendor=0x%04X product=0x%04X\n", id.source, id.vendor, id.product);
+            self.update_airpods_readiness();
+            self.notify_headset_status();
         }
         break;
     default:
@@ -2624,22 +2759,29 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
     auto &self = *instance_;
     if (!self.airpods_cid_) return;
     if (type == L2CAP_DATA_PACKET && channel == self.airpods_cid_) {
-        std::lock_guard<std::mutex> guard(self.buds_mutex_);
-        const bool parsed = airpods::update(packet, size, self.buds_status_);
-        self.log_negotiation("AAP RX: opcode=0x%02X bytes=%u parsed=%d\n", size > 4 ? packet[4] : 0, size, parsed);
-        if (parsed && self.airpods_command_deadline_ &&
-            size >= 8 && packet[4] == 9 && packet[6] == self.airpods_command_id_) {
-            const bool matched = packet[7] == self.airpods_command_value_;
-            // Keep the proven listening-mode behavior: an interim mode
-            // notification must not end confirmation of a selection.
-            if (matched || self.airpods_command_id_ != airpods::listening_mode) {
-                self.airpods_command_deadline_ = 0;
-                self.buds_status_.command_pending = false;
-                self.buds_status_.command_failed = !matched;
-                self.buds_status_.command_outcome = matched ? buds::Status::CommandOutcome::None : buds::Status::CommandOutcome::DifferentValue;
-                self.log_negotiation("AAP setting status: id=0x%02X requested=%u reported=%u\n",
-                                     packet[6], self.airpods_command_value_, packet[7]);
+        bool parsed;
+        {
+            std::lock_guard<std::mutex> guard(self.buds_mutex_);
+            parsed = airpods::update(packet, size, self.buds_status_);
+            self.log_negotiation("AAP RX: opcode=0x%02X bytes=%u parsed=%d\n", size > 4 ? packet[4] : 0, size, parsed);
+            if (parsed && self.airpods_command_deadline_ &&
+                size >= 8 && packet[4] == 9 && packet[6] == self.airpods_command_id_) {
+                const bool matched = packet[7] == self.airpods_command_value_;
+                // Keep the proven listening-mode behavior: an interim mode
+                // notification must not end confirmation of a selection.
+                if (matched || self.airpods_command_id_ != airpods::listening_mode) {
+                    self.airpods_command_deadline_ = 0;
+                    self.buds_status_.command_pending = false;
+                    self.buds_status_.command_failed = !matched;
+                    self.buds_status_.command_outcome = matched ? buds::Status::CommandOutcome::None : buds::Status::CommandOutcome::DifferentValue;
+                    self.log_negotiation("AAP setting status: id=0x%02X requested=%u reported=%u\n",
+                                         packet[6], self.airpods_command_value_, packet[7]);
+                }
             }
+        }
+        if (parsed) {
+            self.update_airpods_readiness();
+            self.notify_headset_status();
         }
         return;
     }
@@ -2649,10 +2791,17 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
     case L2CAP_EVENT_CHANNEL_OPENED: {
         if (l2cap_event_channel_opened_get_local_cid(packet) != cid) break;
         const auto status = l2cap_event_channel_opened_get_status(packet);
-        self.log_negotiation("AAP L2CAP opened: status=0x%02X cid=0x%04X\n", status, cid);
-        if (!status)
+        const auto now = GetTickCount64();
+        self.log_negotiation("AAP L2CAP opened: status=0x%02X cid=0x%04X tick=%llu\n", status, cid,
+                             static_cast<unsigned long long>(now));
+        if (!status) {
+            {
+                std::lock_guard<std::mutex> guard(self.buds_mutex_);
+                self.buds_status_.channel_open_tick = now;
+            }
+            self.notify_headset_status();
             l2cap_request_can_send_now_event(cid);
-        else {
+        } else {
             self.airpods_cid_ = 0;
             self.buds_failed(buds::Failure::Open, status);
         }
@@ -2678,6 +2827,14 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
                 self.buds_failed(buds::Failure::Open, result);
             else if (self.airpods_init_step_ < 3)
                 l2cap_request_can_send_now_event(cid);
+            else {
+                {
+                    std::lock_guard<std::mutex> guard(self.buds_mutex_);
+                    self.buds_status_.control_initialized = true;
+                }
+                self.update_airpods_readiness();
+                self.notify_headset_status();
+            }
         } else if (self.buds_outgoing_) {
             const auto request = self.buds_outgoing_;
             self.buds_outgoing_ = 0;
@@ -2689,10 +2846,13 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
             auto command = airpods::setting(self.airpods_command_id_, self.airpods_command_value_);
             const auto result = l2cap_send(cid, command.data(), static_cast<uint16_t>(command.size()));
             self.airpods_command_deadline_ = result ? 0 : GetTickCount64() + 3500;
-            std::lock_guard<std::mutex> guard(self.buds_mutex_);
-            self.buds_status_.command_pending = !result;
-            self.buds_status_.command_failed = result != 0;
-            self.buds_status_.command_outcome = result ? buds::Status::CommandOutcome::SendError : buds::Status::CommandOutcome::None;
+            {
+                std::lock_guard<std::mutex> guard(self.buds_mutex_);
+                self.buds_status_.command_pending = !result;
+                self.buds_status_.command_failed = result != 0;
+                self.buds_status_.command_outcome = result ? buds::Status::CommandOutcome::SendError : buds::Status::CommandOutcome::None;
+            }
+            self.notify_headset_status();
             self.log_negotiation("AAP setting request: id=0x%02X value=%u transport=0x%02X\n",
                                  self.airpods_command_id_, self.airpods_command_value_, result);
         }
