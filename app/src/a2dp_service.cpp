@@ -2019,6 +2019,7 @@ void A2dpService::streaming_thread_func_inner() {
                 const auto reason = transport->disconnect_reason();
                 if (connection_session::wait_after_disconnect(reason)) {
                     transport->log_audio_diagnostic("Peer disconnected: skipping fast reconnect, reason=" + std::to_string(reason));
+                    connection_generation_.fetch_add(1);
                     wait_for_saved_device = true;
                     break;
                 }
@@ -2033,6 +2034,7 @@ void A2dpService::streaming_thread_func_inner() {
             }
             if (link_lost || downgrade || startup_stalled) {
                 LOG_WARN("A2dpService: connection lost, attempting reconnect");
+                connection_generation_.fetch_add(1);
                 notify_state(State::Reconnecting, L("status.connection_lost"));
 
                 wasapi_capture.stop();

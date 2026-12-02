@@ -96,7 +96,7 @@ Adaptive 로컬 회귀 시험에서 상류 R2 무음 프레임의 블록 카운�
 |---|---|---|
 | 케이스 보관·수신기 전원 OFF/ON | 기존에는 AVDTP 해제를 HCI 종료 사유와 연결하지 않아 빠른 재시도를 반복했다. `btstack_transport.cpp`, `connection_session.h`, `a2dp_service.cpp`에서 현재 ACL 핸들의 종료 사유를 연동한다. 종료 사유 0x13/0x15/0x16이면 즉시 대기하고, 원인이 불명확한 단절은 최대 두 번 빠르게 재시도한다. 자동 연결 설정을 켠 경우 WinUI에서 10/30/90초 간격의 제한된 재시도와 저장 본드 기반 수신 연결을 지원한다. | 케이스, VVT-1 전원 OFF/ON, 재부팅과 USB 재삽입 이후 페어링 재사용 |
 | VVT-1 수신 및 발신 연결 | 기존 대기는 수신기가 AVDTP까지 열어야 동작했다. 등록 주소와 저장된 링크 키가 일치하는 수신 ACL은 500ms 동안 상대의 AVDTP 요청을 우선한 후 발신 협상을 시작할 수 있다. 이후 기존 공통 세션과 최초 PCM·RTP 경로를 사용한다. 이전 실물 로그의 발신 0x66은 L2CAP 보안 거절로 SEP 협상 전 실패다. 동일 본드에서 현재 발생하는 원인과 성공 여부는 최신 HCI 인증·암호화·AVDTP 타임라인으로 확인해야 한다. | VVT-1 발신 및 수신 각각 확인. Windows 기본 Bluetooth 출력과 앱의 `First media accepted` 로그를 대조 |
-| 목록 및 실제 스트리밍 표시 | `MainWindow.xaml.cpp`에서 검색 중에도 등록 목록과 선택을 표시하고, 앱이 첫 RTP를 받아들인 이후에만 스트리밍 통계를 표시하는 기존 조건을 유지한다. | VVT-1 전원 복귀 시 선택, 코덱, RTP, 그래프 확인 |
+| 목록 및 실제 스트리밍 표시 | `MainWindow.xaml.cpp`에서 검색 중에도 등록 목록과 선택을 표시하고, 앱이 첫 RTP를 받아들인 이후에만 스트리밍 통계를 표시한다. 내부 자동 재연결도 세대 번호를 바꾸므로 이전 세션의 늦은 통계가 새 세션을 덮어쓰지 않는다. | VVT-1 전원 복귀 시 선택, 코덱, RTP, 그래프 확인 |
 | AirPods Pro 2/3 | `airpods_protocol.h`, `btstack_transport.cpp`, `MainWindow.xaml.cpp`에서 AAP 초기화와 실제 프로토콜 응답 또는 확인된 소음 모드 정보를 토대로 준비 상태를 WinUI DispatcherQueue에 게시한다. 배터리·착용·소음 제어·기기 볼륨 유지. 내부 자동 착용 감지, 대화 인지 및 개인 맞춤형 음량 토글은 일반 화면에서 숨긴다. 현재 소음 모드는 실제 기기 보고로 갱신한다. | L2CAP 열림→AAP 준비→UI 활성화 전후 시간, ANC·주변음·적응형·끄기와 AAC 동시 재생 확인 |
 | Galaxy Buds Pro SM-R190 기기 볼륨 | `btstack_transport.cpp`와 `MainWindow.xaml.cpp`에서 AVRCP 상대 볼륨 버튼과 수신 결과 로그를 추가했다. 거절된 방향은 해당 연결에서 재시도하지 않는다. 절대 볼륨은 기기 보고값만 표시한다. | +/- 실제 음량 변화, AVRCP 응답, AirPods 절대 볼륨과 소프트웨어 음량 회귀 |
-| 자동화 | `multicodec_headset_tests.cpp`에서 HCI 사유 분기와 AAP 기능 준비 조건을 검증한다. | 실물 재생, 연결 속도 및 UI 지연은 별도 측정 필요 |
+| 자동화 | `multicodec_headset_tests.cpp`에서 HCI 사유 분기와 AAP 기능 준비 조건을 검증한다. Linux에서 단위 및 협상 테스트 60개 통과. | 실물 재생, 연결 속도 및 UI 지연은 별도 측정 필요 |

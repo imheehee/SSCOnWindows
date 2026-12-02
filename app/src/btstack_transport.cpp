@@ -2636,7 +2636,9 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
 void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size) {
     auto &self = *instance_;
     if (type == RFCOMM_DATA_PACKET && self.buds_open_ && channel == self.buds_cid_) {
-        self.buds_decoder_.append(packet, size, [&self](uint8_t id, const uint8_t *data, size_t length) {
+        bool decoded = false;
+        self.buds_decoder_.append(packet, size, [&self, &decoded](uint8_t id, const uint8_t *data, size_t length) {
+            decoded = true;
             std::lock_guard<std::mutex> guard(self.buds_mutex_);
             auto &status = self.buds_status_;
             if (id == buds::extended_status) buds::parse_status(data, length, status, self.buds_vendor_spp_);
@@ -2653,7 +2655,7 @@ void BtStackTransport::buds_packet(uint8_t type, uint16_t channel, uint8_t *pack
             if (!self.buds_vendor_spp_ && data[0] == buds::touch_lock && data[1] <= 1) status.touch = data[1];
             if (!self.buds_vendor_spp_ && data[0] == buds::conversation && data[1] <= 1) status.detect = data[1];
         });
-        self.notify_headset_status();
+        if (decoded) self.notify_headset_status();
         return;
     }
     if (type != HCI_EVENT_PACKET || !size) return;

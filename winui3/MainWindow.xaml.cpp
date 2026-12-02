@@ -678,7 +678,8 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto generation = service->connection_generation();
             queue.TryEnqueue([weak, generation, stats]() {
                 if (auto captured = weak.get(); captured && !captured->trayExit_ &&
-                    connection_session::current_generation(captured->service_->connection_generation(), generation)) {
+                    connection_session::current_generation(captured->service_->connection_generation(), generation) &&
+                    captured->service_->state() == A2dpService::State::Streaming) {
                     captured->UpdateStats(stats);
                     const int boost = static_cast<int>(captured->VolumeBoostSlider().Value());
                     if (boost) {
@@ -2408,7 +2409,9 @@ namespace winrt::A2DPWBWinUI::implementation
                     UiText(L"Device reported a different setting", L"기기가 요청과 다른 설정값을 보고했습니다") :
                 state.command_failed ? UiText(L"No matching setting response", L"일치하는 설정 응답이 없습니다") :
                 state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
-                : std::wstring(state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
+                : std::wstring(state.valid && apple && state.noise_mode < 0
+                    ? UiText(L"Control connected · checking noise settings…", L"제어 채널 연결됨 · 소음 설정 확인 중…") :
+                    state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
                     isStreaming_ ? UiText(L"No supported control protocol identified", L"지원되는 제어 프로토콜을 확인하지 못했습니다") :
                     UiText(L"No headset connected", L"연결된 이어폰이 없습니다")));
