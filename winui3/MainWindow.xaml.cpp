@@ -730,6 +730,7 @@ namespace winrt::A2DPWBWinUI::implementation
         UpdateBitDepthForCodec();
         RefreshDeviceList();
         LoadDeviceAudio(settings_.last_device_mac);
+        UpdateQualityLabels();
 
         /* Plan Faz 2: nothing pushes stats while the stream is stopped, so the
          * freshness label and the "grey out stale values" rule need their own
@@ -1187,6 +1188,9 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         const bool fixed = selectedCodecIndex_ >= 5 && selectedCodecIndex_ <= 8 || selectedCodecIndex_ == 11;
         quality.IsEnabled(!fixed);
+        if (!fixed)
+            ToolTipService::SetToolTip(quality, box_value(UiText(L"Encoder target; device limits are applied during negotiation.",
+                                                                 L"인코더 목표값입니다. 협상 시 기기 한도가 적용됩니다.")));
         if (fixed) {
             std::wstring label = selectedCodecIndex_ == 11 ? L"210 kbps · 48 kHz" :
                 selectedCodecIndex_ == 7 ? L"529/576 kbps · 44.1/48 kHz" :

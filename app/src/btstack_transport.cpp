@@ -181,6 +181,7 @@ BtStackTransport::BtStackTransport() {
     start_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     disconnect_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     inquiry_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    rebond_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     pnp_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     cancel_event_ = CreateEventA(nullptr, TRUE, FALSE, nullptr); /* manual-reset */
     auto *reg = new btstack_context_callback_registration_t();
@@ -199,6 +200,7 @@ BtStackTransport::~BtStackTransport() {
     CloseHandle(inquiry_event_);
     CloseHandle(cancel_event_);
     if (pnp_event_) CloseHandle(pnp_event_);
+    if (rebond_event_) CloseHandle(rebond_event_);
     delete static_cast<btstack_context_callback_registration_t *>(media_trigger_reg_);
     delete static_cast<btstack_timer_source_t *>(media_timer_);
 }
@@ -810,12 +812,12 @@ bool BtStackTransport::get_link_key_hex(const uint8_t remote_addr[6],
 /* ======================================================================== */
 
 bool BtStackTransport::renew_rejected_bond() {
-    if (signaling_failure() != L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ||
+    if (!rebond_event_ || signaling_failure() != L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ||
         WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
-    ResetEvent(connect_event_);
+    ResetEvent(rebond_event_);
     rebond_result_.store(-1);
     rebond_requested_.store(true);
-    const bool finished = wait_for_event(connect_event_, CONNECT_TIMEOUT_MS);
+    const bool finished = wait_for_event(rebond_event_, CONNECT_TIMEOUT_MS);
     rebond_requested_.store(false);
     log_negotiation("A2DP security recovery: dedicated bonding result=%d completed=%d\n", rebond_result_.load(), finished);
     return finished && rebond_result_.load() == 0;
@@ -1572,10 +1574,10 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
         case GAP_EVENT_DEDICATED_BONDING_COMPLETED: {
             bd_addr_t address;
             gap_event_dedicated_bonding_completed_get_address(packet, address);
-            if (rebond_in_progress_ && memcmp(address, remote_addr_be_, 6) == 0) {
+            if (rebond_in_progress_ && memcmp(address, rebond_address_.data(), 6) == 0) {
                 rebond_in_progress_ = false;
                 rebond_result_.store(gap_event_dedicated_bonding_completed_get_status(packet));
-                SetEvent(connect_event_);
+                SetEvent(rebond_event_);
             }
             break;
         }
@@ -2277,13 +2279,14 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         } else if (self.rebond_requested_.exchange(false)) {
             self.rebond_disconnect_requested_ = false;
             self.rebond_in_progress_ = true;
+            std::copy_n(self.remote_addr_be_, 6, self.rebond_address_.begin());
             self.log_negotiation("A2DP security recovery: starting standard re-bond after 0x66\n");
             const auto level = gap_get_security_level();
             const int error = level >= LEVEL_4 ? ERROR_CODE_COMMAND_DISALLOWED : gap_dedicated_bonding(self.remote_addr_be_, level >= LEVEL_3);
             if (error) {
                 self.rebond_in_progress_ = false;
                 self.rebond_result_.store(error);
-                SetEvent(self.connect_event_);
+                SetEvent(self.rebond_event_);
             }
         }
     } else if (!self.rebond_requested_.load()) {
