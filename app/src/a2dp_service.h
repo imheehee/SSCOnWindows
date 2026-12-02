@@ -218,6 +218,11 @@ public:
     // The UI consumes the verified image only after per-session approval.
     bool start_a760_experiment(A760Firmware firmware, std::string &report);
     std::string ssc_error();
+    uint64_t connection_generation() const {
+        return connection_generation_.load();
+    }
+    void allow_incoming_peer(const std::string &address);
+    bool pending_incoming_peer();
     bool bluetooth_busy() const {
         return running_.load() || scanning_.load();
     }
@@ -263,11 +268,6 @@ private:
     void streaming_thread_func();
     void streaming_thread_func_inner();
 
-    /* Persist the current link key for a device into its connection profile
-     * (5.6). addr_le: little-endian BTH_ADDR bytes. Called after connect and
-     * after disconnect so re-pairing never loses the stored key. */
-    void persist_link_key(const uint8_t addr_le[6]);
-
     /* ---- State ---- */
     std::atomic<State> state_{State::Idle};
 
@@ -299,6 +299,7 @@ private:
     /* ---- BTstack transport ---- */
     std::unique_ptr<BtStackTransport> transport_;
     std::mutex transport_mutex_;
+    std::string incoming_peer_;
     std::atomic<bool> btstack_ready_{false};
     std::atomic<bool> btstack_init_failed_{false};
 
@@ -306,6 +307,7 @@ private:
     std::mutex streaming_lifecycle_mutex_;
     std::thread worker_thread_;
     std::atomic<bool> running_{false};
+    std::atomic<uint64_t> connection_generation_{0};
     std::atomic<bool> stop_requested_{false};
 
     /* ---- Active streaming profile (copied on start) ---- */

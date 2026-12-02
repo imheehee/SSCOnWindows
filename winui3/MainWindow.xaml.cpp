@@ -310,11 +310,7 @@ namespace
 
     const StateCopy& CopyForKey(const std::string& key)
     {
-        static const StateCopy kUnknown{
-            UiText("Working on it", "처리 중"),
-                UiText("The app is busy setting things up.", "앱이 준비 중입니다."),
-                "",
-                kGlyphSync, Tone::Info };
+        static const StateCopy kUnknown{"", "", "", kGlyphSync, Tone::Info};
 
         static const std::pair<const char*, StateCopy> kTable[] = {
             /* ---- healthy transitions ---- */
@@ -338,6 +334,14 @@ namespace
                 UiText("Negotiating the A2DP profile.", "A2DP 프로필을 협상하고 있습니다."),
                 UiText("Keep the headset close, powered on and out of the case.", "헤드셋 전원을 켜고 케이스에서 꺼낸 뒤 가까이 두세요."),
                 kGlyphSync, Tone::Info } },
+            { "status.waiting_audio",
+              { UiText("Waiting for audio", "오디오 입력 대기 중"),
+                UiText("The A2DP stream is ready. Waiting for the first Windows audio packet.", "A2DP 준비가 끝났습니다. 첫 오디오 패킷을 기다립니다."),
+                "", kGlyphSync, Tone::Info } },
+            { "status.disconnecting",
+              { UiText("Disconnecting", "연결 해제 중"),
+                UiText("Releasing the current Bluetooth session.", "현재 Bluetooth 세션을 정리하고 있습니다."),
+                "", kGlyphSync, Tone::Info } },
             { "status.initializing_audio",
               { UiText("Starting audio", "오디오 시작 중"),
                 UiText("Opening Windows loopback capture and the audio encoder.", "Windows 루프백 캡처와 인코더를 시작합니다."),
@@ -579,17 +583,22 @@ namespace winrt::A2DPWBWinUI::implementation
         AutoMuteCheck().IsChecked(settings_.auto_mute_output);
 
         // State callback (worker thread â†’ UI)
-        service_->set_state_callback([weak = get_weak(), queue = dispatcher_](A2dpService::State state, const std::string& text) {
-            queue.TryEnqueue([weak, state, text]() {
-                if (auto captured = weak.get(); captured && !captured->trayExit_) captured->UpdateUI(state, text);
+        service_->set_state_callback([weak = get_weak(), queue = dispatcher_, service = service_.get()](A2dpService::State state, const std::string& text) {
+            const auto generation = service->connection_generation();
+            queue.TryEnqueue([weak, generation, state, text]() {
+                if (auto captured = weak.get(); captured && !captured->trayExit_ &&
+                    generation == captured->service_->connection_generation() &&
+                    state == captured->service_->state()) captured->UpdateUI(state, text);
             });
         });
 
         // Stream info callback (worker thread â†’ UI)
-        service_->set_stream_info_callback([weak = get_weak(), queue = dispatcher_](const A2dpService::StreamInfo& info) {
-            queue.TryEnqueue([weak, info]() {
+        service_->set_stream_info_callback([weak = get_weak(), queue = dispatcher_, service = service_.get()](const A2dpService::StreamInfo& info) {
+            const auto generation = service->connection_generation();
+            queue.TryEnqueue([weak, generation, info]() {
                 auto captured = weak.get();
-                if (!captured || captured->trayExit_) return;
+                if (!captured || captured->trayExit_ || generation != captured->service_->connection_generation() ||
+                    captured->service_->state() != A2dpService::State::Streaming) return;
                 if (captured->a760Active_) {
                     captured->AppendLog(LogTag::Data, "A760 stream: " + info.codec + " " +
                         std::to_string(info.sample_rate) + " Hz, capture " +
@@ -649,9 +658,11 @@ namespace winrt::A2DPWBWinUI::implementation
         });
 
         // Live stats callback (worker thread â†’ UI, ~2 s cadence)
-        service_->set_stats_callback([weak = get_weak(), queue = dispatcher_](const A2dpService::StreamStats& stats) {
-            queue.TryEnqueue([weak, stats]() {
-                if (auto captured = weak.get(); captured && !captured->trayExit_) {
+        service_->set_stats_callback([weak = get_weak(), queue = dispatcher_, service = service_.get()](const A2dpService::StreamStats& stats) {
+            const auto generation = service->connection_generation();
+            queue.TryEnqueue([weak, generation, stats]() {
+                if (auto captured = weak.get(); captured && !captured->trayExit_ &&
+                    generation == captured->service_->connection_generation()) {
                     captured->UpdateStats(stats);
                     const int boost = static_cast<int>(captured->VolumeBoostSlider().Value());
                     if (boost) {
@@ -741,12 +752,29 @@ namespace winrt::A2DPWBWinUI::implementation
             freshness_timer_.Tick([this](Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
                                          IInspectable const&) {
                 if (!trayHidden_) UpdateFreshness();
+                if (!trayExit_ && settings_.auto_connect_on_start && !userDisconnected_ && !a760Busy_ && !sscBusy_ &&
+                    !applyingAudioSettings_ && !service_->bluetooth_busy() && !settings_.last_device_mac.empty()) {
+                    if (service_->pending_incoming_peer()) {
+                        if (startupTimer_) startupTimer_.Stop();
+                        StartLastAtLaunch();
+                    } else if ((a760Active_ || is_portable() || a760ReplugPending_) && GetTickCount64() >= adapterProbeAt_) {
+                        adapterProbeAt_ = GetTickCount64() + 4000;
+                        const bool present = detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream;
+                        if (!present) a760ReplugPending_ = true;
+                        if (present && a760ReplugPending_) {
+                            a760ReplugPending_ = false;
+                            startupRetries_ = 0;
+                            InitializeA760(true);
+                        }
+                    }
+                }
             });
             freshness_timer_.Start();
         }
         UpdateFreshness();
 
-        // Auto-connect (plan section 3): resume the last device at launch
+        UpdateIncomingPermission();
+        // Resume the last device at launch.
         if (detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream) {
             dispatcher_.TryEnqueue([weak = get_weak()] {
                 if (auto self = weak.get()) self->InitializeA760(true);
@@ -759,6 +787,7 @@ namespace winrt::A2DPWBWinUI::implementation
                   UiText(". For WinUSB setup, see Troubleshooting and select only USB\\VID_0BDA&PID_A760&REV_0200.",
                          ". 문제 해결의 WinUSB 안내를 열고 Zadig에서 USB\\VID_0BDA&PID_A760&REV_0200 장치만 선택하세요.");
             ShowA760Result(message);
+            a760ReplugPending_ = driver.mode == DongleDriverMode::NotPresent;
         } else if (settings_.auto_connect_on_start && !settings_.last_device_mac.empty()) {
             if (!adapter_ready) {
                 AppendLog(LogTag::Warn, "Auto-connect skipped: dongle is not in WinUSB (Streaming) mode. "
@@ -919,6 +948,12 @@ namespace winrt::A2DPWBWinUI::implementation
             if (lp == WM_RBUTTONUP) self.ShowTrayMenu();
             return 0;
         }
+        if (message == WM_POWERBROADCAST && (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)) {
+            if (!self.userDisconnected_) {
+                self.startupRetries_ = 0;
+                self.ScheduleStartupRetry();
+            }
+        }
         if (message == WM_ENDSESSION && wp) {
             self.trayExit_ = true;
             if (self.service_) self.service_->stop_streaming_and_wait();
@@ -978,20 +1013,29 @@ namespace winrt::A2DPWBWinUI::implementation
         DeviceRecognitionText().Text(UiText(L"Device model recognition is automatic during connection.", L"연결할 때 기기 모델을 자동으로 확인합니다."));
     }
 
+    void MainWindow::UpdateIncomingPermission()
+    {
+        if (service_) service_->allow_incoming_peer(settings_.auto_connect_on_start && !userDisconnected_
+                                                       ? settings_.last_device_mac : std::string{});
+    }
+
     void MainWindow::StartLastAtLaunch()
     {
+        if (userDisconnected_ || !settings_.auto_connect_on_start || settings_.last_device_mac.empty() ||
+            !service_ || service_->bluetooth_busy()) return;
         startupConnecting_ = true;
         StartStream(settings_.last_device_mac, settings_.last_device_name, UiText("Auto-connect", "자동 연결"));
-        if (!isStreaming_) startupConnecting_ = false;
+        if (!service_->bluetooth_busy()) startupConnecting_ = false;
     }
 
     bool MainWindow::ScheduleStartupRetry()
     {
-        if (startupRetries_ >= 1 || !settings_.auto_connect_on_start || trayExit_) return false;
-        ++startupRetries_;
+        if (startupRetries_ >= 3 || !settings_.auto_connect_on_start || userDisconnected_ || trayExit_) return false;
+        constexpr int retry_seconds[]{5, 15, 30};
+        const auto delay = retry_seconds[startupRetries_++];
         startupTimer_ = dispatcher_.CreateTimer();
         startupTimer_.IsRepeating(false);
-        startupTimer_.Interval(std::chrono::seconds(15));
+        startupTimer_.Interval(std::chrono::seconds(delay));
         startupTimer_.Tick([weak = get_weak()](auto const&, auto const&) {
             if (auto self = weak.get(); self && !self->isStreaming_ && !self->trayExit_)
                 self->StartLastAtLaunch();
@@ -1017,9 +1061,9 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
         if (!service_ || a760Busy_ || sscBusy_) return;
-        if (service_->state() == A2dpService::State::Connecting) {
+        if (service_->state() == A2dpService::State::Connecting || service_->state() == A2dpService::State::Reconnecting) {
             ConnectButton().IsEnabled(false);
-            service_->stop_streaming();
+            StopStream();
             return;
         }
         if (applyingAudioSettings_) return;
@@ -1054,12 +1098,13 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
+        userDisconnected_ = false;
+        startupRetries_ = 0;
         AppendLog("Connecting to " + selectedDevice_.name + " [" + profile.codec + "]...");
         RememberLastDevice(profile.device_address, profile.device_name);
+        startingProfile_ = profile;
 
-        if (service_->start_streaming(profile)) {
-            SetStreamingUi(true);
-        } else {
+        if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
         }
@@ -1119,12 +1164,13 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
+        userDisconnected_ = false;
+        startupRetries_ = 0;
         AppendLog(std::string(UiText("Direct connect to ", "직접 연결 ")) + mac + " [" + profile.codec + "]");
         RememberLastDevice(profile.device_address, profile.device_name);
+        startingProfile_ = profile;
 
-        if (service_->start_streaming(profile)) {
-            SetStreamingUi(true);
-        } else {
+        if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
         }
@@ -1404,6 +1450,11 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnAutoConnectChanged(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&)
     {
         settings_.auto_connect_on_start = AutoConnectCheck().IsChecked().Value();
+        if (settings_.auto_connect_on_start) {
+            userDisconnected_ = false;
+            startupRetries_ = 0;
+        } else if (startupTimer_) startupTimer_.Stop();
+        UpdateIncomingPermission();
         settings_.save();
         AppendLog(LogTag::Data, settings_.auto_connect_on_start ? "Auto-connect on start: ON"
                                                               : "Auto-connect on start: OFF");
@@ -1464,6 +1515,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
+        UpdateIncomingPermission();
         const auto boost = settings_.device_volume_boost.find(mac);
         VolumeBoostSlider().Value(boost == settings_.device_volume_boost.end() ? 0 : std::clamp(boost->second, 0, 6));
         ApplyDeviceEqualizer(mac);
@@ -1525,6 +1577,8 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!service_ || applyingAudioSettings_) return;
         startupConnecting_ = false;
+        userDisconnected_ = true;
+        UpdateIncomingPermission();
         if (audioSettingsTimer_) audioSettingsTimer_.Stop();
         pendingAudioSettings_ = false;
         restoringAudioSettings_ = false;
@@ -1532,8 +1586,6 @@ namespace winrt::A2DPWBWinUI::implementation
         audioSettingsChangedDuringApply_ = false;
         if (startupTimer_) startupTimer_.Stop();
         service_->stop_streaming();
-        SetStreamingUi(false);
-        AppendLog(LogTag::Ok, "Disconnected.");
     }
 
     void MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText)
@@ -1567,9 +1619,7 @@ namespace winrt::A2DPWBWinUI::implementation
         RememberLastDevice(mac, name);
 
         startingProfile_ = profile;
-        if (service_->start_streaming(profile)) {
-            SetStreamingUi(true);
-        } else {
+        if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
         }
@@ -1582,6 +1632,8 @@ namespace winrt::A2DPWBWinUI::implementation
             AppendLog(LogTag::Warn, "No previous device. Connect once via Scan/Direct Connect first.");
             return;
         }
+        userDisconnected_ = false;
+        startupRetries_ = 0;
         StartStream(settings_.last_device_mac, settings_.last_device_name, "Reconnecting");
     }
 
@@ -2314,7 +2366,11 @@ namespace winrt::A2DPWBWinUI::implementation
             };
             budsStatus.Text(demo ? std::wstring(UiText(L"Preview only · Simulated data · Commands disabled", L"진단 미리보기 · 모의 데이터 · 명령 전송 꺼짐")) :
                 state.command_pending ? UiText(L"Waiting for device confirmation…", L"기기 응답 대기 중…") :
-                state.command_failed ? UiText(L"Setting not confirmed by device", L"기기가 설정 변경을 확인하지 않았습니다") :
+                state.command_outcome == buds::Status::CommandOutcome::SendError ?
+                    UiText(L"Could not send device setting", L"기기 설정 명령을 전송하지 못했습니다") :
+                state.command_outcome == buds::Status::CommandOutcome::DifferentValue ?
+                    UiText(L"Device reported a different setting", L"기기가 요청과 다른 설정값을 보고했습니다") :
+                state.command_failed ? UiText(L"No matching setting response", L"일치하는 설정 응답이 없습니다") :
                 state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
                 : std::wstring(state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
@@ -2972,12 +3028,13 @@ namespace winrt::A2DPWBWinUI::implementation
         trayState_ = state;
         if (state == A2dpService::State::Streaming) {
             startupConnecting_ = false;
-
+            startupRetries_ = 0;
+            if (startupTimer_) startupTimer_.Stop();
         }
         if (state == A2dpService::State::Error && startupConnecting_) {
             startupConnecting_ = false;
             if (ScheduleStartupRetry()) {
-                AppendLog(LogTag::Warn, UiText("Auto-connect retry in 15 seconds.", "15초 뒤 자동 연결을 한 번 다시 시도합니다."));
+                AppendLog(LogTag::Warn, UiText("A saved-device connection retry was scheduled.", "저장된 장치의 자동 연결 재시도를 예약했습니다."));
             }
         }
         RefreshTray();
@@ -2986,12 +3043,16 @@ namespace winrt::A2DPWBWinUI::implementation
         switch (state) {
         case A2dpService::State::Idle:
             SetStreamingUi(false);
+            RefreshDeviceList();
+            ConnectButton().IsEnabled(hasSelectedDevice_);
             ScanButton().IsEnabled(true);
             break;
         case A2dpService::State::Connecting:
             ScanButton().IsEnabled(false);
-            ConnectButton().Content(box_value(UiText(L"Cancel", L"연결 취소")));
-            ConnectButton().IsEnabled(true);
+            ConnectButton().Content(box_value(text == "status.disconnecting" ? UiText(L"Disconnecting…", L"연결 해제 중…")
+                                                                            : UiText(L"Cancel", L"연결 취소")));
+            ConnectButton().IsEnabled(text != "status.disconnecting");
+            DirectConnectButton().IsEnabled(false);
             break;
         case A2dpService::State::Streaming:
             ScanButton().IsEnabled(false);
@@ -3000,7 +3061,8 @@ namespace winrt::A2DPWBWinUI::implementation
             break;
         case A2dpService::State::Reconnecting:
             ScanButton().IsEnabled(false);
-            ConnectButton().IsEnabled(false);
+            ConnectButton().Content(box_value(UiText(L"Cancel", L"연결 취소")));
+            ConnectButton().IsEnabled(!applyingAudioSettings_);
             break;
         case A2dpService::State::Error:
             ScanButton().IsEnabled(true);
@@ -3025,6 +3087,7 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         }
         if (state == A2dpService::State::Streaming && !startingProfile_.device_address.empty()) {
+            RefreshDeviceList(startingProfile_.device_address);
             workingProfile_ = startingProfile_;
             if (service_->set_playout_buffer(settings_.audio_buffer_ms)) {
                 workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
@@ -3072,12 +3135,16 @@ namespace winrt::A2DPWBWinUI::implementation
             const StateCopy& byKey = CopyForKey(key);
             const bool isErrorKey = key.rfind("error.", 0) == 0;
             const bool keyDrivesHeadline = isErrorKey || state == A2dpService::State::Idle;
-            if (keyDrivesHeadline) copy.headline = byKey.headline;
-            if (byKey.detail && byKey.detail[0]) copy.detail = byKey.detail;
-            if (byKey.action && byKey.action[0]) copy.action = byKey.action;
-            if (isErrorKey || state != A2dpService::State::Streaming) {
-                copy.glyph = byKey.glyph;
-                copy.tone = byKey.tone;
+            if (byKey.headline && byKey.headline[0]) {
+                if (keyDrivesHeadline || key == "status.waiting_audio" || key == "status.disconnecting") copy.headline = byKey.headline;
+                if (byKey.detail && byKey.detail[0]) copy.detail = byKey.detail;
+                if (byKey.action && byKey.action[0]) copy.action = byKey.action;
+                if (isErrorKey || state != A2dpService::State::Streaming) {
+                    copy.glyph = byKey.glyph;
+                    copy.tone = byKey.tone;
+                }
+            } else if (state == A2dpService::State::Error && !isErrorKey) {
+                copy.detail = key.c_str();
             }
         }
 
@@ -3104,9 +3171,10 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    void MainWindow::RefreshDeviceList()
+    void MainWindow::RefreshDeviceList(const std::string& selectAddress)
     {
-        const auto selected = hasSelectedDevice_ ? selectedDevice_.addr_str : std::string{};
+        const auto selected = !selectAddress.empty() ? selectAddress :
+                              hasSelectedDevice_ ? selectedDevice_.addr_str : std::string{};
         const auto devices = service_->get_devices();
         auto list = DeviceListView();
         int selectedIndex = -1;
@@ -3120,9 +3188,13 @@ namespace winrt::A2DPWBWinUI::implementation
             }
             const auto name = dev.name.empty() || dev.name == dev.addr_str
                 ? std::string(UiText("Unknown device", "알 수 없는 기기")) : dev.name;
-            list.Items().Append(box_value(AToW(name + "\n(" + dev.addr_str + ")")));
+            const auto connected = isStreaming_ && dev.addr_str == startingProfile_.device_address;
+            const char* badge = connected ? UiText(" · Connected", " · 연결됨") :
+                dev.saved ? UiText(" · Saved", " · 등록됨") : "";
+            list.Items().Append(box_value(AToW(name + badge + "\n(" + dev.addr_str + ")")));
         }
         list.SelectedIndex(selectedIndex);
+        hasSelectedDevice_ = selectedIndex >= 0;
         uiReady_ = previousReady;
     }
 
@@ -3556,8 +3628,6 @@ namespace winrt::A2DPWBWinUI::implementation
             prepared = std::move(*a760Firmware_);
             a760Firmware_.reset();
         }
-        hasSelectedDevice_ = false;
-        DeviceListView().Items().Clear();
         ConnectButton().IsEnabled(false);
         A760DiagnosticsResult().Text(UiText(L"Initializing A760 RAM…", L"A760 RAM을 초기화하고 있습니다…"));
         const bool allowStartupPatch = settings_.a760_auto_init;
@@ -3582,6 +3652,8 @@ namespace winrt::A2DPWBWinUI::implementation
                                  "A760 초기화를 중단했습니다. 진단 로그에서 원인을 확인하세요.");
         ShowA760Result(std::move(report));
         SetA760Busy(false);
+        RefreshDeviceList();
+        ConnectButton().IsEnabled(ready && hasSelectedDevice_);
         if (ready && atStartup && settings_.auto_connect_on_start && !settings_.last_device_mac.empty())
             StartLastAtLaunch();
     }

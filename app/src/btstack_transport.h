@@ -115,7 +115,8 @@ public:
      * Blocks until connection + stream establishment completes or fails.
      */
     bool connect_a2dp(const uint8_t remote_addr[6]);
-    bool renew_rejected_bond();
+    void set_incoming_peer(const std::string &address);
+    bool has_incoming_peer();
     uint8_t signaling_failure() const {
         return signaling_failure_.load();
     }
@@ -203,7 +204,7 @@ public:
         headset_control_.store(mode);
         if (mode) request_buds(mode);
     }
-    headset::Pnp probe_headset_identity();
+    headset::Pnp request_headset_identity();
     std::string remote_name();
     unsigned headset_control() const {
         return headset_control_.load();
@@ -259,6 +260,9 @@ public:
     }
     uint64_t acl_credit_waits() const {
         return acl_credit_waits_.load(std::memory_order_relaxed);
+    }
+    bool first_media_sent() const {
+        return first_media_sent_.load();
     }
     uint64_t sent_rtp_bytes() const {
         return sent_rtp_bytes_.load();
@@ -341,11 +345,14 @@ private:
     std::atomic<bool> init_result_{false};
     std::atomic<bool> connect_result_{false};
     std::atomic<uint8_t> signaling_failure_{0};
-    std::atomic<int> rebond_result_{-1};
-    void *rebond_event_ = nullptr;
-    std::array<uint8_t, 6> rebond_address_{};
-    std::atomic<bool> rebond_requested_{false};
-    bool rebond_in_progress_ = false, rebond_disconnect_requested_ = false;
+    std::mutex peer_mutex_;
+    std::array<uint8_t, 6> standby_peer_{};
+    bool standby_enabled_ = false;
+    bool standby_applied_ = false;
+    bool incoming_pending_ = false;
+    bool outgoing_pending_ = false;
+    uint64_t connection_tick_ = 0;
+
     std::atomic<bool> stream_result_{false};
     std::atomic<bool> start_result_{false};
 
@@ -395,7 +402,6 @@ private:
     /* Stored remote address for reconnection (big-endian / BTstack format) */
     static void buds_tick(btstack_timer_source *timer);
     static void pnp_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
-    void *pnp_event_ = nullptr;
     std::mutex remote_name_mutex_;
     std::string remote_name_;
     unsigned remote_name_attempts_ = 0;
@@ -491,6 +497,7 @@ private:
     bool media_can_send_pending_ = false;
     uint64_t media_can_send_requested_at_ = 0;
     std::atomic<uint64_t> sent_rtp_bytes_{0};
+    std::atomic<bool> first_media_sent_{false};
     std::atomic<uint32_t> link_send_errors_{0};
     std::atomic<uint32_t> playout_buffer_ms_{36};
     std::atomic<uint32_t> applied_playout_ms_{0};

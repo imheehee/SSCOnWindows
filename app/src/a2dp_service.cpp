@@ -866,7 +866,8 @@ std::string A2dpService::ssc_error() {
 
 void A2dpService::notify_state(State s, const std::string &text) {
     state_.store(s);
-    fprintf(stderr, "A2dpService: state=%d text=%s\n", (int)s, text.c_str());
+    fprintf(stderr, "A2dpService: session=%llu state=%d text=%s\n",
+            static_cast<unsigned long long>(connection_generation()), (int)s, text.c_str());
     fflush(stderr);
     std::lock_guard<std::mutex> lock(cb_mutex_);
     if (state_cb_) state_cb_(s, text);
@@ -1123,6 +1124,17 @@ std::string A2dpService::negotiation_log() {
     return transport_ ? transport_->negotiation_log() : std::string{};
 }
 
+void A2dpService::allow_incoming_peer(const std::string &address) {
+    std::lock_guard<std::mutex> lock(transport_mutex_);
+    incoming_peer_ = address;
+    if (transport_) transport_->set_incoming_peer(address);
+}
+
+bool A2dpService::pending_incoming_peer() {
+    std::unique_lock<std::mutex> lock(transport_mutex_, std::try_to_lock);
+    return lock && transport_ && transport_->has_incoming_peer();
+}
+
 bool A2dpService::ensure_btstack_init() {
     std::lock_guard<std::mutex> lock(transport_mutex_);
     if (btstack_ready_.load() && transport_ && transport_->hci_ready()) return true;
@@ -1161,7 +1173,8 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
         transport_->set_hci_dump_file(get_config_dir() + "\\hci_dump.pklg");
     }
     transport_->set_firmware_dir(get_config_dir());
-    if (!firmware || is_portable()) transport_->set_link_key_dir(get_config_dir());
+    transport_->set_link_key_dir(get_config_dir());
+    transport_->set_incoming_peer(incoming_peer_);
 
     if (firmware) {
         transport_->set_a760_experiment(std::move(*firmware));
@@ -1348,6 +1361,7 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
 
     // Finish callbacks from the previous session before publishing a new profile.
     if (worker_thread_.joinable()) worker_thread_.join();
+    connection_generation_.fetch_add(1);
     device_caps_bits_.store(0, std::memory_order_release);
     active_profile_ = profile;
     set_ldac_quality(ProfileManager::quality_to_index(profile.quality));
@@ -1389,20 +1403,7 @@ void A2dpService::request_stop_streaming() {
             transport_->cancel_pending_waits();
     }
 
-    /* Poll for thread to finish (don't block UI forever) */
-    int wait = 0;
-    while (running_.load() && wait < 100) {
-        Sleep(50);
-        wait++;
-    }
-    fprintf(stderr, "A2dpService: stop_streaming wait=%d running=%d\n", wait, running_.load());
-    fflush(stderr);
-
-    running_.store(false);
-    /* The headset's capabilities describe the *current* link; once it is gone
-     * the UI must fall back to "not known" rather than keep showing them. */
-    set_device_caps(false, false, false, false, 0);
-    notify_state(State::Idle, L("status.ready"));
+    if (running_.load()) notify_state(State::Connecting, "status.disconnecting");
 }
 
 void A2dpService::stop_streaming_and_wait() {
@@ -1444,36 +1445,11 @@ void A2dpService::streaming_thread_func() {
         g_ctx.running.store(false);
         g_ctx.encoder.store(nullptr);
         g_ctx.transport.store(nullptr);
-        running_.store(false);
     }
     speaker_mute_.worker_finished();
-}
-
-void A2dpService::persist_link_key(const uint8_t addr_le[6]) {
-    if (!transport_) return;
-
-    std::string hex;
-    int type = 0;
-    if (!transport_->get_link_key_hex(addr_le, hex, type)) return;
-
-    std::string addr_str = BtDeviceDiscovery::format_address(addr_le);
-
-    profile_mgr_.load();
-    for (size_t i = 0; i < profile_mgr_.profiles().size(); i++) {
-        const auto &prof = profile_mgr_.profiles()[i];
-        if (prof.device_address != addr_str) continue;
-        if (!prof.link_key.empty() && prof.link_key == hex && prof.link_key_type == type) {
-            return; /* nothing changed */
-        }
-        ConnectionProfile updated = prof;
-        updated.link_key = hex;
-        updated.link_key_type = type;
-        profile_mgr_.update(i, updated);
-        fprintf(stderr,
-                "A2dpService: stored link key into profile '%s' (%s)\n",
-                updated.name.c_str(), addr_str.c_str());
-        return;
-    }
+    set_device_caps(false, false, false, false, 0);
+    running_.store(false);
+    if (stop_requested_.load()) notify_state(State::Idle, L("status.ready"));
 }
 
 void A2dpService::streaming_thread_func_inner() {
@@ -1491,7 +1467,6 @@ void A2dpService::streaming_thread_func_inner() {
     uint8_t target_addr[6] = {};
     if (!BtDeviceDiscovery::parse_address(p.device_address.c_str(), target_addr)) {
         notify_state(State::Error, L("error.invalid_address"));
-        running_.store(false);
         return;
     }
 
@@ -1526,7 +1501,6 @@ void A2dpService::streaming_thread_func_inner() {
     notify_state(State::Connecting, L("status.initializing_btstack"));
     if (!ensure_btstack_init()) {
         notify_state(State::Error, L("error.btstack_init"));
-        running_.store(false);
         return;
     }
 
@@ -1534,50 +1508,33 @@ void A2dpService::streaming_thread_func_inner() {
     LOG_INFO("A2dpService: BTstack initialized successfully");
 
     if (stop_requested_.load()) {
-        running_.store(false);
-        notify_state(State::Idle, L("status.ready"));
         return;
     }
 
-    /* Seed stored link key (if any) so pairing is skipped on reconnect (5.6) */
-    if (!p.link_key.empty()) {
-        if (transport->seed_link_key(target_addr, p.link_key, p.link_key_type)) {
-            LOG_INFO("A2dpService: seeded stored link key for %s", p.device_address.c_str());
-        }
-    }
-
-    /* Connect */
+    /* HCI restores saved bonds using the active controller address. */
     notify_state(State::Connecting, L("status.connecting_device"));
-    bool connected = transport->connect_a2dp(target_addr);
-    if (!connected && !stop_requested_.load() && transport->renew_rejected_bond() && !stop_requested_.load())
-        connected = transport->connect_a2dp(target_addr);
+    const bool connected = transport->connect_a2dp(target_addr);
     if (!connected) {
         if (stop_requested_.load()) {
-            running_.store(false);
-            notify_state(State::Idle, L("status.ready"));
             return;
         }
         const auto code = transport->signaling_failure();
         if (code) {
             char detail[120]{};
-            snprintf(detail, sizeof(detail), "A2DP signaling 0x%02X%s", code, code == 0x66 ? " — L2CAP security refused" : code == 0x82 ? " — SDP Audio Sink not found"
-                                                                                                                                        : "");
+            snprintf(detail, sizeof(detail), "A2DP signaling 0x%02X%s", code, code == 0x63 ? " — PIN or link key missing (saved bond retained)" : code == 0x66 ? " — L2CAP security refused (saved bond retained)"
+                                                                                                                                              : code == 0x82   ? " — SDP Audio Sink not found"
+                                                                                                                                                               : "");
             notify_state(State::Error, detail);
         } else {
             notify_state(State::Error, L("error.pairing_hint"));
         }
-        running_.store(false);
         return;
     }
 
     LOG_INFO("A2dpService: device connected, negotiating codec");
-    /* Capture the (possibly re-paired) key into the connected profile */
-    persist_link_key(target_addr);
 
     if (stop_requested_.load()) {
         transport->disconnect();
-        running_.store(false);
-        notify_state(State::Idle, L("status.ready"));
         return;
     }
 
@@ -1586,12 +1543,10 @@ void A2dpService::streaming_thread_func_inner() {
     auto raw_caps = transport->get_remote_caps();
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
-    const auto pnp = transport->probe_headset_identity();
+    const auto pnp = transport->request_headset_identity();
     if (auto name = transport->remote_name(); !name.empty()) p.device_name = std::move(name);
     const auto identity = headset::identify(p.device_name, raw_caps.ssc, p.confirmed_sm_r190, pnp);
-    if (identity.control) transport->select_headset_control(identity.control);
     const bool buds_profile = identity.r190_compatibility;
-    if (identity.control) transport->select_headset_control(identity.control);
     uint8_t supported_modes = 0;
     if (transport->supports_ssc(44100)) supported_modes |= 1;
     if (!buds_profile) {
@@ -1680,7 +1635,6 @@ void A2dpService::streaming_thread_func_inner() {
         notify_state(stop_requested_.load() ? State::Idle : State::Error,
                      L(stop_requested_.load() ? "status.ready" : "error.no_compatible_codec"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
 
@@ -1705,7 +1659,6 @@ void A2dpService::streaming_thread_func_inner() {
         LOG_WARN("Requested capture rate %u Hz has no matching device capability", p.sample_rate);
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
 
@@ -1714,7 +1667,6 @@ void A2dpService::streaming_thread_func_inner() {
         if (!wasapi_capture.init(preferred_sr, nullptr, true)) {
             notify_state(State::Error, L("error.wasapi_init"));
             transport->disconnect();
-            running_.store(false);
             return;
         }
         break;
@@ -1733,7 +1685,6 @@ void A2dpService::streaming_thread_func_inner() {
         if (dev_id.empty()) {
             notify_state(State::Error, L("error.no_virtual_device_selected"));
             transport->disconnect();
-            running_.store(false);
             return;
         }
         if (p.auto_switch_device) {
@@ -1749,7 +1700,6 @@ void A2dpService::streaming_thread_func_inner() {
                 original_default_device_.clear();
             }
             transport->disconnect();
-            running_.store(false);
             return;
         }
         break;
@@ -1771,7 +1721,6 @@ void A2dpService::streaming_thread_func_inner() {
         transport->log_audio_diagnostic("LDAC: WASAPI did not supply the negotiated PCM rate");
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
     uint32_t encode_sr = auto_rate ? auto_rate : sr;
@@ -1801,7 +1750,6 @@ void A2dpService::streaming_thread_func_inner() {
     if (!auto_rate && !transport->configure_codec(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), quality, p.ssc_48_mode)) {
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
 
@@ -1840,7 +1788,6 @@ void A2dpService::streaming_thread_func_inner() {
     case AudioCodec::AAC:
         notify_state(State::Error, L("error.aac_unavailable"));
         transport->disconnect();
-        running_.store(false);
         return;
 #endif
     case AudioCodec::SSC: {
@@ -1888,7 +1835,6 @@ void A2dpService::streaming_thread_func_inner() {
         }
         notify_state(State::Error, L("error.encoder_init"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
 
@@ -1913,7 +1859,6 @@ void A2dpService::streaming_thread_func_inner() {
     if (!started) {
         notify_state(State::Error, L("error.stream_start"));
         transport->disconnect();
-        running_.store(false);
         return;
     }
 
@@ -1985,7 +1930,6 @@ void A2dpService::streaming_thread_func_inner() {
             AudioDeviceEnumerator::set_default_device(original_default_device_);
             original_default_device_.clear();
         }
-        running_.store(false);
         return;
     }
 
@@ -2008,13 +1952,14 @@ void A2dpService::streaming_thread_func_inner() {
             AudioDeviceEnumerator::set_default_device(original_default_device_);
             original_default_device_.clear();
         }
-        running_.store(false);
         return;
     }
 
     bool first_media_confirmed = false;
     bool startup_retried = false;
     auto capture_started_at = GetTickCount64();
+    bool first_pcm = false;
+    notify_state(State::Connecting, "status.waiting_audio");
     transport->log_audio_diagnostic("Capture started: tick=" + std::to_string(capture_started_at));
 
     /* Main loop: keep streaming, auto-reconnect on disconnect */
@@ -2033,7 +1978,11 @@ void A2dpService::streaming_thread_func_inner() {
                 break;
             }
 
-            if (!first_media_confirmed && transport->sent_rtp_bytes()) {
+            if (!first_pcm && diag_capture_bytes.load()) {
+                first_pcm = true;
+                transport->log_audio_diagnostic("First PCM observed: elapsed=" + std::to_string(GetTickCount64() - capture_started_at) + " ms");
+            }
+            if (!first_media_confirmed && transport->first_media_sent()) {
                 first_media_confirmed = true;
                 notify_state(State::Streaming, L(startup_retried ? "status.reconnected" : "status.connected"));
                 notify_stream_info(stream_info);
@@ -2073,12 +2022,15 @@ void A2dpService::streaming_thread_func_inner() {
                 encoder->shutdown();
 
                 bool reconnected = false;
-                const int max_attempts = downgrade ? 1 : 10;
+                const int max_attempts = downgrade || startup_stalled ? 1 : 3;
                 for (int attempt = 1; attempt <= max_attempts && !stop_requested_.load(); attempt++) {
                     char msg[64];
                     snprintf(msg, sizeof(msg), L("status.reconnect_attempt"), attempt, max_attempts);
                     notify_state(State::Reconnecting, msg);
-                    Sleep(3000);
+                    const int delay_ms = attempt == 1 ? 300 : attempt == 2 ? 3000
+                                                                           : 8000;
+                    for (int elapsed = 0; elapsed < delay_ms && !stop_requested_.load(); elapsed += 100) Sleep(100);
+                    transport->log_audio_diagnostic("Reconnect attempt " + std::to_string(attempt) + "/" + std::to_string(max_attempts));
 
                     if (stop_requested_.load()) break;
 
@@ -2141,6 +2093,7 @@ void A2dpService::streaming_thread_func_inner() {
                 }
                 first_media_confirmed = false;
                 capture_started_at = GetTickCount64();
+                first_pcm = false;
             }
         }
     } catch (...) {
@@ -2167,21 +2120,12 @@ void A2dpService::streaming_thread_func_inner() {
     transport->stop_stream();
     transport->disconnect();
 
-    /* Persist final link key state into the profile (5.6) */
-    persist_link_key(target_addr);
-
     if (!original_default_device_.empty()) {
         AudioDeviceEnumerator::set_default_device(original_default_device_);
         original_default_device_.clear();
     }
 
     encoder->shutdown();
-    running_.store(false);
-    if (!stop_requested_.load()) {
-        /* Abnormal exit (error in loop) — state already set */
-    } else {
-        notify_state(State::Idle, L("status.ready"));
-    }
 
     CoUninitialize();
 }

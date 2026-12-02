@@ -72,7 +72,12 @@ struct Status {
     std::array<uint64_t, 3> battery_time{};
     std::array<int, 3> last_battery{-1, -1, -1};
     int ear_detection = -1, personalized_volume = -1, allow_noise_off = -1;
+    enum class CommandOutcome { None,
+                                Timeout,
+                                SendError,
+                                DifferentValue };
     bool command_pending = false, command_failed = false;
+    CommandOutcome command_outcome = CommandOutcome::None;
 };
 inline bool parse_status(const uint8_t *data, size_t size, Status &status, bool vendor_spp = false) {
     if (size < 18 || data[12] > 2 || (!vendor_spp && (data[9] > 6 || data[10] > 1))) return false;

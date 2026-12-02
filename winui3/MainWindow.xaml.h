@@ -77,7 +77,8 @@ namespace winrt::A2DPWBWinUI::implementation
 
         void UpdateUI(const A2dpService::State& state, const std::string& text);
         void UpdateStatusCard(const A2dpService::State& state, const std::string& key);
-        void RefreshDeviceList();
+        void RefreshDeviceList(const std::string& selectAddress = {});
+        void UpdateIncomingPermission();
         void UpdateStatusDevice(const std::string& name, const std::string& mac);
         void AppendLog(const std::string& text);
         void AppendLog(LogTag tag, const std::string& text);
@@ -148,6 +149,9 @@ namespace winrt::A2DPWBWinUI::implementation
         uint32_t muteRestore_ = 100;
         unsigned startupRetries_ = 0;
         bool startupConnecting_ = false;
+        bool userDisconnected_ = false;
+        uint64_t adapterProbeAt_ = 0;
+        bool a760ReplugPending_ = false;
         std::string trayFormat_;
         A2dpService::State trayState_ = A2dpService::State::Idle;
         Microsoft::UI::Dispatching::DispatcherQueueTimer startupTimer_{nullptr};

@@ -1,8 +1,8 @@
 /*
  * File-backed link key database for BTstack
  *
- * Stores all link keys in a single text file (link_keys.txt).
- * Format: one entry per line — "XX-XX-XX-XX-XX-XX <32-hex-key> <type>"
+ * Each controller has its own Windows DPAPI-protected store.
+ * A legacy unscoped text store is migrated once after a successful write.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -17,33 +17,29 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wincrypt.h>
 #endif
 
 #define MAX_LINK_KEYS 32
-#define ADDR_STR_LEN  18  /* "XX-XX-XX-XX-XX-XX\0" */
-#define KEY_HEX_LEN   32  /* 16 bytes * 2 hex chars */
-#define LINE_BUF_LEN  64  /* addr(17) + space(1) + key(32) + space(1) + type(1) + NL(1) + pad */
+#define ADDR_STR_LEN 18 /* "XX-XX-XX-XX-XX-XX\0" */
+#define KEY_HEX_LEN 32  /* 16 bytes * 2 hex chars */
+#define LINE_BUF_LEN 64 /* addr(17) + space(1) + key(32) + space(1) + type(1) + NL(1) + pad */
 
-/* Storage directory set by caller */
-static char db_dir[260];  /* MAX_PATH on Windows */
+static char db_dir[260];
+static char db_filepath[320];
+static bd_addr_t local_address;
+static int local_ready;
+static int write_blocked;
 
-/* Full path to the link_keys.txt file */
-static char db_filepath[260];
-
-/* In-memory cache of link keys (loaded from file) */
 typedef struct {
-    bd_addr_t       addr;
-    link_key_t      key;
+    bd_addr_t addr;
+    link_key_t key;
     link_key_type_t type;
-    int             used;
+    int used;
 } link_key_entry_t;
 
 static link_key_entry_t entries[MAX_LINK_KEYS];
 static int num_entries = 0;
-
-static void build_filepath(void) {
-    snprintf(db_filepath, sizeof(db_filepath), "%s\\link_keys.txt", db_dir);
-}
 
 static char *addr_to_dash_str(const bd_addr_t addr) {
     return bd_addr_to_str_with_delimiter(addr, '-');
@@ -56,15 +52,14 @@ static int parse_hex_byte(const char *s) {
 }
 
 /* Load all entries from the file into the in-memory cache */
-static void load_from_file(void) {
+static void load_legacy(const char *path) {
     FILE *f = NULL;
     num_entries = 0;
 
-    build_filepath();
 #ifdef _MSC_VER
-    fopen_s(&f, db_filepath, "r");
+    fopen_s(&f, path, "r");
 #else
-    f = fopen(db_filepath, "r");
+    f = fopen(path, "r");
 #endif
     if (!f) return;
 
@@ -86,14 +81,17 @@ static void load_from_file(void) {
         int valid = 1;
         for (i = 0; i < 16; i++) {
             int b = parse_hex_byte(&key_str[i * 2]);
-            if (b < 0) { valid = 0; break; }
+            if (b < 0) {
+                valid = 0;
+                break;
+            }
             key[i] = (uint8_t)b;
         }
         if (!valid) continue;
 
         /* Type digit after key + space */
         int type_val = 0;
-        if (sscanf(&key_str[KEY_HEX_LEN + 1], "%d", &type_val) != 1) continue;
+        if (sscanf(&key_str[KEY_HEX_LEN + 1], "%d", &type_val) != 1 || type_val < 0 || type_val > 8) continue;
 
         memcpy(entries[num_entries].addr, addr, 6);
         memcpy(entries[num_entries].key, key, 16);
@@ -104,52 +102,80 @@ static void load_from_file(void) {
     fclose(f);
 }
 
-/* Write all in-memory entries to the file (atomic via temp + rename) */
-static void save_to_file(void) {
-    build_filepath();
+enum { record_size = 6 + 16 + 1 };
 
-    char tmp_path[268];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", db_filepath);
-
-    FILE *f = NULL;
-#ifdef _MSC_VER
-    fopen_s(&f, tmp_path, "w");
-#else
-    f = fopen(tmp_path, "w");
-#endif
-    if (!f) {
-        log_error("btstack_link_key_db_file: failed to write %s", tmp_path);
-        return;
-    }
-
-    fprintf(f, "# BTstack link key database — do not edit while app is running\n");
-
-    int i;
-    for (i = 0; i < num_entries; i++) {
-        if (!entries[i].used) continue;
-
-        char *addr_str = addr_to_dash_str(entries[i].addr);
-
-        /* Write key as 32 hex chars */
-        char key_hex[KEY_HEX_LEN + 1];
-        int j;
-        for (j = 0; j < 16; j++) {
-            sprintf(&key_hex[j * 2], "%02x", entries[i].key[j]);
-        }
-        key_hex[KEY_HEX_LEN] = '\0';
-
-        fprintf(f, "%s %s %d\n", addr_str, key_hex, (int)entries[i].type);
-    }
-
-    fclose(f);
-
-    /* Atomic replace */
+static int save_to_file(void) {
+    if (!local_ready || write_blocked) return 0;
 #ifdef _WIN32
-    MoveFileExA(tmp_path, db_filepath, MOVEFILE_REPLACE_EXISTING);
+    uint8_t plain[4 + MAX_LINK_KEYS * record_size] = {'S', 'S', 'K', 1};
+    for (int i = 0; i < num_entries; ++i) {
+        uint8_t *row = plain + 4 + i * record_size;
+        memcpy(row, entries[i].addr, 6);
+        memcpy(row + 6, entries[i].key, 16);
+        row[22] = (uint8_t)entries[i].type;
+    }
+    DATA_BLOB input = {(DWORD)(4 + num_entries * record_size), plain};
+    DATA_BLOB entropy = {6, local_address};
+    DATA_BLOB encrypted = {0};
+    if (!CryptProtectData(&input, L"SSCOnWindows Bluetooth bonds", &entropy, NULL, NULL,
+                          CRYPTPROTECT_UI_FORBIDDEN, &encrypted)) {
+        SecureZeroMemory(plain, sizeof(plain));
+        log_error("Bluetooth bond store: DPAPI protection failed");
+        return 0;
+    }
+    SecureZeroMemory(plain, sizeof(plain));
+    char temp[330];
+    snprintf(temp, sizeof(temp), "%s.tmp", db_filepath);
+    FILE *f = fopen(temp, "wb");
+    int ok = 0;
+    if (f) {
+        ok = fwrite(encrypted.pbData, 1, encrypted.cbData, f) == encrypted.cbData;
+        if (fclose(f) != 0) ok = 0;
+    }
+    LocalFree(encrypted.pbData);
+    if (ok) ok = MoveFileExA(temp, db_filepath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) {
+        DeleteFileA(temp);
+        log_error("Bluetooth bond store: protected write failed");
+    }
+    return ok;
 #else
-    rename(tmp_path, db_filepath);
+    return 0;
 #endif
 }
+
+#ifdef _WIN32
+static int load_protected(void) {
+    FILE *f = fopen(db_filepath, "rb");
+    if (!f) return 0;
+    uint8_t ciphertext[4096];
+    const size_t count = fread(ciphertext, 1, sizeof(ciphertext), f);
+    const int complete = feof(f);
+    fclose(f);
+    DATA_BLOB input = {(DWORD)count, ciphertext};
+    DATA_BLOB entropy = {6, local_address};
+    DATA_BLOB plain = {0};
+    int ok = complete && count && CryptUnprotectData(&input, NULL, &entropy, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain);
+    if (ok) {
+        ok = plain.cbData >= 4 && memcmp(plain.pbData, "SSK\1", 4) == 0 &&
+             (plain.cbData - 4) % record_size == 0 && (plain.cbData - 4) / record_size <= MAX_LINK_KEYS;
+        if (ok) {
+            for (DWORD offset = 4; offset < plain.cbData; offset += record_size) {
+                const uint8_t *row = plain.pbData + offset;
+                if (row[22] > 8) continue;
+                link_key_entry_t *entry = &entries[num_entries++];
+                memcpy(entry->addr, row, 6);
+                memcpy(entry->key, row + 6, 16);
+                entry->type = (link_key_type_t)row[22];
+                entry->used = 1;
+            }
+        }
+        SecureZeroMemory(plain.pbData, plain.cbData);
+        LocalFree(plain.pbData);
+    }
+    return ok;
+}
+#endif
 
 /* Find entry index for addr, or -1 */
 static int find_entry(const bd_addr_t addr) {
@@ -164,21 +190,50 @@ static int find_entry(const bd_addr_t addr) {
 /* ---- btstack_link_key_db_t interface implementation ---- */
 
 static void db_open(void) {
-    load_from_file();
-    log_info("btstack_link_key_db_file: loaded %d link key(s) from %s", num_entries, db_filepath);
+    memset(entries, 0, sizeof(entries));
+    num_entries = 0;
+    local_ready = 0;
+    write_blocked = 0;
 }
 
 static void db_set_local_bd_addr(bd_addr_t bd_addr) {
-    (void)bd_addr;  /* single-adapter app, no per-adapter segregation */
+    if (local_ready && memcmp(local_address, bd_addr, 6) == 0) return;
+    db_open();
+    memcpy(local_address, bd_addr, 6);
+    static const bd_addr_t zero_address = {0};
+    local_ready = db_dir[0] && memcmp(local_address, zero_address, 6) != 0;
+    if (!local_ready) return;
+    snprintf(db_filepath, sizeof(db_filepath), "%s\\link_keys-%s.dpapi", db_dir, addr_to_dash_str(bd_addr));
+#ifdef _WIN32
+    const DWORD attributes = GetFileAttributesA(db_filepath);
+    if (attributes != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) {
+        if (!load_protected()) {
+            write_blocked = 1;
+            log_error("Bluetooth bond store: protected file unreadable; original preserved");
+        }
+    } else {
+        char legacy[300];
+        snprintf(legacy, sizeof(legacy), "%s\\link_keys.txt", db_dir);
+        load_legacy(legacy);
+        if (num_entries && save_to_file()) {
+            if (!DeleteFileA(legacy))
+                log_error("Bluetooth bond store: migrated, but legacy file could not be removed");
+        }
+    }
+    log_info("Bluetooth bond store: controller=%s keys=%d", addr_to_dash_str(bd_addr), num_entries);
+#endif
 }
 
 static void db_close(void) {
-    /* nothing to do — already saved on each put/delete */
+    db_open();
 }
 
 static int db_get_link_key(bd_addr_t bd_addr, link_key_t link_key, link_key_type_t *type) {
     int idx = find_entry(bd_addr);
-    if (idx < 0) return 0;
+    if (idx < 0) {
+        log_info("Bluetooth bond store: no saved key for %s", addr_to_dash_str(bd_addr));
+        return 0;
+    }
 
     memcpy(link_key, entries[idx].key, 16);
     *type = entries[idx].type;
@@ -191,9 +246,8 @@ static void db_put_link_key(bd_addr_t bd_addr, link_key_t link_key, link_key_typ
     if (idx < 0) {
         /* Add new entry */
         if (num_entries >= MAX_LINK_KEYS) {
-            /* Evict oldest (first) entry */
-            memmove(&entries[0], &entries[1], sizeof(link_key_entry_t) * (MAX_LINK_KEYS - 1));
-            num_entries = MAX_LINK_KEYS - 1;
+            log_error("Bluetooth bond store: capacity reached; existing bonds preserved");
+            return;
         }
         idx = num_entries++;
     }
@@ -203,23 +257,13 @@ static void db_put_link_key(bd_addr_t bd_addr, link_key_t link_key, link_key_typ
     entries[idx].type = type;
     entries[idx].used = 1;
 
-    save_to_file();
-    log_info("btstack_link_key_db_file: stored link key for %s", addr_to_dash_str(bd_addr));
+    const int saved = save_to_file();
+    log_info("Bluetooth bond store: key received; persisted=%d", saved);
 }
 
 static void db_delete_link_key(bd_addr_t bd_addr) {
-    int idx = find_entry(bd_addr);
-    if (idx < 0) return;
-
-    /* Shift remaining entries down */
-    if (idx < num_entries - 1) {
-        memmove(&entries[idx], &entries[idx + 1],
-                sizeof(link_key_entry_t) * (num_entries - 1 - idx));
-    }
-    num_entries--;
-
-    save_to_file();
-    log_info("btstack_link_key_db_file: deleted link key for %s", addr_to_dash_str(bd_addr));
+    (void)bd_addr;
+    log_info("Bluetooth bond store: retained saved key after stack invalidation request");
 }
 
 /* ---- Iterator ---- */
@@ -274,6 +318,6 @@ void btstack_link_key_db_file_set_path(const char *dir_path) {
     db_dir[sizeof(db_dir) - 1] = '\0';
 }
 
-const btstack_link_key_db_t * btstack_link_key_db_file_instance(void) {
+const btstack_link_key_db_t *btstack_link_key_db_file_instance(void) {
     return &btstack_link_key_db_file;
 }

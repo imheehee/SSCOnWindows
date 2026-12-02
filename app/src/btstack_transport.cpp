@@ -181,8 +181,6 @@ BtStackTransport::BtStackTransport() {
     start_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     disconnect_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     inquiry_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-    rebond_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-    pnp_event_ = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     cancel_event_ = CreateEventA(nullptr, TRUE, FALSE, nullptr); /* manual-reset */
     auto *reg = new btstack_context_callback_registration_t();
     memset(reg, 0, sizeof(*reg));
@@ -199,8 +197,6 @@ BtStackTransport::~BtStackTransport() {
     CloseHandle(disconnect_event_);
     CloseHandle(inquiry_event_);
     CloseHandle(cancel_event_);
-    if (pnp_event_) CloseHandle(pnp_event_);
-    if (rebond_event_) CloseHandle(rebond_event_);
     delete static_cast<btstack_context_callback_registration_t *>(media_trigger_reg_);
     delete static_cast<btstack_timer_source_t *>(media_timer_);
 }
@@ -443,6 +439,11 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
 
     /* Initialize A2DP Source */
     a2dp_source_init();
+    a2dp_source_register_media_config_validator([](const avdtp_stream_endpoint_t *, const uint8_t *, uint16_t) -> uint8_t {
+        // The application is the A2DP source. Even for an incoming signaling
+        // connection it selects the codec and configures its matching encoder.
+        return AVDTP_ERROR_CODE_BAD_STATE;
+    });
     a2dp_source_register_packet_handler(&packet_handler_trampoline);
 
     /* Initialize AVRCP (volume control) */
@@ -811,26 +812,44 @@ bool BtStackTransport::get_link_key_hex(const uint8_t remote_addr[6],
 /* Connect                                                                   */
 /* ======================================================================== */
 
-bool BtStackTransport::renew_rejected_bond() {
-    if (!rebond_event_ || signaling_failure() != L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ||
-        WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
-    ResetEvent(rebond_event_);
-    rebond_result_.store(-1);
-    rebond_requested_.store(true);
-    const bool finished = wait_for_event(rebond_event_, CONNECT_TIMEOUT_MS);
-    rebond_requested_.store(false);
-    log_negotiation("A2DP security recovery: dedicated bonding result=%d completed=%d\n", rebond_result_.load(), finished);
-    return finished && rebond_result_.load() == 0;
+void BtStackTransport::set_incoming_peer(const std::string &address) {
+    bd_addr_t parsed{};
+    std::lock_guard<std::mutex> guard(peer_mutex_);
+    standby_enabled_ = address.size() == 17 && sscanf_bd_addr(address.c_str(), parsed);
+    std::copy_n(parsed, 6, standby_peer_.begin());
+}
+
+bool BtStackTransport::has_incoming_peer() {
+    std::lock_guard<std::mutex> guard(peer_mutex_);
+    return standby_enabled_ && incoming_pending_ && a2dp_cid_.load() &&
+           memcmp(remote_addr_be_, standby_peer_.data(), 6) == 0;
 }
 
 bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
-    if (!hci_ready_.load() || !disconnect()) return false;
+    if (!hci_ready_.load()) return false;
 
     /* BTstack uses bd_addr_t as big-endian, but our addr is little-endian (Windows BTH_ADDR) */
     bd_addr_t addr;
     for (int i = 0; i < 6; i++) {
         addr[i] = remote_addr[5 - i];
     }
+
+    // A receiver may have opened signaling while the UI was idle. Adopt it
+    // only for the same selected address and run the normal source negotiation.
+    bool adopt = false;
+    {
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        adopt = incoming_pending_ && a2dp_cid_.load() && memcmp(remote_addr_be_, addr, 6) == 0;
+        if (adopt) incoming_pending_ = false;
+    }
+    if (adopt) {
+        log_negotiation("Session adopted receiver-initiated AVDTP signaling\n");
+        const bool ready = connected_.load() || wait_for_event(connect_event_, CONNECT_TIMEOUT_MS);
+        if (ready && connect_result_.load()) return true;
+        disconnect();
+        return false;
+    }
+    if (!disconnect()) return false;
 
     pnp_requested_.store(false);
     pnp_epoch_.fetch_add(1);
@@ -847,8 +866,15 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
         remote_name_attempts_ = 0;
         remote_name_retry_at_ = 0;
     }
-    memcpy(remote_addr_be_, addr, 6);
-    has_remote_addr_ = true;
+    {
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        memcpy(remote_addr_be_, addr, 6);
+        has_remote_addr_ = true;
+        incoming_pending_ = false;
+        outgoing_pending_ = true;
+        connection_tick_ = GetTickCount64();
+    }
+    log_negotiation("Session outgoing A2DP request: tick=%llu\n", static_cast<unsigned long long>(connection_tick_));
 
     /* Reset remote capabilities */
     remote_caps_ = {};
@@ -882,12 +908,18 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     CloseHandle(req.done_event);
 
     if (req.u8_result != ERROR_CODE_SUCCESS) {
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        outgoing_pending_ = false;
         log_negotiation("A2DP establish request failed: status=0x%02X\n", req.u8_result);
         return false;
     }
 
     /* Wait for stream establishment (includes signaling connection + SEP discovery) */
     if (!wait_for_event(connect_event_, CONNECT_TIMEOUT_MS)) {
+        {
+            std::lock_guard<std::mutex> guard(peer_mutex_);
+            outgoing_pending_ = false;
+        }
         log_negotiation("A2DP signaling or capability discovery timed out or was cancelled\n");
         disconnect();
         return false;
@@ -1181,6 +1213,7 @@ bool BtStackTransport::disconnect() {
     if (a2dp_cid_ == 0) return true;
 
     streaming_.store(false);
+    log_negotiation("AVDTP disconnect requested: CID=%u tick=%llu\n", a2dp_cid_.load(), static_cast<unsigned long long>(GetTickCount64()));
 
     /* Dispatch a2dp_source_disconnect to BTstack thread */
     ResetEvent(static_cast<HANDLE>(disconnect_event_));
@@ -1251,6 +1284,7 @@ bool BtStackTransport::start_stream() {
     /* Clear stale start event from any previous attempt */
     ResetEvent(static_cast<HANDLE>(start_event_));
     start_result_.store(false);
+    first_media_sent_.store(false);
 
     /* Dispatch a2dp_source_start_stream to BTstack thread */
     RunLoopRequest req = {};
@@ -1571,16 +1605,22 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             log_negotiation("HCI encryption change: status=0x%02X enabled=%u\n",
                             hci_event_encryption_change_get_status(packet), hci_event_encryption_change_get_encryption_enabled(packet));
             break;
-        case GAP_EVENT_DEDICATED_BONDING_COMPLETED: {
-            bd_addr_t address;
-            gap_event_dedicated_bonding_completed_get_address(packet, address);
-            if (rebond_in_progress_ && memcmp(address, rebond_address_.data(), 6) == 0) {
-                rebond_in_progress_ = false;
-                rebond_result_.store(gap_event_dedicated_bonding_completed_get_status(packet));
-                SetEvent(rebond_event_);
-            }
+        case HCI_EVENT_CONNECTION_REQUEST:
+            log_negotiation("HCI incoming connection request: link type=%u\n", hci_event_connection_request_get_link_type(packet));
+            break;
+        case HCI_EVENT_LINK_KEY_REQUEST: {
+            bd_addr_t peer;
+            hci_event_link_key_request_get_bd_addr(packet, peer);
+            link_key_t key;
+            link_key_type_t type;
+            const bool saved = gap_get_link_key_for_bd_addr(peer, key, &type);
+            SecureZeroMemory(key, sizeof(key));
+            log_negotiation("HCI link key request: saved=%d\n", saved);
             break;
         }
+        case HCI_EVENT_LINK_KEY_NOTIFICATION:
+            log_negotiation("HCI link key notification received\n");
+            break;
         case HCI_EVENT_CONNECTION_COMPLETE: {
             uint8_t status = hci_event_connection_complete_get_status(packet);
             bd_addr_t addr;
@@ -1681,21 +1721,13 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             if (!scan_name_deadline_) signal_event(inquiry_event_, true);
             break;
 
-        case HCI_EVENT_DISCONNECTION_COMPLETE: {
-            uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
-            uint16_t handle = hci_event_disconnection_complete_get_connection_handle(packet);
-            fprintf(stderr, "BTstack: HCI disconnection (handle=0x%04x, reason=0x%02x: %s)\n",
-                    handle, reason, hci_error_string(reason));
-            /* Mark connection as lost — main loop will handle reconnect */
-            if (connected_.load() || streaming_.load()) {
-                streaming_.store(false);
-                connected_.store(false);
-                media_queue_count_.store(0);
-                disconnect_occurred_.store(true);
-                fprintf(stderr, "BTstack: Connection lost — ready for reconnect\n");
-            }
+        case HCI_EVENT_DISCONNECTION_COMPLETE:
+            // AVDTP emits a CID-scoped release for our peer. An unrelated ACL
+            // disconnect must not stop the current media session.
+            log_negotiation("HCI ACL disconnected: handle=0x%04X reason=0x%02X\n",
+                            hci_event_disconnection_complete_get_connection_handle(packet),
+                            hci_event_disconnection_complete_get_reason(packet));
             break;
-        }
 
         case HCI_EVENT_A2DP_META:
             handle_a2dp_event(packet, size);
@@ -1718,24 +1750,67 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     switch (subevent) {
 
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED: {
-        uint8_t status = a2dp_subevent_signaling_connection_established_get_status(packet);
-        a2dp_cid_ = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
+        const uint8_t status = a2dp_subevent_signaling_connection_established_get_status(packet);
+        const auto cid = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
+        bd_addr_t peer;
+        a2dp_subevent_signaling_connection_established_get_bd_addr(packet, peer);
+        bool reject = false;
+        {
+            std::lock_guard<std::mutex> guard(peer_mutex_);
+            const bool expected = outgoing_pending_ && memcmp(peer, remote_addr_be_, 6) == 0;
+            const bool current = cid && a2dp_cid_.load() == cid && memcmp(peer, remote_addr_be_, 6) == 0;
+            if (current || (expected && !a2dp_cid_.load())) {
+                a2dp_cid_.store(cid);
+                outgoing_pending_ = false;
+            } else if (status == ERROR_CODE_SUCCESS && !a2dp_cid_.load() && !outgoing_pending_ &&
+                       standby_enabled_ && memcmp(peer, standby_peer_.data(), 6) == 0) {
+                link_key_t key;
+                link_key_type_t type;
+                const bool bonded = gap_get_link_key_for_bd_addr(peer, key, &type);
+                SecureZeroMemory(key, sizeof(key));
+                reject = !bonded;
+                if (bonded) {
+                    memcpy(remote_addr_be_, peer, 6);
+                    has_remote_addr_ = true;
+                    incoming_pending_ = true;
+                    connection_tick_ = GetTickCount64();
+                    remote_caps_ = {};
+                    disconnect_occurred_.store(false);
+                    connect_result_.store(false);
+                    ResetEvent(connect_event_);
+                    ResetEvent(cancel_event_);
+                    a2dp_cid_.store(cid);
+                    log_negotiation("Session receiver-initiated AVDTP signaling: CID=%u saved-bond=1\n", cid);
+                }
+            } else {
+                reject = status == ERROR_CODE_SUCCESS && a2dp_cid_.load() != cid;
+                if (!reject) break;
+            }
+        }
+        if (reject) {
+            a2dp_source_disconnect(cid);
+            break;
+        }
         if (status != ERROR_CODE_SUCCESS) {
             a2dp_cid_.store(0);
             signaling_failure_.store(status);
             log_negotiation("A2DP signaling connection failed: status=0x%02X (%s)\n", status,
-                            status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ? "L2CAP security refused" : status == SDP_SERVICE_NOT_FOUND ? "SDP Audio Sink not found"
-                                                                                                                                                     : "see HCI/SDP trace");
+                            status == L2CAP_CONNECTION_PIN_OR_LINK_KEY_MISSING ? "PIN or link key missing" : status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ? "L2CAP security refused; saved bond retained"
+                                                                                                         : status == SDP_SERVICE_NOT_FOUND                               ? "SDP Audio Sink not found"
+                                                                                                                                                                         : "see HCI/SDP trace");
             connect_result_.store(false);
             signal_event(connect_event_, false);
+            SetEvent(disconnect_event_);
         } else {
-            fprintf(stderr, "BTstack: Signaling connection established (cid=0x%04x)\n", a2dp_cid_.load());
+            log_negotiation("AVDTP signaling ready: CID=%u elapsed=%llu ms\n", cid,
+                            static_cast<unsigned long long>(GetTickCount64() - connection_tick_));
             /* Don't signal yet — wait for capability discovery to complete */
         }
         break;
     }
 
     case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY: {
+        if (a2dp_subevent_signaling_media_codec_other_capability_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         /* Remote device reports a vendor codec capability on one of its SEPs */
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_other_capability_get_remote_seid(packet);
@@ -1784,6 +1859,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY: {
+        if (a2dp_subevent_signaling_media_codec_sbc_capability_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_sbc_capability_get_remote_seid(packet);
         const audio_codec_config::SbcCaps cap{remote_seid,
@@ -1802,6 +1878,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY: {
+        if (a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         uint8_t remote_seid =
             a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_remote_seid(packet);
         const audio_codec_config::AacCaps cap{remote_seid,
@@ -1817,6 +1894,9 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE: {
+        if (a2dp_subevent_signaling_capabilities_complete_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
+        log_negotiation("AVDTP capabilities complete: elapsed=%llu ms\n",
+                        static_cast<unsigned long long>(GetTickCount64() - connection_tick_));
         /* All SEP capabilities have been discovered */
         fprintf(stderr, "BTstack: Capability discovery complete (SBC=%d, AAC=%d, SSC=%d)\n",
                 remote_caps_.sbc, remote_caps_.aac, remote_caps_.ssc);
@@ -1896,6 +1976,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_STREAM_ESTABLISHED: {
+        if (a2dp_subevent_stream_established_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         uint8_t status = a2dp_subevent_stream_established_get_status(packet);
         if (status != ERROR_CODE_SUCCESS) {
             log_negotiation("BTstack: Stream establishment failed (0x%02x)\n", status);
@@ -1918,9 +1999,12 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_STREAM_STARTED: {
+        if (a2dp_subevent_stream_started_get_a2dp_cid(packet) != a2dp_cid_.load() ||
+            a2dp_subevent_stream_started_get_local_seid(packet) != local_seid_) break;
+        if (streaming_.exchange(true)) break;
         reset_media_playout();
-        fprintf(stderr, "BTstack: Streaming started\n");
-        streaming_.store(true);
+        log_negotiation("AVDTP START accepted: elapsed=%llu ms\n",
+                        static_cast<unsigned long long>(GetTickCount64() - connection_tick_));
         start_result_.store(true);
         signal_event(start_event_, true);
 
@@ -1991,6 +2075,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         diag_tx_err++;
                     } else {
                         const auto previous = sent_rtp_bytes_.fetch_add(pkt.size + (aptx::raw(selected_codec_) ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
+                        first_media_sent_.store(true);
                         if (!previous)
                             log_negotiation("First media accepted by transport: tick=%llu timestamp=%u bytes=%u MTU=%d\n",
                                             static_cast<unsigned long long>(GetTickCount64()), pkt.timestamp, pkt.size, max_payload);
@@ -2021,12 +2106,14 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         break;
 
     case A2DP_SUBEVENT_STREAM_SUSPENDED:
+        if (a2dp_subevent_stream_suspended_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         reset_media_playout();
         fprintf(stderr, "BTstack: Stream suspended\n");
         streaming_.store(false);
         break;
 
     case A2DP_SUBEVENT_STREAM_RELEASED:
+        if (a2dp_subevent_stream_released_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         reset_media_playout();
         fprintf(stderr, "BTstack: Stream released\n");
         streaming_.store(false);
@@ -2034,12 +2121,17 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
 
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
         if (a2dp_subevent_signaling_connection_released_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
+        {
+            std::lock_guard<std::mutex> guard(peer_mutex_);
+            incoming_pending_ = false;
+            outgoing_pending_ = false;
+        }
         reset_media_playout();
         if (!preserve_headset_control_.load()) {
             close_buds();
             headset_control_.store(0);
         }
-        fprintf(stderr, "BTstack: Signaling connection released\n");
+        log_negotiation("AVDTP signaling released: tick=%llu\n", static_cast<unsigned long long>(GetTickCount64()));
         connected_.store(false);
         streaming_.store(false);
         media_queue_count_.store(0);
@@ -2269,28 +2361,27 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         std::lock_guard<std::mutex> guard(self.buds_mutex_);
         self.buds_status_.command_pending = false;
         self.buds_status_.command_failed = true;
+        self.buds_status_.command_outcome = buds::Status::CommandOutcome::Timeout;
+        self.log_negotiation("AAP setting response timeout: id=0x%02X value=%u\n",
+                             self.airpods_command_id_, self.airpods_command_value_);
     }
-    if (self.rebond_requested_.load() && !self.rebond_in_progress_) {
-        if (auto *link = hci_connection_for_bd_addr_and_type(self.remote_addr_be_, BD_ADDR_TYPE_ACL)) {
-            if (!self.rebond_disconnect_requested_) {
-                self.rebond_disconnect_requested_ = true;
-                gap_disconnect(link->con_handle);
-            }
-        } else if (self.rebond_requested_.exchange(false)) {
-            self.rebond_disconnect_requested_ = false;
-            self.rebond_in_progress_ = true;
-            std::copy_n(self.remote_addr_be_, 6, self.rebond_address_.begin());
-            self.log_negotiation("A2DP security recovery: starting standard re-bond after 0x66\n");
-            const auto level = gap_get_security_level();
-            const int error = level >= LEVEL_4 ? ERROR_CODE_COMMAND_DISALLOWED : gap_dedicated_bonding(self.remote_addr_be_, level >= LEVEL_3);
-            if (error) {
-                self.rebond_in_progress_ = false;
-                self.rebond_result_.store(error);
-                SetEvent(self.rebond_event_);
-            }
+    bool page_scan;
+    uint16_t abandoned_cid = 0;
+    {
+        std::lock_guard<std::mutex> guard(self.peer_mutex_);
+        page_scan = self.standby_enabled_;
+        if (self.incoming_pending_ &&
+            (!page_scan || memcmp(self.remote_addr_be_, self.standby_peer_.data(), 6) != 0 ||
+             GetTickCount64() - self.connection_tick_ > CONNECT_TIMEOUT_MS)) {
+            self.incoming_pending_ = false;
+            abandoned_cid = self.a2dp_cid_.load();
         }
-    } else if (!self.rebond_requested_.load()) {
-        self.rebond_disconnect_requested_ = false;
+    }
+    if (abandoned_cid) a2dp_source_disconnect(abandoned_cid);
+    if (self.hci_ready_.load() && self.standby_applied_ != page_scan) {
+        self.standby_applied_ = page_scan;
+        gap_connectable_control(page_scan);
+        self.log_negotiation("Saved-device page scan: %s\n", page_scan ? "enabled" : "disabled");
     }
     const bool connected = self.connected_.load();
     if (connected) {
@@ -2307,7 +2398,8 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         self.pnp_record_ = UINT16_MAX;
         self.pnp_pending_ = {};
         self.pnp_query_epoch_ = self.pnp_epoch_.load();
-        if (sdp_client_query_uuid16(&pnp_packet, self.remote_addr_be_, 0x1200)) SetEvent(self.pnp_event_);
+        const auto status = sdp_client_query_uuid16(&pnp_packet, self.remote_addr_be_, 0x1200);
+        if (status) self.log_negotiation("PnP Device ID query request failed: 0x%02X\n", status);
         return;
     }
     if (!connected && !self.preserve_headset_control_.load() && self.headset_control_.exchange(0)) {
@@ -2473,11 +2565,9 @@ std::string BtStackTransport::remote_name() {
     return connected_.load() ? remote_name_ : std::string{};
 }
 
-headset::Pnp BtStackTransport::probe_headset_identity() {
-    if (!pnp_event_ || !connected_.load()) return {};
-    ResetEvent(pnp_event_);
+headset::Pnp BtStackTransport::request_headset_identity() {
+    if (!connected_.load()) return {};
     pnp_requested_.store(true);
-    wait_for_event(pnp_event_, 750);
     const auto result = pnp_result_.load();
     return {static_cast<uint16_t>(result >> 32), static_cast<uint16_t>(result >> 16), static_cast<uint16_t>(result)};
 }
@@ -2509,7 +2599,6 @@ void BtStackTransport::pnp_packet(uint8_t type, uint16_t, uint8_t *packet, uint1
             if (id.apple() && !self.headset_control()) self.select_headset_control(airpods::open);
             self.log_negotiation("PnP Device ID: source=%u vendor=0x%04X product=0x%04X\n", id.source, id.vendor, id.product);
         }
-        SetEvent(self.pnp_event_);
         break;
     default:
         break;
@@ -2524,10 +2613,18 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
         const bool parsed = airpods::update(packet, size, self.buds_status_);
         self.log_negotiation("AAP RX: opcode=0x%02X bytes=%u parsed=%d\n", size > 4 ? packet[4] : 0, size, parsed);
         if (parsed && self.airpods_command_deadline_ &&
-            size >= 8 && packet[4] == 9 && packet[6] == self.airpods_command_id_ && packet[7] == self.airpods_command_value_) {
-            self.airpods_command_deadline_ = 0;
-            self.buds_status_.command_pending = false;
-            self.buds_status_.command_failed = false;
+            size >= 8 && packet[4] == 9 && packet[6] == self.airpods_command_id_) {
+            const bool matched = packet[7] == self.airpods_command_value_;
+            // Keep the proven listening-mode behavior: an interim mode
+            // notification must not end confirmation of a selection.
+            if (matched || self.airpods_command_id_ != airpods::listening_mode) {
+                self.airpods_command_deadline_ = 0;
+                self.buds_status_.command_pending = false;
+                self.buds_status_.command_failed = !matched;
+                self.buds_status_.command_outcome = matched ? buds::Status::CommandOutcome::None : buds::Status::CommandOutcome::DifferentValue;
+                self.log_negotiation("AAP setting status: id=0x%02X requested=%u reported=%u\n",
+                                     packet[6], self.airpods_command_value_, packet[7]);
+            }
         }
         return;
     }
@@ -2580,6 +2677,9 @@ void BtStackTransport::airpods_packet(uint8_t type, uint16_t channel, uint8_t *p
             std::lock_guard<std::mutex> guard(self.buds_mutex_);
             self.buds_status_.command_pending = !result;
             self.buds_status_.command_failed = result != 0;
+            self.buds_status_.command_outcome = result ? buds::Status::CommandOutcome::SendError : buds::Status::CommandOutcome::None;
+            self.log_negotiation("AAP setting request: id=0x%02X value=%u transport=0x%02X\n",
+                                 self.airpods_command_id_, self.airpods_command_value_, result);
         }
         break;
     }

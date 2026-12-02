@@ -108,6 +108,7 @@ target_link_libraries(a2dpwb_core PUBLIC
     uuid           # COM interface UUIDs (__uuidof)
     avrt           # Multimedia scheduling (AvSetMmThreadCharacteristics)
     bcrypt         # pinned firmware SHA-256
+    crypt32        # DPAPI-protected Bluetooth bonds
     winhttp        # HTTPS firmware download
     bthprops       # Bluetooth device enumeration (BluetoothFindFirstDevice)
     ws2_32         # Winsock (Bluetooth address types)
