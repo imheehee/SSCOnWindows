@@ -61,6 +61,7 @@ void AppSettings::load() {
     }
     try {
         device_audio = j.value("device_audio", device_audio);
+        device_volume_boost = j.value("device_volume_boost", device_volume_boost);
     } catch (const json::exception &) {
         device_audio.clear();
     }
@@ -115,6 +116,7 @@ void AppSettings::save() const {
     j["equalizer_compensation"] = equalizer_compensation;
     j["equalizer_presets"] = equalizer_presets;
     j["device_audio"] = device_audio;
+    j["device_volume_boost"] = device_volume_boost;
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;

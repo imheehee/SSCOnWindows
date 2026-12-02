@@ -105,3 +105,14 @@ TEST_CASE("AirPods retain the last reported battery and distinguish settings fro
     CHECK(status.ear_detection == 1);
     CHECK(status.wear[0] == -1);
 }
+
+TEST_CASE("AirPods optional settings require verified model or observed values") {
+    buds::Status status;
+    status.model = buds::Model::AirPodsPro3;
+    CHECK_FALSE(airpods::can_set_optional(status));
+    auto setting = airpods::setting(airpods::allow_noise_off, 2);
+    CHECK(airpods::update(setting.data(), setting.size(), status));
+    CHECK(status.allow_noise_off == 0);
+    CHECK(airpods::can_set_optional(status));
+    CHECK(status.personalized_volume == -1);
+}

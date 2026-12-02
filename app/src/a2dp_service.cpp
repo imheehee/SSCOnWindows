@@ -287,6 +287,8 @@ static void service_audio_callback(
 
 /* Encode thread — reads raw PCM from ring buffer, converts, encodes, sends.
  * Processes data in small chunks (~10ms) to avoid bursty packet delivery. */
+static std::atomic<int> volume_boost_db{0};
+
 static DWORD WINAPI encode_thread_func(LPVOID) {
     DWORD task_index = 0;
     HANDLE avrt_handle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
@@ -605,6 +607,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         equalizer.configure(settings, encode_sr);
                         applied_eq = eq;
                     }
+                    equalizer.set_boost(volume_boost_db.load(std::memory_order_relaxed));
                     if (bps == 4)
                         equalizer.process(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, g_pcm_int32_scale);
                     else
@@ -899,6 +902,15 @@ void A2dpService::set_equalizer(const pcm_eq::Settings &settings) {
     equalizer_values.store(bits, std::memory_order_relaxed);
 }
 
+void A2dpService::set_volume_boost(int db) {
+    volume_boost_db.store(std::clamp(db, 0, 6), std::memory_order_relaxed);
+}
+
+uint8_t A2dpService::reported_device_volume() {
+    std::lock_guard<std::mutex> lock(transport_mutex_);
+    return transport_ ? transport_->get_absolute_volume() : 255;
+}
+
 void A2dpService::set_playback_volume(uint32_t percent) {
     playback_percent.store(std::min(percent, 100u), std::memory_order_relaxed);
 }
@@ -912,7 +924,8 @@ void A2dpService::set_device_volume(float volume) {
 }
 
 float A2dpService::get_device_volume() const {
-    return static_cast<float>(get_absolute_volume()) / 127.0f;
+    const auto volume = get_absolute_volume();
+    return volume <= 127 ? static_cast<float>(volume) / 127.0f : 0.0f;
 }
 
 uint8_t A2dpService::get_absolute_volume() const {
@@ -1277,6 +1290,14 @@ void A2dpService::scan_thread_func_inner() {
         }
     }
 
+    // Persist changed names for already saved addresses after releasing the list lock.
+    for (const auto &device : get_devices()) {
+        if (device.saved && !device.name.empty()) {
+            save_device(device.addr_str.c_str(), device.name);
+            break; // save_device writes the entire saved list.
+        }
+    }
+
     char msg[64];
     snprintf(msg, sizeof(msg), "Scan complete: %zu device(s) found",
              transport_->get_discovered_devices().size());
@@ -1593,8 +1614,13 @@ void A2dpService::streaming_thread_func_inner() {
                 if (const auto rate = transport->compatible_capture_rate(codec, 0))
                     candidates.push_back({codec, rate, Ssc48Mode::Automatic});
         }
-        if (caps.aac) candidates.push_back({AudioCodec::AAC, transport->compatible_capture_rate(AudioCodec::AAC, 48000), Ssc48Mode::Automatic});
-        if (caps.sbc) candidates.push_back({AudioCodec::SBC, transport->compatible_capture_rate(AudioCodec::SBC, 48000), Ssc48Mode::Automatic});
+        for (const auto codec : {AudioCodec::AAC, AudioCodec::SBC}) {
+            if (codec == AudioCodec::AAC ? !caps.aac : !caps.sbc) continue;
+            const auto preferred = transport->compatible_capture_rate(codec, 48000);
+            const auto alternate = transport->compatible_capture_rate(codec, 44100);
+            if (preferred) candidates.push_back({codec, preferred, Ssc48Mode::Automatic});
+            if (alternate && alternate != preferred) candidates.push_back({codec, alternate, Ssc48Mode::Automatic});
+        }
 
         bool reconnect_before_attempt = false;
         for (const auto &candidate : candidates) {
@@ -1964,8 +1990,10 @@ void A2dpService::streaming_thread_func_inner() {
         return;
     }
 
-    notify_state(State::Streaming, L("status.connected"));
-    notify_stream_info(stream_info);
+    bool first_media_confirmed = false;
+    bool startup_retried = false;
+    auto capture_started_at = GetTickCount64();
+    transport->log_audio_diagnostic("Capture started: tick=" + std::to_string(capture_started_at));
 
     /* Main loop: keep streaming, auto-reconnect on disconnect */
     uint64_t last_discontinuities = 0;
@@ -1983,6 +2011,22 @@ void A2dpService::streaming_thread_func_inner() {
                 break;
             }
 
+            if (!first_media_confirmed && transport->sent_rtp_bytes()) {
+                first_media_confirmed = true;
+                notify_state(State::Streaming, L(startup_retried ? "status.reconnected" : "status.connected"));
+                notify_stream_info(stream_info);
+            }
+            const bool startup_stalled = !first_media_confirmed && g_ctx.stats_encode_calls.load() >= 12 &&
+                                         GetTickCount64() - capture_started_at >= 3500;
+            if (startup_stalled && startup_retried) {
+                transport->log_audio_diagnostic("No media accepted after one startup recovery");
+                notify_state(State::Error, L("error.stream_start"));
+                break;
+            }
+            if (startup_stalled) {
+                startup_retried = true;
+                transport->log_audio_diagnostic("Encoded PCM but no first media accepted; rebuilding session once");
+            }
             const bool link_lost = transport->check_disconnected();
             const bool downgrade = selected_codec == AudioCodec::SSC &&
                                    static_cast<SscEncoder *>(encoder.get())->using_experimental_bitrate() &&
@@ -1992,7 +2036,7 @@ void A2dpService::streaming_thread_func_inner() {
                 transport->log_audio_diagnostic("Experimental SSC failed transport checks; reconnect once at compatibility bitrate");
                 static_cast<SscEncoder *>(encoder.get())->use_safe_bitrate();
             }
-            if (link_lost || downgrade) {
+            if (link_lost || downgrade || startup_stalled) {
                 LOG_WARN("A2dpService: connection lost, attempting reconnect");
                 notify_state(State::Reconnecting, L("status.connection_lost"));
 
@@ -2073,7 +2117,8 @@ void A2dpService::streaming_thread_func_inner() {
                     notify_state(State::Error, L("error.wasapi_init"));
                     break;
                 }
-                notify_state(State::Streaming, L("status.reconnected"));
+                first_media_confirmed = false;
+                capture_started_at = GetTickCount64();
             }
         }
     } catch (...) {

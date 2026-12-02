@@ -125,9 +125,16 @@ public:
         return clipped_samples_;
     }
 
+    void set_boost(int db) {
+        if (db == boost_db_) return;
+        boost_db_ = std::clamp(db, 0, 6);
+        boost_target_ = std::pow(10., boost_db_ / 20.);
+        boost_remaining_ = std::max(1u, rate_ / 50);
+    }
+
     template <typename Sample>
     void process(Sample *pcm, unsigned frames, unsigned channels, double full_scale) {
-        if ((!mix_ && !mix_target_) || channels > 2) return;
+        if ((!mix_ && !mix_target_ && !boost_db_ && !boost_remaining_ && limiter_gain_ == 1.) || channels > 2) return;
         for (unsigned i = 0; i < frames; ++i) {
             if (remaining_) {
                 const auto blend = [n = remaining_](double &value, double destination) {
@@ -149,9 +156,13 @@ public:
                     if (!mix_) {
                         state_ = {};
                         limiter_gain_ = 1.;
-                        return;
+                        if (!boost_db_ && !boost_remaining_) return;
                     }
                 }
+            }
+            if (boost_remaining_) {
+                boost_ += (boost_target_ - boost_) / boost_remaining_;
+                if (!--boost_remaining_) boost_ = boost_target_;
             }
             double output[2]{};
             double peak_sample = 0.;
@@ -166,11 +177,11 @@ public:
                     d[1] = p.b2 * x - p.a2 * y;
                     x = y;
                 }
-                output[ch] = dry + mix_ * (x - dry);
+                output[ch] = boost_ * (dry + mix_ * (x - dry));
                 peak_sample = std::max(peak_sample, std::abs(output[ch]));
             }
-            if (config_.enabled && config_.protection != Protection::Manual) {
-                const double knee = config_.protection == Protection::Limiter ? .97 : .999;
+            if (boost_ > 1. || (config_.enabled && config_.protection != Protection::Manual)) {
+                const double knee = boost_ > 1. || config_.protection == Protection::Limiter ? .97 : .999;
                 const double span = .9999 - knee;
                 const double excess = std::max(0., peak_sample - knee);
                 const double target = excess > 0. ? (knee + span * excess / (span + excess)) / peak_sample : 1.;
@@ -195,6 +206,9 @@ private:
     unsigned rate_ = 0, remaining_ = 0;
     std::array<Peak, 10> current_{}, target_{};
     std::array<std::array<std::array<double, 2>, 10>, 2> state_{};
+    int boost_db_ = 0;
+    unsigned boost_remaining_ = 0;
+    double boost_ = 1., boost_target_ = 1.;
     double limiter_gain_ = 1., release_ = 0.;
     double gain_ = 1., gain_target_ = 1., mix_ = 0., mix_target_ = 0.;
 };

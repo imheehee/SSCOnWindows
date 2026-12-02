@@ -13,7 +13,10 @@ inline constexpr uint8_t features[] = {4, 0, 4, 0, 0x4d, 0, 0xd7, 0, 0, 0, 0, 0,
 inline constexpr uint8_t notifications[] = {4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xff, 0xff};
 inline constexpr uint32_t open = 0x10002;
 inline constexpr uint8_t ear_detection = 0x0a, personalized_volume = 0x26;
-inline constexpr uint8_t listening_mode = 0x0d, conversation = 0x28;
+inline constexpr uint8_t listening_mode = 0x0d, conversation = 0x28, allow_noise_off = 0x34;
+inline bool can_set_optional(const buds::Status &state) {
+    return state.apple && state.valid && state.model != buds::Model::Unknown;
+}
 
 constexpr std::array<uint8_t, 11> setting(uint8_t id, uint8_t value) {
     return {4, 0, 4, 0, 9, 0, id, value, 0, 0, 0};
@@ -62,6 +65,8 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             if (data[7] == 4) status.adaptive = true;
         } else if (data[6] == 0x28 && (data[7] == 1 || data[7] == 2)) {
             status.detect = data[7] == 1;
+        } else if (data[6] == allow_noise_off && (data[7] == 1 || data[7] == 2)) {
+            status.allow_noise_off = data[7] == 1;
         } else if (data[6] == ear_detection && (data[7] == 1 || data[7] == 2)) {
             status.ear_detection = data[7] == 1;
         } else if (data[6] == personalized_volume && (data[7] == 1 || data[7] == 2)) {

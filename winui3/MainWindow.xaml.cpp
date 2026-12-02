@@ -366,11 +366,9 @@ namespace
                 UiText("Fix the address, then press 'Direct Connect'.", "주소를 수정한 뒤 주소로 연결을 누르세요."),
                 kGlyphError, Tone::Error } },
             { "error.pairing_hint",
-              { UiText("Headset not found", "헤드셋을 찾을 수 없음"),
-                UiText("The headset did not answer the scan. It may be switched off, already connected to "
-                "another device, or out of pairing mode.", "헤드셋의 전원, 다른 장치와의 연결 및 페어링 모드를 확인하세요."),
-                UiText("Put both earbuds in the case, hold them until the LED blinks, then press "
-                "'Scan Devices' again.", "이어버드를 페어링 모드로 전환한 뒤 다시 검색하세요."),
+              { UiText("Bluetooth audio connection failed", "Bluetooth 오디오 연결 실패"),
+                UiText("A2DP signaling or service discovery did not complete.", "A2DP 신호 연결 또는 서비스 검색을 완료하지 못했습니다."),
+                UiText("Check the HCI and AVDTP status in the diagnostic log.", "진단 로그에서 HCI 및 AVDTP 상태를 확인하세요."),
                 kGlyphError, Tone::Error } },
             { "error.no_compatible_codec",
               { UiText("No compatible codec", "호환 코덱 없음"),
@@ -545,6 +543,24 @@ namespace winrt::A2DPWBWinUI::implementation
         AudioBufferPreset().SelectedIndex(settings_.audio_buffer_preset == 3 ? 3 : inferred);
         settings_.playback_volume_percent = std::min(settings_.playback_volume_percent, 100u);
         VolumeSlider().Value(settings_.playback_volume_percent);
+        VolumeBoostText().Text(UiText(L"Volume Boost · 0 dB (off)", L"추가 음량 증폭 · 0dB (꺼짐)"));
+        RemoteVolumeText().Text(UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
+        VolumeBoostSlider().ValueChanged([this](auto const&, auto const&) {
+            const int db = static_cast<int>(VolumeBoostSlider().Value());
+            VolumeBoostText().Text(db ? std::wstring(UiText(L"Volume Boost · +", L"추가 음량 증폭 · +")) + std::to_wstring(db) + L"dB"
+                                      : UiText(L"Volume Boost · 0 dB (off)", L"추가 음량 증폭 · 0dB (꺼짐)"));
+            service_->set_volume_boost(db);
+            if (uiReady_ && !settings_.last_device_mac.empty()) {
+                settings_.device_volume_boost[settings_.last_device_mac] = db;
+                settings_.save();
+            }
+        });
+        const auto adjustRemote = [this](int delta) {
+            const int reported = service_->reported_device_volume();
+            if (reported <= 127) service_->set_device_volume(std::clamp(reported + delta, 0, 127) / 127.f);
+        };
+        RemoteVolumeDown().Click([adjustRemote](auto const&, auto const&) { adjustRemote(-5); });
+        RemoteVolumeUp().Click([adjustRemote](auto const&, auto const&) { adjustRemote(5); });
         VolumeValueText().Text(AToW(std::to_string(settings_.playback_volume_percent) + "%"));
         service_->set_playback_volume(settings_.playback_volume_percent);
         UpdateBufferState();
@@ -635,11 +651,27 @@ namespace winrt::A2DPWBWinUI::implementation
             queue.TryEnqueue([weak, stats]() {
                 if (auto captured = weak.get(); captured && !captured->trayExit_) {
                     captured->UpdateStats(stats);
+                    const int boost = static_cast<int>(captured->VolumeBoostSlider().Value());
+                    if (boost) {
+                        wchar_t label[128]{};
+                        swprintf_s(label, UiText(L"Volume Boost +%d dB · Peak reduction %.1f dB · Clips %llu",
+                                                 L"추가 음량 증폭 +%ddB · 피크 감쇄 %.1fdB · 클리핑 %llu"),
+                                   boost, captured->service_->equalizer_limiter_db(),
+                                   static_cast<unsigned long long>(captured->service_->equalizer_clips()));
+                        captured->VolumeBoostText().Text(label);
+                    }
+                    const auto reported = captured->service_->reported_device_volume();
+                    captured->RemoteVolumeDown().IsEnabled(reported <= 127);
+                    captured->RemoteVolumeUp().IsEnabled(reported <= 127);
+                    captured->RemoteVolumeText().Text(reported <= 127
+                        ? std::wstring(UiText(L"Device volume · ", L"기기 볼륨 · ")) + std::to_wstring((reported * 100 + 63) / 127) + L"%"
+                        : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
                     auto name = captured->service_->connected_device_name();
                     if (!name.empty() && name != captured->settings_.last_device_name) {
                         captured->service_->save_device(captured->settings_.last_device_mac.c_str(), name);
                         captured->settings_.last_device_name = name;
                         captured->settings_.save();
+                        captured->RefreshDeviceList();
                         captured->UpdateStatusDevice(name, captured->settings_.last_device_mac);
                     }
                 }
@@ -657,9 +689,14 @@ namespace winrt::A2DPWBWinUI::implementation
                     captured->AppendLog(LogTag::Warn, "No devices found.");
                 } else {
                     captured->AppendLog(LogTag::Ok, "Found " + std::to_string(devices.size()) + " device(s).");
-                    for (const auto& dev : devices) {
-                        captured->DeviceListView().Items().Append(
-                            winrt::box_value(AToW((dev.name.empty() || dev.name == dev.addr_str ? std::string(UiText("Unknown device", "알 수 없는 기기")) : dev.name) + "\n(" + dev.addr_str + ")")));
+                    captured->RefreshDeviceList();
+                    const auto last = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
+                        return device.addr_str == captured->settings_.last_device_mac && !device.name.empty();
+                    });
+                    if (last != devices.end() && last->name != captured->settings_.last_device_name) {
+                        captured->settings_.last_device_name = last->name;
+                        captured->settings_.save();
+                        captured->UpdateStatusDevice(last->name, last->addr_str);
                     }
                 }
             });
@@ -689,6 +726,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uiReady_ = true;
         SetSscBusy(false);
         UpdateBitDepthForCodec();
+        RefreshDeviceList();
         LoadDeviceAudio(settings_.last_device_mac);
 
         /* Plan Faz 2: nothing pushes stats while the stream is stopped, so the
@@ -1367,6 +1405,8 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
+        const auto boost = settings_.device_volume_boost.find(mac);
+        VolumeBoostSlider().Value(boost == settings_.device_volume_boost.end() ? 0 : std::clamp(boost->second, 0, 6));
         ApplyDeviceEqualizer(mac);
         UpdateDeviceCompatibility();
         settings_.save();
@@ -2118,16 +2158,16 @@ namespace winrt::A2DPWBWinUI::implementation
         earDetection.Header(box_value(UiText(L"Automatic ear detection", L"자동 착용 감지")));
         personalizedVolume.Header(box_value(UiText(L"Personalized volume", L"개인 맞춤형 음량")));
         auto earsEvent = earDetection.Toggled([&](auto const&, auto const&) {
-            if (!applying && service_->buds_status().ear_detection >= 0) apply(airpods::ear_detection, earDetection.IsOn());
+            if (!applying) apply(airpods::ear_detection, earDetection.IsOn());
         });
         auto volumeEvent = personalizedVolume.Toggled([&](auto const&, auto const&) {
-            if (!applying && service_->buds_status().personalized_volume >= 0) apply(airpods::personalized_volume, personalizedVolume.IsOn());
+            if (!applying) apply(airpods::personalized_volume, personalizedVolume.IsOn());
         });
         auto touchEvent = touchLock.Toggled([&](auto const&, auto const&) {
             if (!applying && service_->buds_status().touch >= 0) apply(buds::touch_lock, touchLock.IsOn());
         });
         auto conversationEvent = conversation.Toggled([&](auto const&, auto const&) {
-            if (!applying && service_->buds_status().detect >= 0) apply(buds::conversation, conversation.IsOn());
+            if (!applying) apply(buds::conversation, conversation.IsOn());
         });
         unsigned drawnRate = activeEncodedRate_;
         const auto refresh = [&] {
@@ -2181,7 +2221,7 @@ namespace winrt::A2DPWBWinUI::implementation
             sectionTitles[1].Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
             for (auto &item : eqButtons) item.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
             for (size_t i = 0; i < noiseButtons.size(); ++i)
-                noiseButtons[i].Visibility((galaxy && i < 3) || (apple && (i < 3 || state.adaptive)) ? Visibility::Visible : Visibility::Collapsed);
+                noiseButtons[i].Visibility((galaxy && i < 3) || (apple && (i < 3 || state.adaptive || airpods::can_set_optional(state))) ? Visibility::Visible : Visibility::Collapsed);
             touchLock.Visibility(galaxy ? Visibility::Visible : Visibility::Collapsed);
             conversation.Visibility(apple || galaxy ? Visibility::Visible : Visibility::Collapsed);
             earDetection.Visibility(apple ? Visibility::Visible : Visibility::Collapsed);
@@ -2244,15 +2284,21 @@ namespace winrt::A2DPWBWinUI::implementation
             };
             highlight(eqButtons, state.eq);
             highlight(noiseButtons, state.noise_mode);
+            if (apple && state.allow_noise_off == 0) {
+                noiseButtons[0].IsEnabled(false);
+                ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(L"Off is disabled on the AirPods", L"AirPods에서 소음 제어 끄기를 허용하지 않았습니다")));
+            } else ToolTipService::SetToolTip(noiseButtons[0], nullptr);
             applying = true;
             touchLock.Header(box_value(state.touch < 0 ? UiText(L"Touch lock · unknown", L"터치 잠금 · 미조회") : UiText(L"Touch lock", L"터치 잠금")));
             conversation.Header(box_value(state.detect < 0 ? UiText(L"Conversation · unknown", L"대화 감지 · 미조회") : UiText(L"Conversation", L"대화 감지")));
             touchLock.IsEnabled(!demo && state.valid && state.touch >= 0);
-            conversation.IsEnabled(!demo && !state.command_pending && state.valid && state.detect >= 0);
-            earDetection.IsEnabled(!demo && !state.command_pending && state.valid && state.ear_detection >= 0);
-            personalizedVolume.IsEnabled(!demo && !state.command_pending && state.valid && state.personalized_volume >= 0);
-            if (state.ear_detection >= 0) earDetection.IsOn(state.ear_detection == 1);
-            if (state.personalized_volume >= 0) personalizedVolume.IsOn(state.personalized_volume == 1);
+            conversation.IsEnabled(!demo && !state.command_pending && state.valid && (state.detect >= 0 || airpods::can_set_optional(state)));
+            earDetection.IsEnabled(!demo && !state.command_pending && state.valid && (state.ear_detection >= 0 || airpods::can_set_optional(state)));
+            personalizedVolume.IsEnabled(!demo && !state.command_pending && state.valid && (state.personalized_volume >= 0 || airpods::can_set_optional(state)));
+            earDetection.IsOn(state.ear_detection == 1);
+            earDetection.OffContent(box_value(state.ear_detection < 0 ? L"—" : UiText(L"Off", L"꺼짐")));
+            personalizedVolume.IsOn(state.personalized_volume == 1);
+            personalizedVolume.OffContent(box_value(state.personalized_volume < 0 ? L"—" : UiText(L"Off", L"꺼짐")));
             if (state.touch >= 0) touchLock.IsOn(state.touch == 1);
             if (state.detect >= 0) conversation.IsOn(state.detect == 1);
             touchLock.Opacity(state.touch < 0 ? 0.55 : 1.);
@@ -2650,7 +2696,7 @@ namespace winrt::A2DPWBWinUI::implementation
             verdict = UiText("Poor", "불량");
             tone = LogTag::Error;
         } else if (stats.latency_ms > 10.0 || stats.error_rate >= 0.01 ||
-                   stats.loss_rate >= 0.005 || stats.queue_depth >= 8) {
+                   stats.loss_rate >= 0.005 || stats.queue_depth >= 8 || stats.queue_rejections || stats.playout_stalls) {
             verdict = UiText("Fair", "보통");
             tone = LogTag::Warn;
         }
@@ -2667,6 +2713,10 @@ namespace winrt::A2DPWBWinUI::implementation
             why_add(UiText("send errors", "전송 오류"));
         if (stats.loss_rate >= 0.005)
             why_add(UiText("audio dropped", "오디오 프레임 손실"));
+        if (stats.queue_rejections)
+            why_add(UiText("queue rejected packets in this session", "이번 연결에서 대기열 거부 발생"));
+        if (stats.playout_stalls)
+            why_add(UiText("playout timing stalled in this session", "이번 연결에서 전송 타이밍 지연 발생"));
         if (stats.queue_depth >= 8)
             why_add(UiText("encoded packets accumulating", "인코딩된 패킷이 대기열에 쌓입니다"));
         health += why.empty() ? UiText("No dropped frames or send errors", "프레임 손실과 전송 오류가 없습니다") : why;
@@ -2992,6 +3042,28 @@ namespace winrt::A2DPWBWinUI::implementation
         case Tone::Error: StatusGlyph().Foreground(TagBrush(L"TagErrorBrush")); break;
         default:          StatusGlyph().Foreground(TagBrush(L"TagDataBrush"));  break;
         }
+    }
+
+    void MainWindow::RefreshDeviceList()
+    {
+        const auto selected = hasSelectedDevice_ ? selectedDevice_.addr_str : std::string{};
+        const auto devices = service_->get_devices();
+        auto list = DeviceListView();
+        int selectedIndex = -1;
+        const bool previousReady = uiReady_;
+        uiReady_ = false;
+        list.Items().Clear();
+        for (const auto& dev : devices) {
+            if (dev.addr_str == selected) {
+                selectedIndex = static_cast<int>(list.Items().Size());
+                selectedDevice_ = dev;
+            }
+            const auto name = dev.name.empty() || dev.name == dev.addr_str
+                ? std::string(UiText("Unknown device", "알 수 없는 기기")) : dev.name;
+            list.Items().Append(box_value(AToW(name + "\n(" + dev.addr_str + ")")));
+        }
+        list.SelectedIndex(selectedIndex);
+        uiReady_ = previousReady;
     }
 
     void MainWindow::UpdateStatusDevice(const std::string& name, const std::string& mac)

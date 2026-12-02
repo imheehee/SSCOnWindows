@@ -150,3 +150,21 @@ TEST_CASE("Linked limiter protects full-scale boosted stereo without reducing lo
     quiet.process(samples.data(), samples.size()/2, 2, 536870912.);
     CHECK(samples == original);
 }
+
+TEST_CASE("Volume boost ramps with EQ disabled and limits stereo peaks") {
+    pcm_eq::Processor equalizer;
+    equalizer.configure({}, 48000);
+    std::array<int16_t, 2400> samples;
+    samples.fill(8000);
+    equalizer.process(samples.data(), 1200, 2, 32767.);
+    CHECK(samples.back() == 8000);
+    equalizer.set_boost(6);
+    equalizer.process(samples.data(), 1200, 2, 32767.);
+    CHECK(samples[0] < 8200);
+    CHECK(samples.back() > 15900);
+    CHECK(samples.back() < 16100);
+    samples.fill(30000);
+    equalizer.process(samples.data(), 1200, 2, 32767.);
+    CHECK(equalizer.limiter_gain() < 0.6);
+    CHECK(equalizer.clipped_samples() == 0);
+}

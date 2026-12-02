@@ -867,13 +867,13 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     CloseHandle(req.done_event);
 
     if (req.u8_result != ERROR_CODE_SUCCESS) {
-        fprintf(stderr, "BTstack: a2dp_source_establish_stream failed (0x%02x)\n", req.u8_result);
+        log_negotiation("A2DP establish request failed: status=0x%02X\n", req.u8_result);
         return false;
     }
 
     /* Wait for stream establishment (includes signaling connection + SEP discovery) */
     if (!wait_for_event(connect_event_, CONNECT_TIMEOUT_MS)) {
-        fprintf(stderr, "BTstack: Connection timed out or cancelled\n");
+        log_negotiation("A2DP signaling or capability discovery timed out or was cancelled\n");
         disconnect();
         return false;
     }
@@ -1688,7 +1688,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         a2dp_cid_ = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
         if (status != ERROR_CODE_SUCCESS) {
             a2dp_cid_.store(0);
-            fprintf(stderr, "BTstack: Signaling connection failed (0x%02x)\n", status);
+            log_negotiation("A2DP signaling connection failed: status=0x%02X\n", status);
             connect_result_.store(false);
             signal_event(connect_event_, false);
         } else {
@@ -1712,6 +1712,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
+            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u\n", remote_seid, vid, cid, info_len);
 
             for (const auto &wire : aptx::codecs) {
                 if ((vid != wire.vendor && !(wire.kind == AudioCodec::AptxLl && vid == 0xd7)) ||
@@ -1950,7 +1951,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         send_failure_count_.fetch_add(1);
                         diag_tx_err++;
                     } else {
-                        sent_rtp_bytes_.fetch_add(pkt.size + (aptx::raw(selected_codec_) ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
+                        const auto previous = sent_rtp_bytes_.fetch_add(pkt.size + (aptx::raw(selected_codec_) ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
+                        if (!previous)
+                            log_negotiation("First media accepted by transport: tick=%llu timestamp=%u bytes=%u MTU=%d\n",
+                                            static_cast<unsigned long long>(GetTickCount64()), pkt.timestamp, pkt.size, max_payload);
                         diag_tx_ok++;
                     }
                 } else {
@@ -2004,6 +2008,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         if (avrcp_cid_) {
             avrcp_disconnect(avrcp_cid_);
             avrcp_cid_ = 0;
+            remote_volume_.store(255);
         }
         disconnect_occurred_.store(true);
         signal_event(disconnect_event_, true);
@@ -2057,6 +2062,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         fprintf(stderr, "BTstack: AVRCP disconnected (cid=0x%04x)\n",
                 avrcp_subevent_connection_released_get_avrcp_cid(packet));
         avrcp_cid_ = 0;
+        remote_volume_.store(255);
         break;
 
     case AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED: {
@@ -2107,7 +2113,6 @@ bool BtStackTransport::set_absolute_volume(uint8_t volume) {
     req->reg.context = req;
     btstack_run_loop_execute_on_main_thread(&req->reg);
 
-    remote_volume_.store(volume);
     return true;
 }
 
@@ -2265,10 +2270,11 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         const auto value = request & 255;
         const auto command = request >> 8;
         if (!self.airpods_cid_ || !state.valid || state.command_pending || self.airpods_init_step_ < 3 ||
-            !((command == buds::noise && state.noise_mode >= 0 && (value < 3 || (value == 3 && state.adaptive))) ||
-              (value <= 1 && ((command == buds::conversation && state.detect >= 0) ||
-                              (command == airpods::ear_detection && state.ear_detection >= 0) ||
-                              (command == airpods::personalized_volume && state.personalized_volume >= 0))))) return;
+            !((command == buds::noise && state.noise_mode >= 0 && (value != 0 || state.allow_noise_off != 0) &&
+               (value < 3 || (value == 3 && (state.adaptive || airpods::can_set_optional(state))))) ||
+              (value <= 1 && ((command == buds::conversation && (state.detect >= 0 || airpods::can_set_optional(state))) ||
+                              (command == airpods::ear_detection && (state.ear_detection >= 0 || airpods::can_set_optional(state))) ||
+                              (command == airpods::personalized_volume && (state.personalized_volume >= 0 || airpods::can_set_optional(state))))))) return;
         self.buds_outgoing_ = request;
         l2cap_request_can_send_now_event(self.airpods_cid_);
         return;

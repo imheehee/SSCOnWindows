@@ -356,6 +356,13 @@
                                         StepFrequency="1" Value="100" HorizontalAlignment="Stretch"
                                         ToolTipService.ToolTip="PCM playback gain. Earbud hardware volume is independent."
                                         ValueChanged="OnVolumeChanged" />
+                                <TextBlock x:Name="VolumeBoostText" />
+                                <Slider x:Name="VolumeBoostSlider" Minimum="0" Maximum="6" StepFrequency="1" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock x:Name="RemoteVolumeText" VerticalAlignment="Center" />
+                                    <Button x:Name="RemoteVolumeDown" Content="−" IsEnabled="False" />
+                                    <Button x:Name="RemoteVolumeUp" Content="+" IsEnabled="False" />
+                                </StackPanel>
                             </StackPanel>
                             <CheckBox x:Uid="AutoMuteCheck" x:Name="AutoMuteCheck" Content="Mute speakers while streaming"
                                       ToolTipService.ToolTip="Mutes the Windows render endpoint while streaming. Loopback capture is pre-mix, so the headset audio is unaffected."

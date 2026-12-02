@@ -374,7 +374,7 @@ private:
     RemoteCodecCaps remote_caps_;
 
     /* Last absolute volume reported by/for the device (0-127; 0 = unknown) */
-    std::atomic<uint8_t> remote_volume_{0};
+    std::atomic<uint8_t> remote_volume_{255};
     std::function<void(uint8_t)> volume_changed_cb_;
 
     /* Selected codec and config */

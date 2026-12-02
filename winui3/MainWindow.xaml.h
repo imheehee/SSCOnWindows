@@ -77,6 +77,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         void UpdateUI(const A2dpService::State& state, const std::string& text);
         void UpdateStatusCard(const A2dpService::State& state, const std::string& key);
+        void RefreshDeviceList();
         void UpdateStatusDevice(const std::string& name, const std::string& mac);
         void AppendLog(const std::string& text);
         void AppendLog(LogTag tag, const std::string& text);

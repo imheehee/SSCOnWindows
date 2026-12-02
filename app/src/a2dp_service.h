@@ -160,6 +160,8 @@ public:
     double equalizer_limiter_db() const;
     void set_equalizer(const pcm_eq::Settings &settings);
     void set_playback_volume(uint32_t percent);
+    void set_volume_boost(int db);
+    uint8_t reported_device_volume();
     float get_device_volume() const;
     uint8_t get_absolute_volume() const; /* 0-127, 0 = unknown */
 
