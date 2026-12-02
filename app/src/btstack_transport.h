@@ -140,6 +140,7 @@ public:
 
     /* Cancel any blocking wait_for_event() calls (thread-safe) */
     void cancel_pending_waits();
+    void begin_connection_attempt();
 
     /*
      * Configure the stream with the specified codec.

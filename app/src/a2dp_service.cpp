@@ -1366,6 +1366,10 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
     active_profile_ = profile;
     set_ldac_quality(ProfileManager::quality_to_index(profile.quality));
     stop_requested_.store(false);
+    {
+        std::lock_guard<std::mutex> guard(transport_mutex_);
+        if (transport_) transport_->begin_connection_attempt();
+    }
     running_.store(true);
     notify_state(State::Connecting, L("status.initializing"));
 
@@ -1453,7 +1457,13 @@ void A2dpService::streaming_thread_func() {
 }
 
 void A2dpService::streaming_thread_func_inner() {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const auto com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ComCleanup {
+        HRESULT result;
+        ~ComCleanup() {
+            if (SUCCEEDED(result)) CoUninitialize();
+        }
+    } com_cleanup{com_result};
 
     auto &p = active_profile_;
 
@@ -2126,8 +2136,6 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     encoder->shutdown();
-
-    CoUninitialize();
 }
 
 std::string A2dpService::connected_device_name() {

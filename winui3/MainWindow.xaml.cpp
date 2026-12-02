@@ -752,21 +752,30 @@ namespace winrt::A2DPWBWinUI::implementation
             freshness_timer_.Tick([this](Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
                                          IInspectable const&) {
                 if (!trayHidden_) UpdateFreshness();
-                if (!trayExit_ && settings_.auto_connect_on_start && !userDisconnected_ && !a760Busy_ && !sscBusy_ &&
-                    !applyingAudioSettings_ && !service_->bluetooth_busy() && !settings_.last_device_mac.empty()) {
-                    if (service_->pending_incoming_peer()) {
+                if (trayExit_ || !settings_.auto_connect_on_start || userDisconnected_ || a760Busy_ ||
+                    sscBusy_ || applyingAudioSettings_ || settings_.last_device_mac.empty()) return;
+                const bool busy = service_->bluetooth_busy();
+                if ((a760Active_ || is_portable() || a760ReplugPending_) && GetTickCount64() >= adapterProbeAt_) {
+                    adapterProbeAt_ = GetTickCount64() + 4000;
+                    const bool present = detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream;
+                    if (!present && !a760ReplugPending_) {
+                        a760ReplugPending_ = true;
                         if (startupTimer_) startupTimer_.Stop();
-                        StartLastAtLaunch();
-                    } else if ((a760Active_ || is_portable() || a760ReplugPending_) && GetTickCount64() >= adapterProbeAt_) {
-                        adapterProbeAt_ = GetTickCount64() + 4000;
-                        const bool present = detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream;
-                        if (!present) a760ReplugPending_ = true;
-                        if (present && a760ReplugPending_) {
-                            a760ReplugPending_ = false;
-                            startupRetries_ = 0;
-                            InitializeA760(true);
+                        if (busy && a760Active_ && !service_->is_scanning()) {
+                            AppendLog(LogTag::Warn, UiText("A760 detached. Waiting for it to return.", "A760 연결이 끊겼습니다. 다시 연결될 때까지 기다립니다."));
+                            service_->stop_streaming();
                         }
                     }
+                    if (present && !busy && a760ReplugPending_) {
+                        a760ReplugPending_ = false;
+                        startupRetries_ = 0;
+                        InitializeA760(true);
+                        return;
+                    }
+                }
+                if (!busy && !a760ReplugPending_ && service_->pending_incoming_peer()) {
+                    if (startupTimer_) startupTimer_.Stop();
+                    StartLastAtLaunch();
                 }
             });
             freshness_timer_.Start();
@@ -1033,6 +1042,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (startupRetries_ >= 3 || !settings_.auto_connect_on_start || userDisconnected_ || trayExit_) return false;
         constexpr int retry_seconds[]{5, 15, 30};
         const auto delay = retry_seconds[startupRetries_++];
+        if (startupTimer_) startupTimer_.Stop();
         startupTimer_ = dispatcher_.CreateTimer();
         startupTimer_.IsRepeating(false);
         startupTimer_.Interval(std::chrono::seconds(delay));

@@ -826,7 +826,7 @@ bool BtStackTransport::has_incoming_peer() {
 }
 
 bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
-    if (!hci_ready_.load()) return false;
+    if (!hci_ready_.load() || WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
 
     /* BTstack uses bd_addr_t as big-endian, but our addr is little-endian (Windows BTH_ADDR) */
     bd_addr_t addr;
@@ -881,7 +881,6 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     disconnect_occurred_.store(false);
 
     /* Clear stale events from any previous attempt */
-    ResetEvent(static_cast<HANDLE>(cancel_event_));
     ResetEvent(static_cast<HANDLE>(connect_event_));
     connect_result_.store(false);
     signaling_failure_.store(0);
@@ -1238,6 +1237,10 @@ bool BtStackTransport::disconnect() {
 
 bool BtStackTransport::check_disconnected() {
     return disconnect_occurred_.exchange(false);
+}
+
+void BtStackTransport::begin_connection_attempt() {
+    ResetEvent(cancel_event_);
 }
 
 void BtStackTransport::cancel_pending_waits() {
@@ -1778,7 +1781,6 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                     disconnect_occurred_.store(false);
                     connect_result_.store(false);
                     ResetEvent(connect_event_);
-                    ResetEvent(cancel_event_);
                     a2dp_cid_.store(cid);
                     log_negotiation("Session receiver-initiated AVDTP signaling: CID=%u saved-bond=1\n", cid);
                 }
