@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "airpods_protocol.h"
+#include "connection_session.h"
 #include "aptx_encoder.h"
 #include "MainWindow.xaml.h"
 #include "eq_diagnostics.h"
@@ -587,7 +588,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto generation = service->connection_generation();
             queue.TryEnqueue([weak, generation, state, text]() {
                 if (auto captured = weak.get(); captured && !captured->trayExit_ &&
-                    generation == captured->service_->connection_generation() &&
+                    connection_session::current_generation(captured->service_->connection_generation(), generation) &&
                     state == captured->service_->state()) captured->UpdateUI(state, text);
             });
         });
@@ -597,7 +598,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto generation = service->connection_generation();
             queue.TryEnqueue([weak, generation, info]() {
                 auto captured = weak.get();
-                if (!captured || captured->trayExit_ || generation != captured->service_->connection_generation() ||
+                if (!captured || captured->trayExit_ || !connection_session::current_generation(captured->service_->connection_generation(), generation) ||
                     captured->service_->state() != A2dpService::State::Streaming) return;
                 if (captured->a760Active_) {
                     captured->AppendLog(LogTag::Data, "A760 stream: " + info.codec + " " +
@@ -662,7 +663,7 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto generation = service->connection_generation();
             queue.TryEnqueue([weak, generation, stats]() {
                 if (auto captured = weak.get(); captured && !captured->trayExit_ &&
-                    generation == captured->service_->connection_generation()) {
+                    connection_session::current_generation(captured->service_->connection_generation(), generation)) {
                     captured->UpdateStats(stats);
                     const int boost = static_cast<int>(captured->VolumeBoostSlider().Value());
                     if (boost) {

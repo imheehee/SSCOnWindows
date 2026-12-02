@@ -7,6 +7,7 @@
  */
 
 #include "btstack_transport.h"
+#include "connection_session.h"
 #include "a760_diagnostics.h"
 #include "winusb_a760_target.h"
 #include "console_style.h"
@@ -1760,13 +1761,15 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         bool reject = false;
         {
             std::lock_guard<std::mutex> guard(peer_mutex_);
-            const bool expected = outgoing_pending_ && memcmp(peer, remote_addr_be_, 6) == 0;
-            const bool current = cid && a2dp_cid_.load() == cid && memcmp(peer, remote_addr_be_, 6) == 0;
-            if (current || (expected && !a2dp_cid_.load())) {
+            using connection_session::SignalingEvent;
+            const auto event = connection_session::classify_signaling(
+                a2dp_cid_.load(), cid, status == ERROR_CODE_SUCCESS, outgoing_pending_,
+                memcmp(peer, remote_addr_be_, 6) == 0,
+                standby_enabled_ && memcmp(peer, standby_peer_.data(), 6) == 0);
+            if (event == SignalingEvent::Current || event == SignalingEvent::Outgoing) {
                 a2dp_cid_.store(cid);
                 outgoing_pending_ = false;
-            } else if (status == ERROR_CODE_SUCCESS && !a2dp_cid_.load() && !outgoing_pending_ &&
-                       standby_enabled_ && memcmp(peer, standby_peer_.data(), 6) == 0) {
+            } else if (event == SignalingEvent::Incoming) {
                 link_key_t key;
                 link_key_type_t type;
                 const bool bonded = gap_get_link_key_for_bd_addr(peer, key, &type);
@@ -1785,7 +1788,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                     log_negotiation("Session receiver-initiated AVDTP signaling: CID=%u saved-bond=1\n", cid);
                 }
             } else {
-                reject = status == ERROR_CODE_SUCCESS && a2dp_cid_.load() != cid;
+                reject = event == SignalingEvent::Reject;
                 if (!reject) break;
             }
         }
@@ -2001,8 +2004,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_STREAM_STARTED: {
-        if (a2dp_subevent_stream_started_get_a2dp_cid(packet) != a2dp_cid_.load() ||
-            a2dp_subevent_stream_started_get_local_seid(packet) != local_seid_) break;
+        if (!connection_session::accepts_media_event(a2dp_cid_.load(), local_seid_,
+                                                     a2dp_subevent_stream_started_get_a2dp_cid(packet), a2dp_subevent_stream_started_get_local_seid(packet))) break;
         if (streaming_.exchange(true)) break;
         reset_media_playout();
         log_negotiation("AVDTP START accepted: elapsed=%llu ms\n",
@@ -2016,8 +2019,9 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
-        if (size < 6 || a2dp_subevent_streaming_can_send_media_packet_now_get_a2dp_cid(packet) != a2dp_cid_.load() ||
-            a2dp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet) != local_seid_) break;
+        if (size < 6 || !connection_session::accepts_media_event(a2dp_cid_.load(), local_seid_,
+                                                                 a2dp_subevent_streaming_can_send_media_packet_now_get_a2dp_cid(packet),
+                                                                 a2dp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet))) break;
         media_can_send_pending_ = false;
         if (!streaming_.load() || !a2dp_cid_) break;
         /* Dequeue one media packet, then send it OUTSIDE the lock

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "adaptive_wire.h"
+#include "connection_session.h"
 #include "doctest/doctest.h"
 #include "aptx_encoder.h"
 #include "audio_codec_config.h"
@@ -115,4 +116,21 @@ TEST_CASE("AirPods optional settings require verified model or observed values")
     CHECK(status.allow_noise_off == 0);
     CHECK(airpods::can_set_optional(status));
     CHECK(status.personalized_volume == -1);
+}
+
+TEST_CASE("Bluetooth signaling admits the selected peer and rejects stale sessions") {
+    using namespace connection_session;
+    CHECK(classify_signaling(0, 4, true, true, true, false) == SignalingEvent::Outgoing);
+    CHECK(classify_signaling(0, 4, true, false, false, true) == SignalingEvent::Incoming);
+    CHECK(classify_signaling(0, 4, true, true, false, true) == SignalingEvent::Reject);
+    CHECK(classify_signaling(5, 4, false, false, true, true) == SignalingEvent::Ignore);
+    CHECK(classify_signaling(5, 4, true, false, true, true) == SignalingEvent::Reject);
+    CHECK(classify_signaling(5, 5, false, false, true, false) == SignalingEvent::Current);
+    CHECK(classify_signaling(0, 4, true, false, false, false) == SignalingEvent::Reject);
+    CHECK(accepts_media_event(5, 3, 5, 3));
+    CHECK_FALSE(accepts_media_event(5, 3, 4, 3));
+    CHECK_FALSE(accepts_media_event(5, 3, 5, 2));
+    CHECK_FALSE(accepts_media_event(0, 0, 0, 0));
+    CHECK(current_generation(10, 10));
+    CHECK_FALSE(current_generation(11, 10));
 }
