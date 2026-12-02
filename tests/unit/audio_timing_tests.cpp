@@ -149,3 +149,12 @@ TEST_CASE("AAC deadline survives a blocked link and backlog is bounded in sample
     CHECK(audio_timing::aac_backlog_full(6 * 1024, 0, 48000, 40));
     CHECK(audio_timing::aac_backlog_full(6 * 1024 - 100, UINT32_MAX - 99, 44100, 40));
 }
+
+TEST_CASE("AAC boundary quantizes signed Q31 without wrapping peaks") {
+    CHECK(audio_timing::quantize_s16(INT32_MAX) == 32767);
+    CHECK(audio_timing::quantize_s16(INT32_MIN) == -32768);
+    CHECK(audio_timing::quantize_s16(32767) == 0);
+    CHECK(audio_timing::quantize_s16(32768) == 1);
+    CHECK(audio_timing::quantize_s16(-32768) == -1);
+    CHECK(audio_timing::quantize_s16(65536 * 1200) == 1200);
+}

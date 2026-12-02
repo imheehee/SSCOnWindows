@@ -266,17 +266,17 @@
                                 <ComboBox x:Uid="CodecCombo" x:Name="CodecCombo" Width="160"
                                           SelectionChanged="OnCodecChanged"
                                           ToolTipService.ToolTip="Audio codec for Bluetooth streaming. SSC (Samsung Scalable Codec) offers the highest quality.">
-                                    <ComboBoxItem Content="SSC" IsSelected="True" />
-                                    <ComboBoxItem Content="AAC" />
-                                    <ComboBoxItem Content="SBC" />
-                                    <ComboBoxItem Content="LDAC" />
                                     <ComboBoxItem x:Uid="Auto" Content="Auto" />
+                                    <ComboBoxItem Content="SBC" />
                                     <ComboBoxItem Content="SBC XQ" />
+                                    <ComboBoxItem Content="AAC" />
+                                    <ComboBoxItem Content="SSC" IsSelected="True" />
+                                    <ComboBoxItem Content="SSC HiFi" />
+                                    <ComboBoxItem Content="SSC UHQ" />
+                                    <ComboBoxItem Content="LDAC" />
                                     <ComboBoxItem Content="aptX" />
                                     <ComboBoxItem Content="aptX HD" />
                                     <ComboBoxItem Content="aptX Low Latency" />
-                                    <ComboBoxItem Content="SSC HiFi" />
-                                    <ComboBoxItem Content="SSC UHQ" />
                                     <ComboBoxItem Content="aptX Adaptive" IsEnabled="False" />
                                     <ComboBoxItem Content="aptX Lossless" IsEnabled="False" />
                                     <ComboBoxItem Content="LHDC V5" IsEnabled="False" />
@@ -284,13 +284,13 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock x:Uid="Quality" Text="Quality" Width="60" VerticalAlignment="Center" />
-                                <ComboBox x:Uid="QualityCombo" x:Name="QualityCombo" Width="140"
+                                <ComboBox x:Uid="QualityCombo" x:Name="QualityCombo" Width="205"
                                           SelectionChanged="OnQualityChanged"
                                           ToolTipService.ToolTip="Encoding quality level. Higher quality uses more bandwidth.">
+                                    <ComboBoxItem x:Uid="Auto" Content="Auto" IsEnabled="False" />
                                     <ComboBoxItem x:Uid="High" Content="High" IsSelected="True" />
                                     <ComboBoxItem x:Uid="Standard" Content="Standard" />
                                     <ComboBoxItem x:Uid="Mobile" Content="Mobile" />
-                                    <ComboBoxItem x:Uid="Auto" Content="Auto" IsEnabled="False" />
                                 </ComboBox>
                             </StackPanel>
 

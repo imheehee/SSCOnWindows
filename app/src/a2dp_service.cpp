@@ -132,6 +132,7 @@ struct StreamingContext {
 
     std::vector<uint8_t> pcm_buffer;
     std::vector<uint8_t> encode_buffer;
+    std::vector<int16_t> aac_pcm;
     std::vector<uint8_t> pcm_residual;
     PcmRingBuffer ring;
 };
@@ -632,8 +633,17 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     LARGE_INTEGER tsq, tse;
                     QueryPerformanceCounter(&tsq);
 
-                    bool ok = encoder->encode(pcm_data + offset, bytes_per_encode,
-                                              g_ctx.encode_buffer.data(), &out_size, &out_frames);
+                    const uint8_t *input = pcm_data + offset;
+                    auto input_bytes = bytes_per_encode;
+                    if (g_ctx.active_codec == AudioCodec::AAC) {
+                        const auto count = pcm_frames_per_encode * use_channels;
+                        g_ctx.aac_pcm.resize(count);
+                        const auto *source = reinterpret_cast<const int32_t *>(input);
+                        std::transform(source, source + count, g_ctx.aac_pcm.begin(), audio_timing::quantize_s16);
+                        input = reinterpret_cast<const uint8_t *>(g_ctx.aac_pcm.data());
+                        input_bytes = count * sizeof(int16_t);
+                    }
+                    bool ok = encoder->encode(input, input_bytes, g_ctx.encode_buffer.data(), &out_size, &out_frames);
 
                     QueryPerformanceCounter(&tse);
                     if (probe_frame) {
@@ -1538,13 +1548,24 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Connect */
     notify_state(State::Connecting, L("status.connecting_device"));
-    if (!transport->connect_a2dp(target_addr)) {
+    bool connected = transport->connect_a2dp(target_addr);
+    if (!connected && !stop_requested_.load() && transport->renew_rejected_bond() && !stop_requested_.load())
+        connected = transport->connect_a2dp(target_addr);
+    if (!connected) {
         if (stop_requested_.load()) {
             running_.store(false);
             notify_state(State::Idle, L("status.ready"));
             return;
         }
-        notify_state(State::Error, L("error.pairing_hint"));
+        const auto code = transport->signaling_failure();
+        if (code) {
+            char detail[120]{};
+            snprintf(detail, sizeof(detail), "A2DP signaling 0x%02X%s", code, code == 0x66 ? " — L2CAP security refused" : code == 0x82 ? " — SDP Audio Sink not found"
+                                                                                                                                        : "");
+            notify_state(State::Error, detail);
+        } else {
+            notify_state(State::Error, L("error.pairing_hint"));
+        }
         running_.store(false);
         return;
     }
@@ -1871,7 +1892,7 @@ void A2dpService::streaming_thread_func_inner() {
         return;
     }
 
-    g_ctx.bytes_per_sample = static_cast<int>(sample_bytes);
+    g_ctx.bytes_per_sample = selected_codec == AudioCodec::AAC ? 4 : static_cast<int>(sample_bytes);
     g_pcm_int32_scale = (selected_codec == AudioCodec::SSC) ? 536870912.0 : 2147483647.0;
 
     LOG_INFO("A2dpService: encoder initialized, bitrate=%u kbps",
@@ -1912,7 +1933,8 @@ void A2dpService::streaming_thread_func_inner() {
                                  wasapi_capture.get_mix_valid_bits(),
                                  wasapi_capture.mix_is_integer_pcm(),
                                  encoder->get_pcm_frames_per_encode(),
-                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive) && sample_bytes == 4 ? 24u : sample_bytes * 8};
+                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive) && sample_bytes == 4 ? 24u : sample_bytes * 8,
+                                 sample_bytes * 8, static_cast<uint32_t>(g_ctx.bytes_per_sample * 8)};
 
     /* Save device for future use */
     {

@@ -74,6 +74,8 @@ public:
         uint32_t encoder_frame_samples = 0;
         uint32_t applied_playout_ms = 0;
         uint32_t pcm_input_bits = 0;
+        uint32_t pcm_container_bits = 0;
+        uint32_t dsp_pcm_bits = 0;
     };
 
     /* Live stream statistics from completed 250 ms buckets. */

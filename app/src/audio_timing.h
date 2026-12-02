@@ -8,6 +8,13 @@
 namespace audio_timing {
 inline constexpr uint64_t stats_interval_ms = 250;
 
+// Convert full-scale Q31 only at the signed-16-bit encoder boundary.
+inline int16_t quantize_s16(int32_t sample) {
+    const int64_t widened = sample;
+    const auto rounded = widened < 0 ? -((-widened + 32768) / 65536) : (widened + 32768) / 65536;
+    return static_cast<int16_t>(std::clamp<int64_t>(rounded, -32768, 32767));
+}
+
 inline float playback_gain(uint32_t percent) {
     const float fraction = std::min(percent, 100u) / 100.0f;
     return fraction * fraction;

@@ -21,6 +21,8 @@ extern "C" {
 #include <aacenc_lib.h>
 }
 
+static_assert(sizeof(INT_PCM) == sizeof(int16_t), "The AAC wrapper requires the pinned 16-bit FDK-AAC PCM ABI");
+
 /* Quality -> target bitrate mapping */
 static uint32_t quality_to_bitrate(EncoderQuality q) {
     switch (q) {

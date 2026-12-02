@@ -809,6 +809,18 @@ bool BtStackTransport::get_link_key_hex(const uint8_t remote_addr[6],
 /* Connect                                                                   */
 /* ======================================================================== */
 
+bool BtStackTransport::renew_rejected_bond() {
+    if (signaling_failure() != L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ||
+        WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
+    ResetEvent(connect_event_);
+    rebond_result_.store(-1);
+    rebond_requested_.store(true);
+    const bool finished = wait_for_event(connect_event_, CONNECT_TIMEOUT_MS);
+    rebond_requested_.store(false);
+    log_negotiation("A2DP security recovery: dedicated bonding result=%d completed=%d\n", rebond_result_.load(), finished);
+    return finished && rebond_result_.load() == 0;
+}
+
 bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     if (!hci_ready_.load() || !disconnect()) return false;
 
@@ -844,6 +856,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6]) {
     ResetEvent(static_cast<HANDLE>(cancel_event_));
     ResetEvent(static_cast<HANDLE>(connect_event_));
     connect_result_.store(false);
+    signaling_failure_.store(0);
     ResetEvent(static_cast<HANDLE>(stream_event_));
     stream_result_.store(false);
 
@@ -1549,10 +1562,28 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             }
             break;
 
+        case HCI_EVENT_AUTHENTICATION_COMPLETE_EVENT:
+            log_negotiation("HCI authentication complete: status=0x%02X\n", hci_event_authentication_complete_get_status(packet));
+            break;
+        case HCI_EVENT_ENCRYPTION_CHANGE:
+            log_negotiation("HCI encryption change: status=0x%02X enabled=%u\n",
+                            hci_event_encryption_change_get_status(packet), hci_event_encryption_change_get_encryption_enabled(packet));
+            break;
+        case GAP_EVENT_DEDICATED_BONDING_COMPLETED: {
+            bd_addr_t address;
+            gap_event_dedicated_bonding_completed_get_address(packet, address);
+            if (rebond_in_progress_ && memcmp(address, remote_addr_be_, 6) == 0) {
+                rebond_in_progress_ = false;
+                rebond_result_.store(gap_event_dedicated_bonding_completed_get_status(packet));
+                SetEvent(connect_event_);
+            }
+            break;
+        }
         case HCI_EVENT_CONNECTION_COMPLETE: {
             uint8_t status = hci_event_connection_complete_get_status(packet);
             bd_addr_t addr;
             hci_event_connection_complete_get_bd_addr(packet, addr);
+            log_negotiation("HCI ACL complete: status=0x%02X\n", status);
             if (status != 0) {
                 fprintf(stderr, "BTstack: HCI connection to %02X:%02X:%02X:%02X:%02X:%02X "
                                 "FAILED: 0x%02X (%s)\n",
@@ -1689,7 +1720,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         a2dp_cid_ = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
         if (status != ERROR_CODE_SUCCESS) {
             a2dp_cid_.store(0);
-            log_negotiation("A2DP signaling connection failed: status=0x%02X\n", status);
+            signaling_failure_.store(status);
+            log_negotiation("A2DP signaling connection failed: status=0x%02X (%s)\n", status,
+                            status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY ? "L2CAP security refused" : status == SDP_SERVICE_NOT_FOUND ? "SDP Audio Sink not found"
+                                                                                                                                                     : "see HCI/SDP trace");
             connect_result_.store(false);
             signal_event(connect_event_, false);
         } else {
@@ -2233,6 +2267,27 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         std::lock_guard<std::mutex> guard(self.buds_mutex_);
         self.buds_status_.command_pending = false;
         self.buds_status_.command_failed = true;
+    }
+    if (self.rebond_requested_.load() && !self.rebond_in_progress_) {
+        if (auto *link = hci_connection_for_bd_addr_and_type(self.remote_addr_be_, BD_ADDR_TYPE_ACL)) {
+            if (!self.rebond_disconnect_requested_) {
+                self.rebond_disconnect_requested_ = true;
+                gap_disconnect(link->con_handle);
+            }
+        } else if (self.rebond_requested_.exchange(false)) {
+            self.rebond_disconnect_requested_ = false;
+            self.rebond_in_progress_ = true;
+            self.log_negotiation("A2DP security recovery: starting standard re-bond after 0x66\n");
+            const auto level = gap_get_security_level();
+            const int error = level >= LEVEL_4 ? ERROR_CODE_COMMAND_DISALLOWED : gap_dedicated_bonding(self.remote_addr_be_, level >= LEVEL_3);
+            if (error) {
+                self.rebond_in_progress_ = false;
+                self.rebond_result_.store(error);
+                SetEvent(self.connect_event_);
+            }
+        }
+    } else if (!self.rebond_requested_.load()) {
+        self.rebond_disconnect_requested_ = false;
     }
     const bool connected = self.connected_.load();
     if (connected) {

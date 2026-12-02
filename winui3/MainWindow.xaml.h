@@ -153,6 +153,7 @@ namespace winrt::A2DPWBWinUI::implementation
         Microsoft::UI::Dispatching::DispatcherQueueTimer startupTimer_{nullptr};
         void UpdateFreshness();
         void UpdateDeviceCaps();
+        void UpdateQualityLabels();
         void UpdateSparkline();
         winrt::fire_and_forget ApplyPendingSettings();
         winrt::fire_and_forget RestoreAudioSettings(ConnectionProfile profile);

@@ -115,6 +115,10 @@ public:
      * Blocks until connection + stream establishment completes or fails.
      */
     bool connect_a2dp(const uint8_t remote_addr[6]);
+    bool renew_rejected_bond();
+    uint8_t signaling_failure() const {
+        return signaling_failure_.load();
+    }
 
     /*
      * Seed a stored link key for a device into the persistent key DB before
@@ -336,6 +340,10 @@ private:
     std::atomic<bool> a760_power_started_{false};
     std::atomic<bool> init_result_{false};
     std::atomic<bool> connect_result_{false};
+    std::atomic<uint8_t> signaling_failure_{0};
+    std::atomic<int> rebond_result_{-1};
+    std::atomic<bool> rebond_requested_{false};
+    bool rebond_in_progress_ = false, rebond_disconnect_requested_ = false;
     std::atomic<bool> stream_result_{false};
     std::atomic<bool> start_result_{false};
 

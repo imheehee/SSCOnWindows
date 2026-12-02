@@ -615,7 +615,9 @@ namespace winrt::A2DPWBWinUI::implementation
                     info.mix_rate ? static_cast<double>(info.source_sample_rate) / info.mix_rate : 0.0,
                     info.encoder_frame_samples);
                 captured->RateDetailsText().Text(AToW(rates + "\n" + format + UiText(" | encoder PCM ", " | 인코더 PCM ") +
-                    std::to_string(info.pcm_input_bits) + UiText(" bit", "비트")));
+                    std::to_string(info.pcm_input_bits) + UiText(" valid bits / ", " 유효 비트 / ") +
+                    std::to_string(info.pcm_container_bits) + UiText(" container bits | DSP PCM ", " 컨테이너 비트 | DSP PCM ") +
+                    std::to_string(info.dsp_pcm_bits) + UiText(" bit", "비트")));
                 captured->AppendLog(LogTag::Data, rates + UiText(" | negotiated ", " | 협상 ") + hz(info.negotiated_rate) + "\n" + format);
                 captured->appliedBufferMs_ = info.applied_playout_ms;
                 captured->UpdateBufferState();
@@ -1013,7 +1015,13 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_) return;
+        if (!service_ || a760Busy_ || sscBusy_) return;
+        if (service_->state() == A2dpService::State::Connecting) {
+            ConnectButton().IsEnabled(false);
+            service_->stop_streaming();
+            return;
+        }
+        if (applyingAudioSettings_) return;
 
         if (isStreaming_) {
             StopStream();
@@ -1148,19 +1156,57 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
+    namespace {
+        // Keep persisted profile ids independent of the visual row order.
+        constexpr std::array<int, 14> codecRows{4, 2, 5, 1, 0, 9, 10, 3, 6, 7, 8, 11, 12, 13};
+        constexpr std::array<int, 4> qualityRows{3, 0, 1, 2};
+        template<size_t N> int RowFor(const std::array<int, N>& rows, int id) {
+            return static_cast<int>(std::find(rows.begin(), rows.end(), id) - rows.begin());
+        }
+    }
+
+    void MainWindow::UpdateQualityLabels()
+    {
+        const bool ldac = selectedCodecIndex_ == 3;
+        const bool aac = selectedCodecIndex_ == 1;
+        auto quality = QualityCombo();
+        auto automatic = quality.Items().GetAt(0).as<ComboBoxItem>();
+        automatic.IsEnabled(ldac);
+        automatic.Content(box_value(ldac ? UiText(L"Auto · adaptive bitrate", L"자동 · 가변 전송률") : UiText(L"Auto · unavailable", L"자동 · 미지원")));
+        const auto rate = SelectedSampleRate();
+        const std::array<int, 3> aacTargets{256, 192, 128};
+        const int ldacBase = !ldac ? 0 : rate == 44100 || rate == 88200 ? 303 : rate ? 330 : 0;
+        const wchar_t* labels[]{UiText(L"High", L"높음"), UiText(L"Standard", L"표준"), UiText(L"Mobile", L"모바일")};
+        for (int id = 0; id < 3; ++id) {
+            std::wstring label = labels[id];
+            if (aac) label += L" · " + std::to_wstring(aacTargets[id]) + UiText(L" kbps target", L" kbps 목표");
+            if (ldacBase) label += L" · " + std::to_wstring(ldacBase * (3 - id)) + L" kbps";
+            if (ldac && !ldacBase) label += L" · " + std::to_wstring(303 * (3 - id)) + L"/" +
+                std::to_wstring(330 * (3 - id)) + L" kbps";
+            quality.Items().GetAt(RowFor(qualityRows, id)).as<ComboBoxItem>().Content(box_value(label));
+        }
+        const bool fixed = selectedCodecIndex_ >= 5 && selectedCodecIndex_ <= 8 || selectedCodecIndex_ == 11;
+        quality.IsEnabled(!fixed);
+        if (fixed) {
+            std::wstring label = selectedCodecIndex_ == 11 ? L"210 kbps · 48 kHz" :
+                selectedCodecIndex_ == 7 ? L"529/576 kbps · 44.1/48 kHz" :
+                selectedCodecIndex_ == 5 ? L"452/456 kbps · 44.1/48 kHz" : L"352/384 kbps · 44.1/48 kHz";
+            ToolTipService::SetToolTip(quality, box_value(label));
+        }
+    }
+
     void MainWindow::OnCodecChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
-        selectedCodecIndex_ = CodecCombo().SelectedIndex();
+        const int row = CodecCombo().SelectedIndex();
+        if (row < 0 || row >= static_cast<int>(codecRows.size())) return;
+        selectedCodecIndex_ = codecRows[row];
         if (uiReady_) {
             const bool ldacSelected = selectedCodecIndex_ == 3;
-            QualityCombo().Items().GetAt(3).as<ComboBoxItem>().IsEnabled(ldacSelected);
-            if (!ldacSelected && selectedQualityIndex_ == 3) QualityCombo().SelectedIndex(1);
+            if (!ldacSelected && selectedQualityIndex_ == 3) QualityCombo().SelectedIndex(RowFor(qualityRows, 1));
             if (ldacSelected && selectedRateIndex_ == 4) RateCombo().SelectedIndex(3);
             if ((!ldacSelected && selectedRateIndex_ == 5) || selectedCodecIndex_ == 4) RateCombo().SelectedIndex(0);
             RateCombo().IsEnabled(selectedCodecIndex_ != 4 && selectedCodecIndex_ != 9 && selectedCodecIndex_ != 10 && selectedCodecIndex_ != 11);
-            QualityCombo().Items().GetAt(0).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Sound quality", L"음질 우선") : UiText(L"High", L"높음")));
-            QualityCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Balanced", L"균형") : UiText(L"Standard", L"표준")));
-            QualityCombo().Items().GetAt(2).as<ComboBoxItem>().Content(box_value(ldacSelected ? UiText(L"Connection quality", L"연결 우선") : UiText(L"Mobile", L"모바일")));
+            UpdateQualityLabels();
             SscBitrateModeCombo().IsEnabled(selectedCodecIndex_ == 0);
             SscExperimentalBitrate().IsEnabled(selectedCodecIndex_ == 0);
             BitrateSlider().IsEnabled(selectedCodecIndex_ == 0 && settings_.ssc_bitrate_mode == 3);
@@ -1172,7 +1218,9 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnQualityChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
-        selectedQualityIndex_ = QualityCombo().SelectedIndex();
+        const int row = QualityCombo().SelectedIndex();
+        if (row < 0 || row >= static_cast<int>(qualityRows.size())) return;
+        selectedQualityIndex_ = qualityRows[row];
         if (uiReady_ && activeLdac_ && selectedCodecIndex_ == 3 && !pendingAudioSettings_ && !applyingAudioSettings_) {
             service_->set_ldac_quality(selectedQualityIndex_);
             ldacQualityPending_ = true;
@@ -1217,6 +1265,7 @@ namespace winrt::A2DPWBWinUI::implementation
          * Guarded: during XBF load IsSelected="True" fires this before the
          * BitrateSlider/BitrateValueText elements are connected. */
         if (uiReady_) {
+            UpdateQualityLabels();
             if (selectedCodecIndex_ == 0) ApplyBitrateSnap(selectedBitrateKbps_);
             MarkAudioSettingsChanged();
         }
@@ -1241,20 +1290,26 @@ namespace winrt::A2DPWBWinUI::implementation
             BitDepthCombo().SelectedIndex(3); /* forced 32-bit */
             BitDepthHintText().Text(UiText(L"Fixed SSC PCM format: 32-bit container", L"SSC PCM 컨테이너는 32비트로 고정됩니다."));
             break;
-        case 7:
+        case 7: case 11:
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(2);
-            BitDepthHintText().Text(UiText(L"aptX HD PCM input: 24 bit", L"aptX HD PCM 입력: 24비트"));
+            BitDepthHintText().Text(UiText(L"24-bit PCM in a 32-bit container", L"32비트 컨테이너에 24비트 PCM 입력"));
             break;
         case 9: case 10:
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(3);
             BitDepthHintText().Text(UiText(L"SSC PCM: 32-bit container", L"SSC PCM: 32비트 컨테이너"));
             break;
-        case 1: case 2: case 5: case 6: case 8:
+        case 1:
+            BitDepthCombo().IsEnabled(false);
+            BitDepthCombo().SelectedIndex(1);
+            BitDepthHintText().Text(UiText(L"AAC DSP uses 32-bit PCM. FDK-AAC receives 16-bit PCM.",
+                                          L"AAC DSP는 32비트 PCM으로 처리하며 FDK-AAC는 16비트 PCM을 받습니다."));
+            break;
+        case 2: case 5: case 6: case 8:
             BitDepthCombo().IsEnabled(false);
             BitDepthCombo().SelectedIndex(1); /* forced 16-bit */
-            BitDepthHintText().Text(UiText(L"Fixed AAC/SBC PCM input: 16 bit", L"AAC/SBC PCM 입력은 16비트로 고정됩니다."));
+            BitDepthHintText().Text(UiText(L"Fixed encoder PCM input: 16 bit", L"인코더 PCM 입력은 16비트로 고정됩니다."));
             break;
         case 3:
             BitDepthCombo().IsEnabled(true);
@@ -2784,7 +2839,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const bool ssc_options = selectedCodecIndex_ == 0;
         const bool ldac_options = selectedCodecIndex_ == 3;
         const auto codecEnabled = [&](unsigned index, bool available, bool implemented = true) {
-            auto item = CodecCombo().Items().GetAt(index).as<ComboBoxItem>();
+            auto item = CodecCombo().Items().GetAt(RowFor(codecRows, index)).as<ComboBoxItem>();
             item.IsEnabled(implemented && (!caps.known || available));
             ToolTipService::SetToolTip(item, box_value(!implemented
                 ? UiText(L"Encoder or protocol is not implemented.", L"인코더 또는 프로토콜 미구현")
@@ -2931,7 +2986,8 @@ namespace winrt::A2DPWBWinUI::implementation
             break;
         case A2dpService::State::Connecting:
             ScanButton().IsEnabled(false);
-            ConnectButton().IsEnabled(false);
+            ConnectButton().Content(box_value(UiText(L"Cancel", L"연결 취소")));
+            ConnectButton().IsEnabled(true);
             break;
         case A2dpService::State::Streaming:
             ScanButton().IsEnabled(false);
@@ -3190,8 +3246,8 @@ namespace winrt::A2DPWBWinUI::implementation
         if (found == settings_.device_audio.end()) return;
         const auto& values = found->second;
         loadingDeviceAudio_ = true;
-        CodecCombo().SelectedIndex(std::clamp(values[0], 0, 11));
-        QualityCombo().SelectedIndex(std::clamp(values[1], 0, values[0] == 3 ? 3 : 2));
+        CodecCombo().SelectedIndex(RowFor(codecRows, std::clamp(values[0], 0, 11)));
+        QualityCombo().SelectedIndex(RowFor(qualityRows, std::clamp(values[1], 0, values[0] == 3 ? 3 : 2)));
         const auto rate = values[2];
         const int rateIndex = rate == 96000 ? 1 : rate == 44100 ? 2 : rate == 88200 && values[0] == 3 ? 5 :
             rate == 48000 ? (values[0] == 0 && values[4] == static_cast<int>(Ssc48Mode::HiFi) ? 4 : 3) : 0;
