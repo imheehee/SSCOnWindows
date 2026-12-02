@@ -698,7 +698,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     captured->RemoteVolumeText().Text(reported <= 127
                         ? std::wstring(UiText(L"Device volume · ", L"기기 볼륨 · ")) + std::to_wstring((reported * 100 + 63) / 127) + L"%"
                         : (step_down || step_up)
-                            ? UiText(L"Device volume · relative control", L"기기 볼륨 · 상대 조절")
+                            ? UiText(L"Device volume · relative commands", L"기기 볼륨 · 상대 명령")
                             : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
                     auto name = captured->service_->connected_device_name();
                     if (!name.empty() && name != captured->settings_.last_device_name) {
@@ -2440,12 +2440,9 @@ namespace winrt::A2DPWBWinUI::implementation
             highlight(noiseButtons, state.noise_mode);
             if (apple) {
                 const bool ready = !demo && !state.command_pending && airpods::can_control_noise(state);
-                const bool off = state.allow_noise_off == 1 || state.noise_mode == 0;
-                noiseButtons[0].IsEnabled(ready && off);
-                noiseButtons[1].IsEnabled(ready);
-                noiseButtons[2].IsEnabled(ready);
-                noiseButtons[3].IsEnabled(ready && (state.adaptive || airpods::can_set_optional(state)));
-                if (!off) ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(
+                for (size_t i = 0; i < noiseButtons.size(); ++i)
+                    noiseButtons[i].IsEnabled(ready && airpods::can_set_noise(state, static_cast<unsigned>(i)));
+                if (!airpods::can_set_noise(state, 0)) ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(
                     L"Off requires permission reported by the AirPods", L"AirPods에서 소음 제어 끄기 허용 상태를 확인해야 합니다")));
                 else ToolTipService::SetToolTip(noiseButtons[0], nullptr);
                 if (ready && state.noise_ready_tick && loggedNoiseReady != state.noise_ready_tick) {

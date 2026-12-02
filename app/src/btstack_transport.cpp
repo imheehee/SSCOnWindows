@@ -2581,9 +2581,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         const auto value = request & 255;
         const auto command = request >> 8;
         if (!self.airpods_cid_ || !state.valid || state.command_pending || self.airpods_init_step_ < 3 ||
-            !((command == buds::noise && airpods::can_control_noise(state) &&
-               (value != 0 || state.allow_noise_off == 1 || (state.allow_noise_off != 0 && state.noise_mode == 0)) &&
-               (value < 3 || (value == 3 && (state.adaptive || airpods::can_set_optional(state))))) ||
+            !((command == buds::noise && airpods::can_set_noise(state, value)) ||
               (value <= 1 && ((command == buds::conversation && (state.detect >= 0 || airpods::can_set_optional(state))) ||
                               (command == airpods::ear_detection && (state.ear_detection >= 0 || airpods::can_set_optional(state))) ||
                               (command == airpods::personalized_volume && (state.personalized_volume >= 0 || airpods::can_set_optional(state))))))) return;

@@ -158,4 +158,15 @@ TEST_CASE("AAP noise controls wait for initialization and real capability eviden
     const auto active_mode = airpods::setting(airpods::listening_mode, 2);
     REQUIRE(airpods::update(active_mode.data(), active_mode.size(), state));
     CHECK(airpods::can_control_noise(state));
+    CHECK(airpods::can_set_noise(state, 1));
+    CHECK(airpods::can_set_noise(state, 2));
+    CHECK_FALSE(airpods::can_set_noise(state, 0));
+    CHECK_FALSE(airpods::can_set_noise(state, 3));
+    state.noise_mode = 0;
+    CHECK(airpods::can_set_noise(state, 0));
+    state.allow_noise_off = 0;
+    CHECK_FALSE(airpods::can_set_noise(state, 0));
+    state.adaptive = true;
+    CHECK(airpods::can_set_noise(state, 3));
+    CHECK_FALSE(airpods::can_set_noise(state, 4));
 }

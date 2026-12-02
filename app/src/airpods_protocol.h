@@ -23,6 +23,21 @@ inline bool can_set_optional(const buds::Status &state) {
     return state.apple && state.valid && state.model != buds::Model::Unknown;
 }
 
+inline bool can_set_noise(const buds::Status &state, unsigned mode) {
+    if (!can_control_noise(state)) return false;
+    switch (mode) {
+    case 0:
+        return state.allow_noise_off == 1 || (state.allow_noise_off != 0 && state.noise_mode == 0);
+    case 1:
+    case 2:
+        return true;
+    case 3:
+        return state.adaptive || can_set_optional(state);
+    default:
+        return false;
+    }
+}
+
 constexpr std::array<uint8_t, 11> setting(uint8_t id, uint8_t value) {
     return {4, 0, 4, 0, 9, 0, id, value, 0, 0, 0};
 }
