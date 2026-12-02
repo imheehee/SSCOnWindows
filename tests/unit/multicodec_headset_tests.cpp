@@ -170,3 +170,60 @@ TEST_CASE("AAP noise controls wait for initialization and real capability eviden
     CHECK(airpods::can_set_noise(state, 3));
     CHECK_FALSE(airpods::can_set_noise(state, 4));
 }
+
+TEST_CASE("VVT-1 profile requests wait for successful security on the same ACL") {
+    CHECK(connection_session::authenticate_before_profile("VVT-1"));
+    CHECK(connection_session::authenticate_before_profile("CVJ VVT-1"));
+    CHECK_FALSE(connection_session::authenticate_before_profile("AirPods Pro"));
+    CHECK_FALSE(connection_session::authenticate_before_profile("My VVT-1 speaker"));
+    CHECK(connection_session::authenticated_acl(0x0123, 0x0123, 2, 2, 0));
+    CHECK_FALSE(connection_session::authenticated_acl(0x0123, 0x0124, 2, 2, 0));
+    CHECK_FALSE(connection_session::authenticated_acl(0x0123, 0x0123, 1, 2, 0));
+    CHECK_FALSE(connection_session::authenticated_acl(0x0123, 0x0123, 2, 2, 5));
+    CHECK_FALSE(connection_session::authenticated_acl(0xffff, 0xffff, 2, 2, 0));
+}
+
+TEST_CASE("L2CAP diagnostics distinguish an actual on-wire security refusal from a local failure") {
+    constexpr uint8_t request[]{0x23, 0x21, 12, 0, 8, 0, 1, 0, 2, 4, 4, 0, 0x19, 0, 0x40, 0};
+    constexpr uint8_t response[]{0x23, 0x21, 16, 0, 12, 0, 1, 0, 3, 4, 8, 0, 0, 0, 0x40, 0, 3, 0, 0, 0};
+    const auto tx = connection_session::l2cap_connection_signal(request, sizeof(request));
+    const auto rx = connection_session::l2cap_connection_signal(response, sizeof(response));
+    CHECK(tx.handle == 0x0123);
+    CHECK(tx.psm == 0x19);
+    CHECK(tx.code == 2);
+    CHECK(rx.code == 3);
+    CHECK(rx.id == tx.id);
+    CHECK(rx.source_cid == tx.source_cid);
+    CHECK(rx.result == 3);
+    for (size_t length = 0; length < sizeof(response); ++length)
+        CHECK(connection_session::l2cap_connection_signal(response, length).code == 0);
+    auto data = std::array<uint8_t, sizeof(response)>{};
+    std::copy_n(response, data.size(), data.begin());
+    data[1] = 0x11; // continuation, not the start of an L2CAP PDU
+    CHECK(connection_session::l2cap_connection_signal(data.data(), data.size()).code == 0);
+    data[1] = 0x21;
+    data[6] = 0x40; // dynamic CID media
+    CHECK(connection_session::l2cap_connection_signal(data.data(), data.size()).code == 0);
+}
+
+TEST_CASE("Validated AirPods Pro battery and wear allow baseline noise commands with unknown current mode") {
+    buds::Status state;
+    state.pro_family = true;
+    state.control_initialized = true;
+    const uint8_t battery[]{4, 0, 4, 0, 4, 0, 2, 4, 0, 77, 1, 0, 8, 0, 91, 4, 0};
+    CHECK_FALSE(airpods::can_control_noise(state));
+    REQUIRE(airpods::update(battery, sizeof(battery), state));
+    CHECK(state.noise_mode == -1);
+    CHECK(airpods::can_set_noise(state, 1));
+    CHECK(airpods::can_set_noise(state, 2));
+    CHECK_FALSE(airpods::can_set_noise(state, 0));
+    CHECK_FALSE(airpods::can_set_noise(state, 3));
+    state.pro_family = false;
+    CHECK_FALSE(airpods::can_control_noise(state));
+    const uint8_t wear[]{4, 0, 4, 0, 6, 0, 0, 1};
+    REQUIRE(airpods::update(wear, sizeof(wear), state));
+    CHECK(state.wear_received);
+    CHECK_FALSE(airpods::can_control_noise(state));
+    state.pro_family = true;
+    CHECK(airpods::can_control_noise(state));
+}

@@ -1,8 +1,51 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace connection_session {
+// The VVT-1 was reported failing before SEP discovery. Use a separate
+// security phase for it so link failure can be distinguished from profile rejection.
+constexpr bool authenticate_before_profile(std::string_view name) {
+    return name == "VVT-1" || name == "CVJ VVT-1";
+}
+
+enum class SecurityStage { Idle,
+                           OpenAcl,
+                           WaitAcl,
+                           WaitSecurity,
+                           StartProfile,
+                           Profile };
+
+constexpr bool authenticated_acl(uint16_t expected, uint16_t actual, uint8_t level,
+                                 uint8_t required, uint8_t status) {
+    return expected != 0xffff && expected == actual && status == 0 && level >= required;
+}
+
+// Read only BR/EDR connection signaling. Never inspect HCI key or payload data.
+struct L2capConnectionSignal {
+    uint16_t handle = 0, psm = 0, source_cid = 0, destination_cid = 0, result = 0, status = 0;
+    uint8_t code = 0, id = 0;
+};
+
+constexpr L2capConnectionSignal l2cap_connection_signal(const uint8_t *packet, size_t size) {
+    if (size < 12) return {};
+    const auto le16 = [packet](size_t offset) {
+        return static_cast<uint16_t>(packet[offset] | (static_cast<uint16_t>(packet[offset + 1]) << 8));
+    };
+    const auto handle = le16(0);
+    const auto payload_length = le16(4);
+    const auto command_length = le16(10);
+    if ((handle & 0x3000) == 0x1000 || le16(6) != 1 || le16(2) != size - 4 ||
+        payload_length > size - 8 || payload_length < 4 || command_length > payload_length - 4) return {};
+    if (packet[8] == 2 && command_length == 4)
+        return {static_cast<uint16_t>(handle & 0x0fff), le16(12), le16(14), 0, 0, 0, 2, packet[9]};
+    if (packet[8] == 3 && command_length == 8)
+        return {static_cast<uint16_t>(handle & 0x0fff), 0, le16(14), le16(12), le16(16), le16(18), 3, packet[9]};
+    return {};
+}
+
 enum class SignalingEvent { Current,
                             Outgoing,
                             Incoming,

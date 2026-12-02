@@ -100,3 +100,14 @@ Adaptive 로컬 회귀 시험에서 상류 R2 무음 프레임의 블록 카운�
 | AirPods Pro 2/3 | `airpods_protocol.h`, `btstack_transport.cpp`, `MainWindow.xaml.cpp`에서 AAP 초기화와 실제 프로토콜 응답 또는 확인된 소음 모드 정보를 토대로 준비 상태를 WinUI DispatcherQueue에 게시한다. 배터리·착용·소음 제어·기기 볼륨 유지. 내부 자동 착용 감지, 대화 인지 및 개인 맞춤형 음량 토글은 일반 화면에서 숨긴다. 현재 소음 모드는 실제 기기 보고로 갱신한다. | L2CAP 열림→AAP 준비→UI 활성화 전후 시간, ANC·주변음·적응형·끄기와 AAC 동시 재생 확인 |
 | Galaxy Buds Pro SM-R190 기기 볼륨 | `btstack_transport.cpp`와 `MainWindow.xaml.cpp`에서 AVRCP 상대 볼륨 버튼과 수신 결과 로그를 추가했다. 거절된 방향은 해당 연결에서 재시도하지 않는다. 절대 볼륨은 기기 보고값만 표시한다. | +/- 실제 음량 변화, AVRCP 응답, AirPods 절대 볼륨과 소프트웨어 음량 회귀 |
 | 자동화 | `multicodec_headset_tests.cpp`에서 HCI 사유 분기와 AAP 기능 준비 조건을 검증한다. Linux에서 단위 및 협상 테스트 60개 통과. | 실물 재생, 연결 속도 및 UI 지연은 별도 측정 필요 |
+
+### P0 VVT-1 프로필 연결과 P1 AirPods 제어 준비
+
+| 항목 | 확인한 동작과 구현 | 검증 상태 |
+|---|---|---|
+| VVT-1 발신 | 이전 앱 로그에서 `0x66` L2CAP 보안 거절을 확인했다. BTstack의 같은 앱 상태 코드는 로컬 보안 수준 미충족과 원격 L2CAP 거절에서 나올 수 있다. 최신 사용자 보고에는 해당 단계의 로그가 없어 동일 코드인지 미확인. `btstack_transport.cpp`는 광고명이 VVT-1 또는 CVJ VVT-1인 경우 BR/EDR ACL을 먼저 열거나 재사용하고 동일 핸들의 기존 GAP 요구 수준 충족 이후 SDP·AVDTP를 요청한다. 재본딩, 링크 키 삭제 및 보안 하향을 요청하지 않는다. | 전송 판정 자동화와 실제 VVT-1 호환성은 별도. 실제 연결과 SBC·AAC, 광고된 aptX 계열은 실물 검증 필요. |
+| VVT-1 수신 및 경로 | 저장 주소·본드로 검증한 기존 수신 AVDTP는 공통 스트리밍 경로가 채택한다. 수신 프로필이 ACL 준비 중 먼저 열리면 중복 요청을 중단한다. 연결 후 BTstack 핸들, CID, 첫 PCM, 최초 전송 및 UI 등록을 기록한다. 기본 Windows Bluetooth 재생은 BTstack 통계로 집계하지 않는다. | 전원 재인가 시 실제 출력 경로와 목록 및 통계 표시는 실물 검증 필요. |
+| AirPods 제어 | 배터리·착용 응답으로 AAP가 유효해도 이전 게이트는 정확한 PnP 모델 또는 현재 소음 모드를 더 기다렸다. `airpods_protocol.h`와 `btstack_transport.cpp`에서 AirPods Pro 이름 증거와 실제 배터리 또는 착용 메시지 및 초기화 완료가 함께 확인되면 기본 ANC·주변음을 사용 가능하게 했다. 모드 선택 표시는 실제 보고를 따르며 끄기·적응형은 별도 게이트로 관리한다. | 응답 순서와 기능 게이트의 자동화 검증. Pro 2/3의 연결·재생·명령 및 활성화 시간은 실물 검증 필요. |
+| 진단 | WinUI에서 진단 로그를 한 파일로 저장한다. 빌드 SHA, 컨트롤러·대상 주소, ACL 인증·암호화, L2CAP 요청·응답 수치, SEP Capability, 최초 PCM·RTP 및 UI 등록, AAP 초기화/첫 배터리/첫 착용/기능 준비/모드 보고/UI 시각을 비교할 수 있다. 링크 키 원문은 내보낸 로그에 기록하지 않는다. | 단위 테스트에 다른 ACL의 보안 이벤트, 불충분 보안, 실패, 잘린 L2CAP 패킷 및 소음 모드 미조회 사례를 추가했다. |
+
+실물 확인은 기존 Windows 설정을 유지한 채 VVT-1 수동 SBC 연결과 전원 재인가를 각각 한 차례 수행한 뒤 진단 로그를 저장한다. `Secured AVDTP dispatch` 앞의 `GAP security`와 뒤의 L2CAP 응답 수치를 확인한다. 실제 A760 전송 여부는 같은 세션의 `First media accepted`와 `UI active BTstack stream`을 대조한다. AirPods는 EQ 창을 연 채 연결하고 `AAP L2CAP opened`, `AAP noise controls ready`, `AAP noise controls shown` 및 `AAP noise mode shown`을 대조한다.

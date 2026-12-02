@@ -11,6 +11,9 @@ permissions:
   contents: read
   actions: read
 
+env:
+  SSC_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   build:
     name: Build Windows x64 ZIP and installer
@@ -309,6 +312,14 @@ jobs:
         with:
           name: SSCOnWindows-EQ-screenshot
           path: dist/SSCOnWindows-EQ*.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSCOnWindows-verification
+          path: |
+            dist/SHA256SUMS.txt
+            dist/EQ-VERIFICATION.txt
+            dist/SPEAKER-MUTE-VERIFICATION.txt
 
       - uses: actions/upload-artifact@v4
         with:

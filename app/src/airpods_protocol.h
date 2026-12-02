@@ -16,7 +16,8 @@ inline constexpr uint8_t ear_detection = 0x0a, personalized_volume = 0x26;
 inline constexpr uint8_t listening_mode = 0x0d, conversation = 0x28, allow_noise_off = 0x34;
 inline bool can_control_noise(const buds::Status &state) {
     return state.apple && state.valid && state.control_initialized &&
-           (state.noise_mode >= 0 || state.model != buds::Model::Unknown);
+           (state.noise_mode >= 0 || state.model != buds::Model::Unknown ||
+            (state.pro_family && (state.battery_received || state.wear_received)));
 }
 
 inline bool can_set_optional(const buds::Status &state) {
@@ -79,6 +80,7 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
             }
         }
         if (!known) return false;
+        status.battery_received = true;
     } else if (data[4] == 9 && size >= 8) {
         if (data[6] == 0x0d && data[7] >= 1 && data[7] <= 4) {
             status.noise_mode = data[7] - 1;
@@ -104,6 +106,7 @@ inline bool update(const uint8_t *data, size_t size, buds::Status &status) {
         status.model = detected;
     } else if (data[4] == 6 && size >= 8 && data[6] <= 4 && data[7] <= 4) {
         status.wear = {data[6], data[7]};
+        status.wear_received = true;
     } else
         return false;
     status.apple = status.valid = true;

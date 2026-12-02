@@ -119,6 +119,16 @@ target_link_libraries(a2dpwb_core PUBLIC
     winmm          # timeBeginPeriod/timeEndPeriod (timer resolution)
 )
 
+set(SSC_SOURCE_REVISION "$ENV{SSC_SOURCE_REVISION}")
+if(NOT SSC_SOURCE_REVISION MATCHES "^[a-f0-9]+$")
+    execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                    OUTPUT_VARIABLE SSC_SOURCE_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT SSC_SOURCE_REVISION MATCHES "^[a-f0-9]+$")
+    set(SSC_SOURCE_REVISION "unknown")
+endif()
+target_compile_definitions(a2dpwb_core PRIVATE SSC_SOURCE_REVISION="${SSC_SOURCE_REVISION}")
+
 # Compile definitions
 target_compile_definitions(a2dpwb_core PUBLIC
     _WIN32_WINNT=0x0A00   # Windows 10+

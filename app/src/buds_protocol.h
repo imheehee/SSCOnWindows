@@ -66,7 +66,8 @@ struct Status {
     bool connecting = false;
     bool apple = false;
     bool control_initialized = false;
-    uint64_t channel_open_tick = 0, noise_ready_tick = 0;
+    uint64_t channel_open_tick = 0, noise_ready_tick = 0, noise_report_tick = 0;
+    bool pro_family = false, battery_received = false, wear_received = false;
     bool adaptive = false;
     Model model = Model::Unknown;
     std::array<bool, 3> charging{};

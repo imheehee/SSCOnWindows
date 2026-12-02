@@ -1528,13 +1528,18 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* HCI restores saved bonds using the active controller address. */
     notify_state(State::Connecting, L("status.connecting_device"));
-    const bool connected = transport->connect_a2dp(target_addr);
+    const bool authenticate_first = connection_session::authenticate_before_profile(p.device_name);
+    const bool connected = transport->connect_a2dp(target_addr, authenticate_first);
     if (!connected) {
         if (stop_requested_.load()) {
             return;
         }
         const auto code = transport->signaling_failure();
-        if (code) {
+        if (const auto stage = transport->preflight_failure()) {
+            char detail[160]{};
+            snprintf(detail, sizeof(detail), "Bluetooth %s (0x%02X)", stage, code);
+            notify_state(State::Error, detail);
+        } else if (code) {
             char detail[120]{};
             snprintf(detail, sizeof(detail), "A2DP signaling 0x%02X%s", code, code == 0x63 ? " — PIN or link key missing (saved bond retained)" : code == 0x66 ? " — L2CAP security refused (saved bond retained)"
                                                                                                                                               : code == 0x82   ? " — SDP Audio Sink not found"
@@ -1620,7 +1625,7 @@ void A2dpService::streaming_thread_func_inner() {
                 if (channels == 1 && (candidate.codec == AudioCodec::SSC || candidate.codec == AudioCodec::LDAC ||
                                       aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq)) break;
                 if (stop_requested_.load()) break;
-                if (reconnect_before_attempt && !transport->connect_a2dp(target_addr)) break;
+                if (reconnect_before_attempt && !transport->connect_a2dp(target_addr, authenticate_first)) break;
                 reconnect_before_attempt = true;
                 const auto description = std::string(codec_name_for(candidate.codec)) + " " +
                                          std::to_string(candidate.rate) + " Hz channels=" + std::to_string(channels) +
@@ -1768,7 +1773,8 @@ void A2dpService::streaming_thread_func_inner() {
         return;
     }
 
-    if (identity.control) transport->select_headset_control(identity.control);
+    if (identity.control) transport->select_headset_control(identity.control,
+                                                            identity.control == airpods::open && airpods::candidate(p.device_name));
 
     /* Create encoder */
     std::unique_ptr<AudioEncoder> encoder;
@@ -1996,7 +2002,9 @@ void A2dpService::streaming_thread_func_inner() {
 
             if (!first_pcm && diag_capture_bytes.load()) {
                 first_pcm = true;
-                transport->log_audio_diagnostic("First PCM observed: elapsed=" + std::to_string(GetTickCount64() - capture_started_at) + " ms");
+                const auto tick = GetTickCount64();
+                transport->log_audio_diagnostic("First PCM observed: tick=" + std::to_string(tick) +
+                                                " elapsed=" + std::to_string(tick - capture_started_at) + " ms");
             }
             if (!first_media_confirmed && transport->first_media_sent()) {
                 first_media_confirmed = true;
@@ -2075,7 +2083,8 @@ void A2dpService::streaming_thread_func_inner() {
                     break;
                 }
 
-                if (identity.control) transport->select_headset_control(identity.control);
+                if (identity.control) transport->select_headset_control(identity.control,
+                                                                        identity.control == airpods::open && airpods::candidate(p.device_name));
                 if (selected_codec == AudioCodec::SBC || selected_codec == AudioCodec::SbcXq)
                     static_cast<SbcEncoder *>(encoder.get())->set_negotiated(transport->negotiated_sbc_bitpool(), transport->negotiated_sbc_mode());
 #ifdef AAC_ENCODER_AVAILABLE
@@ -2183,10 +2192,9 @@ void A2dpService::step_device_volume(bool up) {
     if (transport_) transport_->step_volume(up);
 }
 
-void A2dpService::log_device_control_ui(uint64_t ready_tick) {
+void A2dpService::log_device_control_ui(uint64_t ready_tick, uint64_t report_tick) {
     std::lock_guard<std::mutex> guard(transport_mutex_);
-    if (transport_) transport_->log_audio_diagnostic("AAP noise controls shown: ready_to_ui=" +
-                                                     std::to_string(GetTickCount64() - ready_tick) + " ms; session=" + std::to_string(connection_generation()));
+    if (transport_) transport_->log_aap_ui(ready_tick, report_tick);
 }
 
 buds::Status A2dpService::buds_status() {

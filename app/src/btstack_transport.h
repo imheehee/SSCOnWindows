@@ -16,6 +16,7 @@
 #include "aptx_encoder.h"
 #include "adaptive_wire.h"
 #include "headset_identity.h"
+#include "connection_session.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
@@ -114,9 +115,12 @@ public:
      * Performs: signaling connection, SEP discovery, capability check.
      * Blocks until connection + stream establishment completes or fails.
      */
-    bool connect_a2dp(const uint8_t remote_addr[6]);
+    bool connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first = false);
     void set_incoming_peer(const std::string &address);
     bool has_incoming_peer();
+    const char *preflight_failure() const {
+        return preflight_failure_.load();
+    }
     uint8_t signaling_failure() const {
         return signaling_failure_.load();
     }
@@ -201,12 +205,14 @@ public:
         buds_request_.store(command);
     }
     buds::Status buds_status();
+    void log_aap_ui(uint64_t ready_tick, uint64_t report_tick);
     void set_headset_status_callback(std::function<void()> callback) {
         headset_status_cb_ = std::move(callback);
     }
     bool can_step_volume(bool up) const;
     bool step_volume(bool up);
-    void select_headset_control(unsigned mode) {
+    void select_headset_control(unsigned mode, bool pro_family = false) {
+        if (pro_family) aap_pro_family_.store(true);
         headset_control_.store(mode);
         if (mode) request_buds(mode);
     }
@@ -354,7 +360,15 @@ private:
     std::atomic<bool> init_result_{false};
     std::atomic<bool> connect_result_{false};
     std::atomic<uint8_t> signaling_failure_{0};
+    std::atomic<const char *> preflight_failure_{nullptr};
     std::mutex peer_mutex_;
+    std::atomic<connection_session::SecurityStage> security_stage_{connection_session::SecurityStage::Idle};
+    bool authenticate_before_profile_ = false; // streaming worker only
+    std::atomic<bool> aap_pro_family_{false};
+    std::atomic<uint64_t> first_media_tick_{0};
+    uint16_t security_handle_ = 0xffff; // BTstack thread only
+    void drive_profile_connection();
+    void fail_profile_connection(const char *stage, uint8_t status);
     std::array<uint8_t, 6> standby_peer_{};
     bool standby_enabled_ = false;
     bool standby_applied_ = false;
@@ -363,7 +377,7 @@ private:
     uint16_t standby_acl_handle_ = 0xffff;
     uint64_t standby_acl_ready_at_ = 0;
     bool outgoing_pending_ = false;
-    uint64_t connection_tick_ = 0;
+    std::atomic<uint64_t> connection_tick_{0};
 
     std::atomic<bool> stream_result_{false};
     std::atomic<bool> start_result_{false};

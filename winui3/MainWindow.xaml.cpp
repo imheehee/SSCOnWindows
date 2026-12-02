@@ -621,6 +621,10 @@ namespace winrt::A2DPWBWinUI::implementation
                         std::to_string(info.source_sample_rate) + " Hz, " +
                         std::to_string(info.bitrate_kbps) + " kbps");
                 }
+                captured->AppendLog(LogTag::Data, "UI active BTstack stream: peer=" +
+                    captured->startingProfile_.device_address + " codec=" + info.codec +
+                    " input_bits=" + std::to_string(info.pcm_input_bits) +
+                    " session=" + std::to_string(generation));
                 captured->trayFormat_ = info.codec + " " + std::to_string(info.negotiated_rate) + " Hz " +
                     std::to_string(info.bitrate_kbps) + " kbps";
                 captured->RefreshTray();
@@ -2334,7 +2338,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     : std::wstring(meterLabel));
             } else clipStatus.Text(UiText(L"Peak reduction — · Clipping —", L"피크 감쇄 — · 클리핑 —"));
         };
-        uint64_t loggedNoiseReady = 0;
+        uint64_t loggedNoiseReady = 0, loggedNoiseReport = 0;
         const auto refresh = [&] {
             if (address != settings_.last_device_mac) {
                 address = settings_.last_device_mac;
@@ -2410,7 +2414,9 @@ namespace winrt::A2DPWBWinUI::implementation
                 state.command_failed ? UiText(L"No matching setting response", L"일치하는 설정 응답이 없습니다") :
                 state.unavailable ? std::wstring(error()) + L" · " + std::to_wstring(state.error)
                 : std::wstring(state.valid && apple && state.noise_mode < 0
-                    ? UiText(L"Control connected · checking noise settings…", L"제어 채널 연결됨 · 소음 설정 확인 중…") :
+                    ? (airpods::can_control_noise(state)
+                        ? UiText(L"Noise controls ready · current mode unknown", L"소음 제어 가능 · 현재 모드 미조회")
+                        : UiText(L"Control connected · verifying noise control support…", L"제어 채널 연결됨 · 소음 제어 지원 확인 중…")) :
                     state.valid ? UiText(L"Control connected", L"제어 채널 연결됨") :
                     eligible() ? UiText(L"Waiting for headset status…", L"이어폰 상태 수신 중…") :
                     isStreaming_ ? UiText(L"No supported control protocol identified", L"지원되는 제어 프로토콜을 확인하지 못했습니다") :
@@ -2445,10 +2451,11 @@ namespace winrt::A2DPWBWinUI::implementation
                 if (!airpods::can_set_noise(state, 0)) ToolTipService::SetToolTip(noiseButtons[0], box_value(UiText(
                     L"Off requires permission reported by the AirPods", L"AirPods에서 소음 제어 끄기 허용 상태를 확인해야 합니다")));
                 else ToolTipService::SetToolTip(noiseButtons[0], nullptr);
-                if (ready && state.noise_ready_tick && loggedNoiseReady != state.noise_ready_tick) {
-                    loggedNoiseReady = state.noise_ready_tick;
-                    service_->log_device_control_ui(loggedNoiseReady);
-                }
+                const auto readyTick = ready && state.noise_ready_tick != loggedNoiseReady ? state.noise_ready_tick : 0;
+                const auto reportTick = !demo && state.noise_report_tick != loggedNoiseReport ? state.noise_report_tick : 0;
+                if (readyTick) loggedNoiseReady = readyTick;
+                if (reportTick) loggedNoiseReport = reportTick;
+                if (readyTick || reportTick) service_->log_device_control_ui(readyTick, reportTick);
             } else {
                 ToolTipService::SetToolTip(noiseButtons[0], nullptr);
             }

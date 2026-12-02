@@ -158,7 +158,7 @@ public:
     void set_headset_status_callback(std::function<void()> cb);
     bool can_step_device_volume(bool up);
     void step_device_volume(bool up);
-    void log_device_control_ui(uint64_t ready_tick);
+    void log_device_control_ui(uint64_t ready_tick, uint64_t report_tick);
     unsigned headset_control();
     std::string connected_device_name();
     void request_buds(unsigned command);
