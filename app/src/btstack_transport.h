@@ -284,6 +284,8 @@ public:
         return sent_rtp_bytes_.load();
     }
     struct MediaStats {
+        uint64_t lost_samples;
+        int32_t acl_free;
         uint64_t payload_bytes, sent_packets, expired_packets, credit_retries, acl_completed, sent_samples, host_waits;
         uint32_t queue_ms, peak_depth;
     };
@@ -304,7 +306,8 @@ public:
         bool ssc = false;
         std::vector<ldac::Endpoint> ldac_seps;
         std::vector<aptx::Endpoint> aptx_seps;
-        bool adaptive_advertised = false;
+        uint64_t audio_sink_seps = 0, busy_seps = 0, completed_seps = 0, failed_seps = 0;
+        bool adaptive_advertised = false, adaptive_busy = false, discovery_incomplete = false;
         std::vector<std::pair<uint8_t, uint8_t>> adaptive_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
@@ -546,6 +549,16 @@ private:
     uint16_t media_sequence_ = 0;
     bool aac_partial_unit_ = false;
     uint64_t media_last_enqueue_us_ = 0;
+    uint64_t last_ll_send_us_ = 0;
+    uint64_t last_session_acl_completion_us_ = 0;
+    uint64_t media_free_credit_wait_since_us_ = 0;
+    uint32_t controller_acl_buffers_ = 0;
+    uint32_t ll_last_packet_samples_ = 0;
+    unsigned link_mode_ = 0;
+    std::atomic<int32_t> media_acl_free_{-1};
+    std::atomic<uint64_t> lost_media_samples_{0};
+    void sample_media_link();
+    bool remote_sep_busy(uint8_t seid) const;
     std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0}, sent_samples_{0}, media_host_waits_{0};
     std::atomic<uint64_t> media_expired_packets_{0}, media_credit_retries_{0}, media_acl_completed_{0};
     std::atomic<uint32_t> media_queue_ms_{0}, media_peak_depth_{0};

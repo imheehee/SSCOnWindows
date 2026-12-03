@@ -15,9 +15,20 @@ inline bool advertised(const uint8_t *data, size_t length) {
         if (data[i] != capabilities[i]) return false;
     return true;
 }
+// R2 capability data ends at its 00 AA marker. Configuration adds the
+// 24-bit flag at offset 26; trailing reserved bytes are not capability bits.
+inline const char *profile_reason(const uint8_t *data, size_t length) {
+    if (!advertised(data, length)) return "not aptX Adaptive";
+    if (length < 17 || length > capabilities.size()) return "invalid capability length";
+    if (data[15] != 1) return "unsupported extension version (R2 required)";
+    if (length < 26 || data[24] != 0 || data[25] != 0xaa) return "missing R2 capability marker";
+    if (!(data[6] & 0x10)) return "48 kHz absent";
+    if (!(data[7] & 0x0a)) return "stereo and joint stereo absent";
+    return nullptr;
+}
+
 inline uint8_t stereo_mode(const uint8_t *data, size_t length) {
-    if (!advertised(data, length) || length != capabilities.size() ||
-        data[15] != 1 || !(data[6] & 0x10)) return 0;
-    return data[7] & 2 ? 2 : data[7] & 8;
+    if (profile_reason(data, length)) return 0;
+    return data[7] & 2 ? 2 : 8;
 }
 } // namespace adaptive

@@ -202,3 +202,23 @@ TEST_CASE("Rolling egress rate smooths burst sends without reporting the encoder
     CHECK(wire == 1008.0);
     CHECK(payload == 990.0);
 }
+
+
+TEST_CASE("Raw aptX LL converges after a stalled link without back-to-back packets") {
+    for (const auto rate : {44100u, 48000u}) {
+        const uint32_t samples = rate == 44100 ? 328 : 360;
+        const auto spacing = audio_timing::ll_min_spacing_us(samples, rate);
+        REQUIRE(spacing >= 5500);
+        REQUIRE(spacing <= 5625);
+        uint64_t last = 0;
+        for (uint64_t seq = 0; seq < 600ULL * rate / samples; ++seq) {
+            const auto due = seq * samples * 1000000 / rate;
+            const auto stall = (due % 10000000 < 55000 && due >= 10000000)
+                ? due / 10000000 * 10000000 + 55000 : 0;
+            const auto sent = std::max({due, last + spacing, stall});
+            REQUIRE(sent - last >= spacing);
+            REQUIRE(sent <= due + 61000);
+            last = sent;
+        }
+    }
+}

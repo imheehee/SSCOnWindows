@@ -97,6 +97,8 @@ public:
         double loss_rate = 0.0;  /* ring overflow drops / captured (0..1) */
         double rtp_kbps = 0.0;
         double payload_kbps = 0.0;
+        double produced_kbps = 0.0, lost_media_ms = 0.0;
+        int32_t acl_free = -1;
         bool uses_rtp = true;
         uint64_t sent_packets = 0;
         uint64_t credit_retries = 0, acl_completed = 0;
@@ -138,7 +140,7 @@ public:
         uint8_t ldac_rates = 0;
         uint8_t extra_codecs = 0;
         uint32_t rate_bits = 0;
-        bool adaptive_advertised = false;
+        bool adaptive_advertised = false, adaptive_busy = false, discovery_incomplete = false;
         unsigned rate_options(int codec_index) const {
             return codec_index >= 0 && codec_index < 14 ? (rate_bits >> (2 * codec_index)) & 3u : 0;
         }
@@ -293,7 +295,7 @@ private:
     std::atomic<uint32_t> device_rate_bits_{0};
     std::atomic<uint32_t> device_caps_bits_{0};
     std::atomic<uint8_t> device_ssc_cap_{0};
-    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0, uint32_t rate_bits = 0, bool adaptive_advertised = false);
+    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0, uint32_t rate_bits = 0, bool adaptive_advertised = false, bool adaptive_busy = false, bool discovery_incomplete = false);
 
     /* ---- Callbacks ---- */
     StateCallback state_cb_;

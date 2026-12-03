@@ -22,13 +22,13 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
     endif()
     # Classic BT sources (A2DP, AVDTP, SDP, etc.)
     file(GLOB BTSTACK_CLASSIC_SRC ${BTSTACK_ROOT}/src/classic/*.c)
-    # The pinned BTstack truncates vendor codec events at 30 bytes.
+    # Preserve the entire Media Codec value that the AVDTP parser can accept.
     set(AVDTP_UTIL "${BTSTACK_ROOT}/src/classic/avdtp_util")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AVDTP_UTIL}.c" "${AVDTP_UTIL}.h")
     file(READ "${AVDTP_UTIL}.h" avdtp_header)
     string(REPLACE "AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH 30"
-                   "AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH 40" avdtp_header "${avdtp_header}")
-    if(NOT avdtp_header MATCHES "AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH 40")
+                   "AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH 196" avdtp_header "${avdtp_header}")
+    if(NOT avdtp_header MATCHES "AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH 196")
         message(FATAL_ERROR "Recheck BTstack AVDTP vendor codec event sizing")
     endif()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/avdtp_util.h" "${avdtp_header}")
@@ -78,6 +78,7 @@ static void a2dp_config_process_timer_start(uint16_t avdtp_cid, uint32_t delay_m
     string(REPLACE "${discover_later}"
                    "a2dp_config_process_timer_start(connection->avdtp_cid, peer_needs_time ? 500 : A2DP_SET_CONFIG_DELAY_MS);"
                    a2dp_source "${a2dp_source}")
+    include(cmake/btstack_discovery.cmake)
     set(generated_a2dp "${CMAKE_CURRENT_BINARY_DIR}/a2dp.c")
     file(WRITE "${generated_a2dp}" "${a2dp_source}")
     list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${BTSTACK_A2DP}")
@@ -126,6 +127,7 @@ static int usb_try_open_device(const char * device_path){
     string(REPLACE "${setup_async}"
         "if (ssc_a760_path && !ssc_a760_prepare(ssc_a760_context, usb_device_handle, usb_interface_0_handle, (uint8_t)event_in_addr)) goto exit_on_error;\n    ${setup_async}"
         winusb_source "${winusb_source}")
+    include(cmake/btstack_acl.cmake)
     list(REMOVE_ITEM BTSTACK_WINDOWS_SRC "${BTSTACK_WINUSB}")
     set(generated_winusb "${CMAKE_CURRENT_BINARY_DIR}/hci_transport_h2_winusb.c")
     file(GENERATE OUTPUT "${generated_winusb}" CONTENT "${winusb_source}")

@@ -2874,14 +2874,14 @@ namespace winrt::A2DPWBWinUI::implementation
             appliedBufferMs_ = stats.applied_buffer_ms;
             UpdateBufferState();
         }
-        char applied_rate[240];
+        char applied_rate[320];
         snprintf(applied_rate, sizeof(applied_rate),
                  stats.uses_rtp
-                     ? UiText("Encoder %u kbps · codec payload %.1f kbps · RTP %.1f kbps",
-                              "인코더 %u kbps · 코덱 페이로드 %.1f kbps · RTP %.1f kbps")
-                     : UiText("Encoder %u kbps · codec payload %.1f kbps · raw transport %.1f kbps",
-                              "인코더 %u kbps · 코덱 페이로드 %.1f kbps · 원시 전송 %.1f kbps"),
-                 stats.bitrate_kbps, stats.payload_kbps, stats.rtp_kbps);
+                     ? UiText("Target %u kbps · encoded %.1f kbps · sent payload %.1f kbps · RTP %.1f kbps",
+                              "목표 %u kbps · 인코딩 생성 %.1f kbps · 전송 페이로드 %.1f kbps · RTP %.1f kbps")
+                     : UiText("Target %u kbps · encoded %.1f kbps · sent payload %.1f kbps · raw %.1f kbps",
+                              "목표 %u kbps · 인코딩 생성 %.1f kbps · 전송 페이로드 %.1f kbps · 원시 전송 %.1f kbps"),
+                 stats.bitrate_kbps, stats.produced_kbps, stats.payload_kbps, stats.rtp_kbps);
         BitrateText().Text(AToW(applied_rate));
         char buf[128];
         snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
@@ -2966,10 +2966,11 @@ namespace winrt::A2DPWBWinUI::implementation
 
         char counters[480];
         snprintf(counters, sizeof(counters), UiText(
-            "Total · PCM drops %llu · send errors %llu · encoded packet drops %llu · ACL wait/retry %llu/%llu · HCI completed %llu · playout stalls %llu · PCM gaps %llu · encoder errors %llu",
-            "누적 · PCM 손실 %llu · 전송 오류 %llu · 인코딩 패킷 폐기 %llu · ACL 대기/재시도 %llu/%llu · HCI 완료 %llu · 전송 지연 %llu · PCM 공급 중단 %llu · 인코더 오류 %llu"),
+            "Total · PCM drops %llu · send errors %llu · encoded packet drops %llu (%.1f ms) · ACL free %s · wait/retry %llu/%llu · HCI completed %llu · playout stalls %llu · PCM gaps %llu · encoder errors %llu",
+            "누적 · PCM 손실 %llu · 전송 오류 %llu · 인코딩 패킷 폐기 %llu (%.1f ms) · ACL 가용 %s · 대기/재시도 %llu/%llu · HCI 완료 %llu · 전송 지연 %llu · PCM 공급 중단 %llu · 인코더 오류 %llu"),
             (unsigned long long)stats.dropped_frames, (unsigned long long)stats.send_fails,
-            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.acl_credit_waits,
+            (unsigned long long)stats.queue_rejections, stats.lost_media_ms,
+            stats.acl_free < 0 ? "—" : std::to_string(stats.acl_free).c_str(), (unsigned long long)stats.acl_credit_waits,
             (unsigned long long)stats.credit_retries, (unsigned long long)stats.acl_completed,
             (unsigned long long)stats.playout_stalls, (unsigned long long)stats.pcm_gaps, (unsigned long long)stats.encoder_errors);
         TransportCountersText().Text(AToW(counters));
@@ -3036,6 +3037,10 @@ namespace winrt::A2DPWBWinUI::implementation
         codecEnabled(2, caps.sbc);
         codecEnabled(3, caps.ldac_rates != 0);
         for (unsigned i = 0; i < 4; ++i) codecEnabled(5 + i, (caps.extra_codecs & (1u << i)) != 0);
+        if (caps.known && !(caps.extra_codecs & 1))
+            ToolTipService::SetToolTip(CodecCombo().Items().GetAt(RowFor(codecRows, 5)).as<ComboBoxItem>(),
+                box_value(UiText(L"SBC XQ needs a compatible dual-channel SBC endpoint, 16 blocks, 8 subbands and the required bitpool.",
+                                 L"SBC XQ에 필요한 듀얼 채널·16블록·8서브밴드·비트풀 조건을 만족하는 SBC SEP가 없습니다.")));
         codecEnabled(9, (caps.supported_ssc_modes & 4) != 0);
         codecEnabled(10, (caps.supported_ssc_modes & 8) != 0);
         const bool adaptiveLocal = AdaptiveEncoder::available();
@@ -3044,6 +3049,8 @@ namespace winrt::A2DPWBWinUI::implementation
         ToolTipService::SetToolTip(CodecCombo().Items().GetAt(RowFor(codecRows, 11)).as<ComboBoxItem>(),
             box_value(!adaptiveLocal ? UiText(L"Local Adaptive encoder failed its self-test or is missing.", L"로컬 Adaptive 인코더가 없거나 자체 테스트에 실패했습니다.") :
                       !caps.known ? UiText(L"Local encoder ready. Remote capability is checked on connection.", L"로컬 인코더 준비 완료. 연결 후 상대 기기의 지원 여부를 확인합니다.") :
+                      caps.adaptive_busy && !adaptiveCompatible ? UiText(L"The compatible R2 endpoint is already in use.", L"호환 R2 엔드포인트가 이미 사용 중입니다.") :
+                      !caps.adaptive_advertised && caps.discovery_incomplete ? UiText(L"Some endpoints could not be queried. See the AVDTP discovery log.", L"일부 SEP 조회에 실패했습니다. AVDTP 검색 로그를 확인하세요.") :
                       !caps.adaptive_advertised ? UiText(L"No 0x000000D7:0x00AD endpoint was advertised in this session.", L"이번 연결에 0x000000D7:0x00AD 엔드포인트가 없습니다.") :
                       !adaptiveCompatible ? UiText(L"The peer's Adaptive profile does not match 48 kHz R2 stereo.", L"기기가 광고한 Adaptive 프로필이 48kHz R2 스테레오와 일치하지 않습니다.") :
                       UiText(L"48 kHz R2 stereo available. Wireless playback requires testing.", L"48kHz R2 스테레오 사용 가능. 실물 재생 검증이 필요합니다.")));
@@ -3075,18 +3082,23 @@ namespace winrt::A2DPWBWinUI::implementation
         if (caps.aac) add("AAC");
         if (caps.ssc) add("SSC");
         if (caps.ldac_rates) add("LDAC");
-        if (caps.extra_codecs & 1) add("SBC XQ");
+
         if (caps.extra_codecs & 2) add("aptX");
         if (caps.extra_codecs & 4) add("aptX HD");
         if (caps.extra_codecs & 8) add("aptX Low Latency");
         if (caps.adaptive_advertised) add("aptX Adaptive");
         if (list.empty()) list = "none advertised";
         std::string text = UiText("Remote codecs: ", "기기 광고 코덱: ") + list;
+        if (caps.extra_codecs & 1)
+            text += UiText("\nSBC quality mode: XQ (dual channel)", "\nSBC 확장 품질: XQ (듀얼 채널)");
         text += UiText("\nAdaptive · local: ", "\nAdaptive · 로컬: ");
         text += adaptiveLocal ? UiText("48 kHz R2 ready", "48kHz R2 준비됨") : UiText("unavailable", "사용 불가");
         text += UiText(" · this connection: ", " · 현재 연결: ");
         text += adaptiveCompatible && adaptiveLocal ? UiText("compatible endpoint", "호환 SEP 확인") :
-            caps.adaptive_advertised ? UiText("no usable profile", "사용 가능한 프로필 없음") : UiText("not advertised", "광고 없음");
+            caps.adaptive_busy ? UiText("R2 endpoint in use", "R2 SEP 사용 중") :
+            caps.adaptive_advertised ? UiText("no usable profile", "사용 가능한 프로필 없음") :
+            caps.discovery_incomplete ? UiText("incomplete discovery", "일부 SEP 응답 확인 불가") :
+            UiText("not advertised", "광고 없음");
         if (caps.ssc) {
             char buf[32];
             snprintf(buf, sizeof(buf), " (cap 0x%02X)", caps.ssc_cap);

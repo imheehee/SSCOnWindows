@@ -1,0 +1,62 @@
+# Extend the pinned BTstack's source enumeration without changing signaling direction or SEP order.
+string(REPLACE "#define AVDTP_MAX_SEP_NUM 10" "#define AVDTP_MAX_SEP_NUM 62" a2dp_source "${a2dp_source}")
+
+set(discovery_accept "        case AVDTP_SUBEVENT_SIGNALING_CAPABILITIES_DONE:")
+set(discovery_match "                if ((sep.type == matching_type) && (sep.in_use == false)) {")
+set(discovery_reject "            switch (config_process->state) {\n                case A2DP_W2_RECONFIGURE_WITH_SEID:")
+set(discovery_general "            config_process->state = A2DP_CONNECTED;\n            a2dp_replace_subevent_id_and_emit_for_role(role, packet, size, A2DP_SUBEVENT_COMMAND_REJECTED);")
+foreach(anchor IN ITEMS discovery_accept discovery_match discovery_reject discovery_general)
+    string(FIND "${a2dp_source}" "${${anchor}}" anchor_offset)
+    if(anchor_offset EQUAL -1)
+        message(FATAL_ERROR "Recheck BTstack discovery overlay: ${anchor}")
+    endif()
+endforeach()
+
+string(PREPEND a2dp_source [=[
+#include <stdint.h>
+typedef void (*ssc_sep_observer_t)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t);
+static ssc_sep_observer_t ssc_sep_observer;
+
+void ssc_a2dp_set_sep_observer(ssc_sep_observer_t observer){
+    ssc_sep_observer = observer;
+}
+
+]=])
+string(REPLACE "${discovery_match}" [=[
+                if (role == AVDTP_ROLE_SOURCE && ssc_sep_observer)
+                    ssc_sep_observer(cid, sep.seid, sep.type, sep.media_type, sep.in_use);
+                bool available_to_query = !sep.in_use || (role == AVDTP_ROLE_SOURCE && sep.media_type == AVDTP_AUDIO);
+                bool seen = false;
+                for (uint16_t i = 0; i < a2dp_config_process_sep_discovery_count; ++i)
+                    seen |= a2dp_config_process_sep_discovery_seps[i].seid == sep.seid;
+                if (sep.type == matching_type && available_to_query && !seen &&
+                    a2dp_config_process_sep_discovery_count < AVDTP_MAX_SEP_NUM) {]=] a2dp_source "${a2dp_source}")
+string(REPLACE "if (remote_sep == NULL){" "if (remote_sep == NULL || remote_sep->in_use){" a2dp_source "${a2dp_source}")
+
+# These responses put the initiator back in IDLE before emitting REJECT.
+# Try legacy GET_CAPABILITIES once; another reject advances to the next SEP.
+set(discovery_reject_handler [=[
+            if (role == AVDTP_ROLE_SOURCE && config_process->state == A2DP_W4_GET_ALL_CAPABILITIES) {
+                uint8_t rejected = REJECT_SIGNAL;
+                uint8_t seid = a2dp_config_process_sep_discovery_seps[a2dp_config_process_sep_discovery_index].seid;
+                if (rejected == AVDTP_SI_GET_ALL_CAPABILITIES && avdtp_get_capabilities(cid, seid) == ERROR_CODE_SUCCESS) {
+                    if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, 0, 0);
+                    break;
+                }
+                if (rejected == AVDTP_SI_GET_CAPABILITIES || rejected == AVDTP_SI_GET_ALL_CAPABILITIES) {
+                    if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, 1, 0);
+                    uint8_t done[] = { HCI_EVENT_AVDTP_META, 4, AVDTP_SUBEVENT_SIGNALING_CAPABILITIES_DONE, 0, 0, seid };
+                    little_endian_store_16(done, 3, cid);
+                    a2dp_config_process_avdtp_event_handler(role, done, sizeof(done));
+                    if (config_process->state == A2DP_W2_GET_ALL_CAPABILITIES) {
+                        config_process->state = A2DP_W4_GET_ALL_CAPABILITIES;
+                        avdtp_get_all_capabilities(cid, a2dp_config_process_sep_discovery_seps[a2dp_config_process_sep_discovery_index].seid, role);
+                    }
+                    break;
+                }
+            }
+]=])
+string(REPLACE "REJECT_SIGNAL" "avdtp_subevent_signaling_reject_get_signal_identifier(packet)" reject_handler "${discovery_reject_handler}")
+string(REPLACE "${discovery_reject}" "${reject_handler}${discovery_reject}" a2dp_source "${a2dp_source}")
+string(REPLACE "REJECT_SIGNAL" "avdtp_subevent_signaling_general_reject_get_signal_identifier(packet)" reject_handler "${discovery_reject_handler}")
+string(REPLACE "${discovery_general}" "${reject_handler}${discovery_general}" a2dp_source "${a2dp_source}")

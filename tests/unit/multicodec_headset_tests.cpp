@@ -83,7 +83,13 @@ TEST_CASE("Adaptive requires an R2 48 kHz stereo capability and emits its RTP he
     auto config = adaptive::capabilities;
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 2);
     CHECK(adaptive::advertised(config.data(), 30));
+    CHECK(adaptive::stereo_mode(config.data(), 30) == 2);
+    CHECK(adaptive::stereo_mode(config.data(), 26) == 2);
+    CHECK(adaptive::stereo_mode(config.data(), 25) == 0);
+    CHECK(adaptive::stereo_mode(config.data(), config.size() + 1) == 0);
+    config[25] = 0;
     CHECK(adaptive::stereo_mode(config.data(), 30) == 0);
+    config[25] = 0xaa;
     const uint8_t ldac[]{0x2d, 1, 0, 0, 0xaa, 0, 0x3c, 7};
     CHECK_FALSE(adaptive::advertised(ldac, sizeof(ldac)));
     config[7] = 8;

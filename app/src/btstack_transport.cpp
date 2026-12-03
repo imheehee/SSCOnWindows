@@ -12,6 +12,7 @@
 #include "connection_session.h"
 #include "a760_diagnostics.h"
 #include "winusb_a760_target.h"
+#include "winusb_acl_status.h"
 #include "console_style.h"
 #include "codec_policy.h"
 #include "airpods_protocol.h"
@@ -44,6 +45,7 @@ extern "C" {
 #include "hci_dump_windows_stdout.h"
 #include "hci_dump_windows_fs.h"
 #include "btstack_chipset_realtek.h"
+void ssc_a2dp_set_sep_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 }
 
 #include "bt_adapter_enum.h"
@@ -559,6 +561,22 @@ void BtStackTransport::register_codec_endpoints() {
      * Each endpoint has capabilities (what we support) and a default config.
      * BTstack matches these against remote device capabilities during connection.
      */
+
+    ssc_a2dp_set_sep_observer([](uint16_t cid, uint8_t seid, uint8_t type, uint8_t media, uint8_t busy) {
+        auto &self = *instance_;
+        if (cid != self.a2dp_cid_.load() || !seid || seid > 62) return;
+        const auto mask = uint64_t{1} << seid;
+        if (type == 0xff) {
+            if (media) self.remote_caps_.failed_seps |= mask;
+            self.log_negotiation("AVDTP capability query CID=%u SEID=%u %s\n", cid, seid,
+                                 media ? "rejected by peer" : "retry via legacy GetCapabilities");
+            return;
+        }
+        self.log_negotiation("AVDTP Discover CID=%u SEID=%u type=%u media=%u in_use=%u\n", cid, seid, type, media, busy);
+        if (type != AVDTP_SINK || media != AVDTP_AUDIO) return;
+        self.remote_caps_.audio_sink_seps |= mask;
+        if (busy) self.remote_caps_.busy_seps |= mask;
+    });
 
     /* SBC endpoint — standard A2DP codec (mandatory) */
     {
@@ -1507,6 +1525,10 @@ bool BtStackTransport::stop_stream() {
     return true;
 }
 
+bool BtStackTransport::remote_sep_busy(uint8_t seid) const {
+    return seid <= 62 && (remote_caps_.busy_seps & (uint64_t{1} << seid));
+}
+
 void BtStackTransport::reset_media_playout() {
     media_sequence_ = 0;
     aac_partial_unit_ = false;
@@ -1535,10 +1557,17 @@ void BtStackTransport::reset_media_playout() {
     media_queue_count_.store(0);
     media_queue_head_ = media_queue_tail_ = 0;
     media_last_enqueue_us_ = 0;
+    last_ll_send_us_ = 0;
+    ll_last_packet_samples_ = 0;
+    last_session_acl_completion_us_ = 0;
+    media_free_credit_wait_since_us_ = 0;
+    media_acl_free_.store(-1);
+    lost_media_samples_.store(0);
+    ssc_winusb_take_acl_stats();
 }
 
 BtStackTransport::MediaStats BtStackTransport::media_stats() const {
-    return {sent_payload_bytes_.load(), sent_packets_.load(), media_expired_packets_.load(),
+    return {lost_media_samples_.load(), media_acl_free_.load(), sent_payload_bytes_.load(), sent_packets_.load(), media_expired_packets_.load(),
             media_credit_retries_.load(), media_acl_completed_.load(), sent_samples_.load(), media_host_waits_.load(), media_queue_ms_.load(), media_peak_depth_.load()};
 }
 
@@ -1576,6 +1605,8 @@ void BtStackTransport::discard_expired_media(uint64_t now_us) {
     unsigned expired = 0;
     while (media_queue_count_.load() &&
            audio_timing::media_packet_expired(now_us, media_queue_[media_queue_tail_].queued_at, target_media_buffer())) {
+        const auto &packet = media_queue_[media_queue_tail_];
+        if (selected_codec_ != AudioCodec::AAC || packet.marker) lost_media_samples_.fetch_add(packet.samples);
         pop_media_packet();
         ++expired;
     }
@@ -1622,7 +1653,9 @@ void BtStackTransport::request_media_when_due() {
         new_segment = std::exchange(head.new_segment, false);
     }
     const auto now = media_now_us();
-    const auto due = media_clock_.due(timestamp, sample_rate_, enqueued, now, target_media_buffer(), new_segment);
+    auto due = media_clock_.due(timestamp, sample_rate_, enqueued, now, target_media_buffer(), new_segment);
+    if (selected_codec_ == AudioCodec::AptxLl && last_ll_send_us_)
+        due = std::max(due, last_ll_send_us_ + audio_timing::ll_min_spacing_us(ll_last_packet_samples_, sample_rate_));
     playout_stalls_.store(media_clock_.stalls());
     applied_playout_ms_.store(media_clock_.applied_buffer(), std::memory_order_relaxed);
     if (due > now) {
@@ -1663,6 +1696,7 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
             (frame_count_header && (frames < 1 || frames > 15)) ||
             (!aac && size + static_cast<uint32_t>(frame_count_header) > limit)) {
             send_failure_count_.fetch_add(1);
+            lost_media_samples_.fetch_add(samples);
             return false;
         }
 
@@ -1670,7 +1704,8 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
         // timestamp. Reserve space for all fragments before enqueueing any.
         const auto queued_at = media_now_us();
         const bool new_segment = !media_queue_count_.load() && media_last_enqueue_us_ &&
-                                 queued_at - media_last_enqueue_us_ >= 250000;
+                                 queued_at - media_last_enqueue_us_ >=
+                                     (codec == AudioCodec::AptxLl ? 50000u : 250000u);
         media_last_enqueue_us_ = queued_at;
         for (uint32_t fragment = 0; fragment < count; ++fragment) {
             MediaPacket &slot = media_queue_[media_queue_head_];
@@ -1751,6 +1786,12 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
 
     if (packet_type == HCI_EVENT_PACKET) {
         uint8_t event_type = hci_event_packet_get_type(packet);
+        if (size >= 13 && event_type == HCI_EVENT_COMMAND_COMPLETE &&
+            little_endian_read_16(packet, 3) == HCI_OPCODE_HCI_READ_BUFFER_SIZE && !packet[5]) {
+            controller_acl_buffers_ = little_endian_read_16(packet, 9);
+            log_negotiation("HCI buffer size: %u ACL credits, max payload %u bytes\n",
+                            controller_acl_buffers_, little_endian_read_16(packet, 6));
+        }
 
         if (!a760_firmware_.device_path().empty() && !init_result_.load() && !a760_init_failed_.load() &&
             event_type == HCI_EVENT_COMMAND_COMPLETE && size >= 5 &&
@@ -1837,9 +1878,34 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
         case HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS: {
             if (size < 3 || packet[2] > (size - 3) / 4 || !streaming_.load()) break;
             const auto handle = session_acl_handle_.load();
-            for (unsigned i = 0; i < packet[2]; ++i)
-                if ((little_endian_read_16(packet, 3 + 4 * i) & 0x0fff) == handle)
-                    media_acl_completed_.fetch_add(little_endian_read_16(packet, 5 + 4 * i));
+            for (unsigned i = 0; i < packet[2]; ++i) {
+                if ((little_endian_read_16(packet, 3 + 4 * i) & 0x0fff) != handle) continue;
+                media_acl_completed_.fetch_add(little_endian_read_16(packet, 5 + 4 * i));
+                last_session_acl_completion_us_ = media_now_us();
+            }
+            break;
+        }
+
+        case HCI_EVENT_MODE_CHANGE:
+            if (size >= 8 && hci_event_mode_change_get_status(packet) == 0 &&
+                hci_event_mode_change_get_handle(packet) == session_acl_handle_.load()) {
+                link_mode_ = hci_event_mode_change_get_mode(packet);
+                log_negotiation("HCI ACL mode=%u interval=%u slots\n", link_mode_, hci_event_mode_change_get_interval(packet));
+                if (streaming_.load() && link_mode_ == 2 &&
+                    (selected_codec_ == AudioCodec::LDAC || selected_codec_ == AudioCodec::AptxLl))
+                    log_negotiation("Exit Sniff Mode requested: result=0x%02X\n", gap_sniff_mode_exit(session_acl_handle_.load()));
+            }
+            break;
+
+        case HCI_EVENT_MAX_SLOTS_CHANGED:
+            if (size >= 5 && hci_event_max_slots_changed_get_handle(packet) == session_acl_handle_.load())
+                log_negotiation("HCI ACL max_slots=%u\n", hci_event_max_slots_changed_get_lmp_max_slots(packet));
+            break;
+
+        case HCI_EVENT_HARDWARE_ERROR: {
+            const auto usb = ssc_winusb_take_acl_stats();
+            log_negotiation("HCI hardware error: code=0x%02X WinUSB ACL write errors=%u/%u last_error=%u\n",
+                            size >= 3 ? packet[2] : 0, usb.submit_failures, usb.completion_failures, usb.last_error);
             break;
         }
 
@@ -2169,6 +2235,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             SetEvent(disconnect_event_);
         } else {
             session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
+            link_mode_ = 0;
             log_negotiation("AVDTP signaling ready: handle=0x%04X CID=%u elapsed=%llu ms\n", session_acl_handle_.load(), cid,
                             static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
             ssc_a2dp_defer_source_discovery(defer_discovery ? cid : 0);
@@ -2192,18 +2259,25 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             a2dp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
 
         if (info_len <= size - 11 && info_len >= 6) {
+            const bool busy = remote_sep_busy(remote_seid);
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
-            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u\n", remote_seid, vid, cid, info_len);
+            std::string raw(info_len * 3 + 1, '\0');
+            for (unsigned i = 0; i < info_len; ++i)
+                snprintf(raw.data() + 3 * i, 4, "%02X ", info[i]);
+            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d data=%s\n",
+                            remote_seid, vid, cid, info_len, busy, raw.c_str());
 
             if (adaptive::advertised(info, info_len)) {
                 remote_caps_.adaptive_advertised = true;
                 const auto mode = adaptive::stereo_mode(info, info_len);
-                if (mode) remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
+                if (mode && !busy) remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
+                if (mode && busy) remote_caps_.adaptive_busy = true;
                 log_negotiation("aptX Adaptive SEID=%u bytes=%u remote=%s; local encoder=%s (48 kHz R2 stereo)\n",
-                                remote_seid, info_len, mode ? "R2 compatible" : "unsupported profile",
+                                remote_seid, info_len, mode ? (busy ? "R2 endpoint occupied" : "R2 compatible") : adaptive::profile_reason(info, info_len),
                                 adaptive_seid_ ? "self-test passed" : "unavailable");
             }
+            if (busy) break;
             aptx::Endpoint endpoint{};
             if (aptx::parse_endpoint(remote_seid, info, info_len, endpoint))
                 remote_caps_.aptx_seps.push_back(endpoint);
@@ -2238,6 +2312,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_allocation_method_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_min_bitpool_value(packet),
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_max_bitpool_value(packet)};
+        if (remote_sep_busy(remote_seid)) break;
         remote_caps_.sbc = true;
         remote_caps_.sbc_seps.push_back(cap);
         log_negotiation("AVDTP SBC capability SEID=%u rates=0x%02X modes=0x%02X blocks=0x%02X subbands=0x%02X allocation=0x%02X pool=%u..%u\n",
@@ -2254,6 +2329,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_channels_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_sampling_frequency_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_bit_rate(packet)};
+        if (remote_sep_busy(remote_seid)) break;
         remote_caps_.aac = true;
         remote_caps_.aac_seps.push_back(cap);
         log_negotiation("AVDTP AAC capability SEID=%u object=0x%02X rates=0x%03X channels=0x%02X bitrate=%u\n",
@@ -2262,17 +2338,24 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_SIGNALING_CAPABILITIES_DONE:
-        if (a2dp_subevent_signaling_capabilities_done_get_a2dp_cid(packet) == a2dp_cid_.load())
-            log_negotiation("AVDTP capabilities received: SEID=%u\n",
-                            a2dp_subevent_signaling_capabilities_done_get_remote_seid(packet));
+        if (a2dp_subevent_signaling_capabilities_done_get_a2dp_cid(packet) == a2dp_cid_.load()) {
+            const auto seid = a2dp_subevent_signaling_capabilities_done_get_remote_seid(packet);
+            if (seid > 0 && seid <= 62 && !(remote_caps_.failed_seps & (uint64_t{1} << seid)))
+                remote_caps_.completed_seps |= uint64_t{1} << seid;
+            log_negotiation("AVDTP capability query finished: SEID=%u\n", seid);
+        }
         break;
 
     case A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE: {
         if (a2dp_subevent_signaling_capabilities_complete_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
-        log_negotiation("AVDTP capabilities complete: elapsed=%llu ms\n",
-                        static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
-        log_negotiation("aptX Adaptive discovery summary: advertised=%d R2_SEPs=%zu local_encoder=%d\n",
-                        remote_caps_.adaptive_advertised, remote_caps_.adaptive_seps.size(), adaptive_seid_ != 0);
+        const auto &caps = remote_caps_;
+        remote_caps_.discovery_incomplete = (caps.audio_sink_seps & ~caps.completed_seps) != 0;
+        log_negotiation("AVDTP capabilities complete: elapsed=%llu ms sink_mask=%016llX busy=%016llX received=%016llX rejected=%016llX\n",
+                        static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()),
+                        static_cast<unsigned long long>(caps.audio_sink_seps), static_cast<unsigned long long>(caps.busy_seps),
+                        static_cast<unsigned long long>(caps.completed_seps), static_cast<unsigned long long>(caps.failed_seps));
+        log_negotiation("aptX Adaptive discovery: advertised=%d R2_SEPs=%zu occupied=%d local_encoder=%d incomplete=%d\n",
+                        caps.adaptive_advertised, caps.adaptive_seps.size(), caps.adaptive_busy, adaptive_seid_ != 0, caps.discovery_incomplete);
         /* All SEP capabilities have been discovered */
         fprintf(stderr, "BTstack: Capability discovery complete (SBC=%d, AAC=%d, SSC=%d)\n",
                 remote_caps_.sbc, remote_caps_.aac, remote_caps_.ssc);
@@ -2292,13 +2375,24 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 
     case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION: {
-        uint8_t local_seid =
-            a2dp_subevent_signaling_media_codec_sbc_configuration_get_local_seid(packet);
-        uint8_t remote_seid =
-            a2dp_subevent_signaling_media_codec_sbc_configuration_get_remote_seid(packet);
-        if (local_seid == local_seid_ &&
-            a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet) == a2dp_cid_.load())
-            negotiated_rate_.store(a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet));
+        if (size < 18) break;
+        const auto local_seid = a2dp_subevent_signaling_media_codec_sbc_configuration_get_local_seid(packet);
+        const auto remote_seid = a2dp_subevent_signaling_media_codec_sbc_configuration_get_remote_seid(packet);
+        if (local_seid == local_seid_ && remote_seid == remote_seid_ &&
+            a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet) == a2dp_cid_.load()) {
+            const auto rate = a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet);
+            const auto mode = a2dp_subevent_signaling_media_codec_sbc_configuration_get_channel_mode(packet);
+            const auto blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+            const auto subbands = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+            const auto allocation = a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet);
+            const auto bitpool = a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
+            const bool matches = selected_codec_ != AudioCodec::SbcXq ||
+                                 (mode == AVDTP_CHANNEL_MODE_DUAL_CHANNEL && blocks == 16 && subbands == 8 &&
+                                  allocation == AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS && bitpool == sbc_bitpool_);
+            log_negotiation("SBC configured: rate=%u mode=%u blocks=%u subbands=%u allocation=%u pool=%u matches=%d\n",
+                            rate, mode, blocks, subbands, allocation, bitpool, matches);
+            if (matches) negotiated_rate_.store(rate);
+        }
         fprintf(stderr, "BTstack: SBC configured (local=%u, remote=%u)\n", local_seid, remote_seid);
         break;
     }
@@ -2381,6 +2475,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         reset_media_playout();
         log_negotiation("AVDTP START accepted: elapsed=%llu ms\n",
                         static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
+        if (link_mode_ == 2 && (selected_codec_ == AudioCodec::LDAC || selected_codec_ == AudioCodec::AptxLl))
+            log_negotiation("Exit Sniff Mode at media start: result=0x%02X\n", gap_sniff_mode_exit(session_acl_handle_.load()));
         start_result_.store(true);
         signal_event(start_event_, true);
 
@@ -2458,6 +2554,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         diag_tx_err++;
                     } else {
                         if (!raw) ++media_sequence_;
+                        if (selected_codec_ == AudioCodec::AptxLl) {
+                            last_ll_send_us_ = media_now_us();
+                            ll_last_packet_samples_ = pkt.samples;
+                        }
                         aac_partial_unit_ = selected_codec_ == AudioCodec::AAC && !pkt.marker;
                         drop_head = true;
                         const bool frame_count = selected_codec_ == AudioCodec::LDAC ||
@@ -2487,6 +2587,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 std::lock_guard<std::mutex> lock(send_mutex_);
                 if (media_queue_count_.load()) {
                     pop_media_packet();
+                    if (failed) lost_media_samples_.fetch_add(pkt.samples);
                     if (failed && selected_codec_ == AudioCodec::AAC) {
                         aac_partial_unit_ = false;
                         while (media_queue_count_.load() && media_queue_[media_queue_tail_].timestamp == pkt.timestamp) {
@@ -2837,11 +2938,35 @@ void BtStackTransport::buds_failed(buds::Failure failure, unsigned error) {
     notify_headset_status();
 }
 
+void BtStackTransport::sample_media_link() {
+    if (!streaming_.load()) return;
+    const auto handle = session_acl_handle_.load();
+    const auto *connection = hci_connection_for_handle(handle);
+    if (!connection) return;
+    const auto credits = hci_number_free_acl_slots_for_handle(handle);
+    media_acl_free_.store(credits);
+    const auto usb = ssc_winusb_take_acl_stats();
+    const auto now = media_now_us();
+    const bool blocked = media_can_send_pending_ && !credits;
+    if (!blocked) media_free_credit_wait_since_us_ = 0;
+    if (blocked && !media_free_credit_wait_since_us_) media_free_credit_wait_since_us_ = now;
+    const auto since_complete = last_session_acl_completion_us_ ? (now - last_session_acl_completion_us_) / 1000 : 0;
+    if ((blocked && (since_complete >= 40 || media_free_credit_wait_since_us_ == now)) ||
+        usb.max_us >= 8000 || usb.submit_failures || usb.completion_failures) {
+        log_negotiation("ACL pressure: free=%d total=%u pending=%u queued_ms=%u HCI completion_age_ms=%llu "
+                        "WinUSB completed=%u max_us=%u submit_errors=%u completion_errors=%u last_error=%u link_mode=%u\n",
+                        credits, controller_acl_buffers_, connection->num_packets_sent, media_queue_ms_.load(),
+                        static_cast<unsigned long long>(since_complete), usb.completed, usb.max_us,
+                        usb.submit_failures, usb.completion_failures, usb.last_error, link_mode_);
+    }
+}
+
 void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     auto &self = *instance_;
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
     self.drive_profile_connection();
+    self.sample_media_link();
     const auto media_wait = GetTickCount64() - self.media_can_send_requested_at_;
     if (self.streaming_.load() && self.media_queue_count_.load() && self.media_can_send_pending_ &&
         media_wait >= 100) {

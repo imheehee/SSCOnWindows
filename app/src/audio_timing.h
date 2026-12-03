@@ -130,6 +130,12 @@ private:
     bool was_overdue_ = false;
 };
 
+// LL has no RTP clock to help the receiver with a catch-up burst. Allow
+// one third more than real-time throughput while draining a transient stall.
+inline uint64_t ll_min_spacing_us(uint32_t samples, uint32_t rate) {
+    return static_cast<uint64_t>(samples) * 750000 / rate;
+}
+
 inline bool media_packet_expired(uint64_t now_us, uint64_t enqueued_us, uint32_t buffer_ms) {
     return now_us - enqueued_us > (buffer_ms + 80ULL) * 1000;
 }

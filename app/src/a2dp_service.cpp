@@ -312,11 +312,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     audio_timing::EncodeBucket bucket{};
     audio_timing::EncodeStats measured{};
     uint64_t captured = 0, dropped = 0, encode_errors = 0, pcm_gaps = 0;
-    uint64_t last_pcm_tick = GetTickCount64();
+    uint64_t last_pcm_tick = 0;
     bool pcm_gap_reported = false;
     unsigned initial_frames = 0;
     uint64_t telemetry_bucket = 0;
-    audio_timing::TransportRateWindow transport_rates;
+    audio_timing::TransportRateWindow transport_rates, encoder_rates;
+    uint64_t produced_bytes = 0;
     uint64_t previous_queue_drops = 0, previous_stalls = 0, previous_send_errors = 0, previous_sent_packets = 0;
     uint64_t previous_pcm_frames = 0, previous_pcm_drops = 0, previous_waits = 0, previous_retries = 0;
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
@@ -366,6 +367,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             const auto rates = transport_rates.add(tick, sent_bytes, media.payload_bytes);
             st.rtp_kbps = rates.first;
             st.payload_kbps = rates.second;
+            st.produced_kbps = encoder_rates.add(tick, produced_bytes, produced_bytes).first;
+            st.lost_media_ms = 1000.0 * media.lost_samples / g_ctx.encode_sample_rate;
+            st.acl_free = media.acl_free;
             st.uses_rtp = !aptx::raw(g_ctx.active_codec);
             st.sent_packets = media.sent_packets;
             st.credit_retries = media.credit_retries;
@@ -404,15 +408,17 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             if (write_telemetry) {
                 telemetry_bucket = index;
                 telemetry_write(st, encoder->codec_name());
-                char summary[400];
+                char summary[480];
                 snprintf(summary, sizeof(summary),
-                         "%s transport: target=%u kbps payload=%.1f kbps wire=%.1f kbps queue=%u/%u ms peak=%u "
-                         "sent=%llu samples=%llu at %u Hz captured_frames=%llu drops=%llu ACL waits=%llu "
+                         "%s transport: target=%u generated=%.1f sent_payload=%.1f wire=%.1f kbps queue=%u/%u ms peak=%u "
+                         "sent=%llu samples=%llu at %u Hz captured_frames=%llu drops=%llu lost_audio=%.1f ms ACL free=%d waits=%llu "
                          "host waits with credit=%llu retries=%llu HCI completed=%llu",
-                         encoder->codec_name(), st.bitrate_kbps, st.payload_kbps, st.rtp_kbps, st.queue_depth, st.queue_ms, st.peak_queue_depth,
+                         encoder->codec_name(), st.bitrate_kbps, st.produced_kbps, st.payload_kbps, st.rtp_kbps,
+                         st.queue_depth, st.queue_ms, st.peak_queue_depth,
                          static_cast<unsigned long long>(st.sent_packets), static_cast<unsigned long long>(media.sent_samples), g_ctx.encode_sample_rate,
                          static_cast<unsigned long long>(st.captured_frames), static_cast<unsigned long long>(st.queue_rejections),
-                         static_cast<unsigned long long>(st.acl_credit_waits), static_cast<unsigned long long>(media.host_waits),
+                         st.lost_media_ms, st.acl_free, static_cast<unsigned long long>(st.acl_credit_waits),
+                         static_cast<unsigned long long>(media.host_waits),
                          static_cast<unsigned long long>(st.credit_retries), static_cast<unsigned long long>(st.acl_completed));
                 transport->log_audio_diagnostic(summary);
             }
@@ -725,6 +731,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     g_ctx.stats_encode_calls.fetch_add(1, std::memory_order_relaxed);
 
                     if (ok && out_size > 0) {
+                        produced_bytes += out_size;
                         const bool packet_per_frame = g_ctx.active_codec != AudioCodec::SBC && g_ctx.active_codec != AudioCodec::SbcXq;
                         if ((packet_per_frame || accum_size + out_size > max_raw || accum_frames + out_frames > 15) && accum_frames > 0) {
                             bool sent = transport->send_media(accum, accum_size, first_ts, g_ctx.timestamp - first_ts,
@@ -779,11 +786,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             }
         } /* inner drain loop */
 
-        if (!pcm_gap_reported && GetTickCount64() - last_pcm_tick >= 50) {
+        if (last_pcm_tick && !pcm_gap_reported && GetTickCount64() - last_pcm_tick >= 50) {
             pcm_gap_reported = true;
             ++pcm_gaps;
             if (auto *transport = g_ctx.transport.load())
-                transport->log_audio_diagnostic("PCM capture gap: no input for 50 ms (pause or underrun); no silence inserted");
+                transport->log_audio_diagnostic("PCM capture gap of at least 50 ms: empty WASAPI handoff; captured_bytes=" +
+                                                std::to_string(diag_capture_bytes.load()) + " independent of queued ACL media");
         }
         if (g_ctx.running.load(std::memory_order_relaxed))
             publish_bucket(GetTickCount64() / audio_timing::stats_interval_ms, g_ctx.encoder.load(), g_ctx.transport.load());
@@ -833,7 +841,7 @@ A2dpService::~A2dpService() {
 }
 
 void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
-                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs, uint32_t rate_bits, bool adaptive_advertised) {
+                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs, uint32_t rate_bits, bool adaptive_advertised, bool adaptive_busy, bool discovery_incomplete) {
     device_rate_bits_.store(rate_bits, std::memory_order_relaxed);
     device_ssc_cap_.store(ssc_cap, std::memory_order_relaxed);
     uint32_t bits = 1u;
@@ -842,6 +850,8 @@ void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
     if (ssc) bits |= (1u << 3);
     if (ssc_uhq) bits |= (1u << 4);
     if (adaptive_advertised) bits |= (1u << 5);
+    if (adaptive_busy) bits |= (1u << 6);
+    if (discovery_incomplete) bits |= (1u << 7);
     bits |= static_cast<uint32_t>(supported_modes) << 8;
     bits |= static_cast<uint32_t>(ldac_rates) << 16;
     bits |= static_cast<uint32_t>(extra_codecs) << 24;
@@ -854,6 +864,8 @@ A2dpService::DeviceCaps A2dpService::get_device_caps() const {
     c.supported_ssc_modes = static_cast<uint8_t>(bits >> 8);
     c.known = (bits & 1u) != 0;
     c.adaptive_advertised = (bits & (1u << 5)) != 0;
+    c.adaptive_busy = (bits & (1u << 6)) != 0;
+    c.discovery_incomplete = (bits & (1u << 7)) != 0;
     c.rate_bits = device_rate_bits_.load(std::memory_order_relaxed);
     c.sbc = (bits & (1u << 1)) != 0;
     c.aac = (bits & (1u << 2)) != 0;
@@ -1632,7 +1644,7 @@ void A2dpService::streaming_thread_func_inner() {
     record_rates(11, AudioCodec::AptxAdaptive);
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                     (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs,
-                    rate_bits, raw_caps.adaptive_advertised);
+                    rate_bits, raw_caps.adaptive_advertised, raw_caps.adaptive_busy, raw_caps.discovery_incomplete);
     AudioCodec selected_codec = requested_codec;
 #ifndef AAC_ENCODER_AVAILABLE
     caps.aac = false;
