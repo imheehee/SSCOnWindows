@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "audio_encoder.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 namespace aptx {
 struct WireCodec {
@@ -18,6 +20,14 @@ inline constexpr WireCodec codecs[]{
 };
 inline constexpr bool supported(AudioCodec codec) {
     return codec == AudioCodec::Aptx || codec == AudioCodec::AptxHd || codec == AudioCodec::AptxLl;
+}
+inline constexpr unsigned bits_per_stereo_sample(AudioCodec codec) {
+    return codec == AudioCodec::AptxHd ? 12 : 8;
+}
+inline constexpr unsigned packet_samples(AudioCodec codec, unsigned rate, unsigned payload_mtu) {
+    const auto limit = codec == AudioCodec::AptxLl ? rate * 75 / 10000 : 256u;
+    const auto frame_bytes = bits_per_stereo_sample(codec) / 2;
+    return std::min(limit / 4, payload_mtu / frame_bytes) * 4;
 }
 inline constexpr bool raw(AudioCodec codec) {
     return codec == AudioCodec::Aptx || codec == AudioCodec::AptxLl;
@@ -49,11 +59,26 @@ inline bool parse_endpoint(uint8_t seid, const uint8_t *data, size_t size, Endpo
             if (size < 17) return false;
             endpoint.wire.length = 17;
             std::memcpy(endpoint.ll_extra, data + 7, 10);
-            endpoint.ll_extra[0] &= 2;
+            endpoint.ll_extra[0] = 2;
         }
         return true;
     }
     return false;
+}
+
+// A unidirectional Source uses the receiver's extended parameters with the
+// interoperable minima used by PipeWire. Do not request a voice backchannel.
+inline void ll_configuration(const Endpoint &endpoint, uint8_t *output) {
+    const auto bytes = endpoint.wire.length - 7;
+    std::memcpy(output, endpoint.ll_extra, bytes);
+    if (bytes != 10) return;
+    for (const auto [offset, minimum] : {std::pair{2, 270u}, std::pair{4, 540u}, std::pair{8, 270u}}) {
+        const auto value = std::max(minimum, unsigned(output[offset]) | (unsigned(output[offset + 1]) << 8));
+        output[offset] = static_cast<uint8_t>(value);
+        output[offset + 1] = static_cast<uint8_t>(value >> 8);
+    }
+    if (!output[6]) output[6] = 50;
+    if (!output[7]) output[7] = 1;
 }
 
 } // namespace aptx
@@ -76,7 +101,7 @@ public:
         return samples_;
     }
     uint32_t get_bitrate_kbps() const override {
-        return rate_ * (codec_ == AudioCodec::AptxHd ? 12u : 8u) / 1000;
+        return rate_ * aptx::bits_per_stereo_sample(codec_) / 1000;
     }
     void shutdown() override;
 

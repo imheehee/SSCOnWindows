@@ -101,6 +101,7 @@ public:
         uint64_t sent_packets = 0;
         uint64_t credit_retries = 0, acl_completed = 0;
         uint64_t recent_queue_drops = 0, recent_stalls = 0;
+        uint64_t recent_send_errors = 0, recent_acl_waits = 0, recent_credit_retries = 0;
         uint32_t queue_ms = 0, peak_queue_depth = 0;
         uint32_t bitrate_kbps = 0; /* current effective bitrate */
         uint32_t applied_buffer_ms = 0;

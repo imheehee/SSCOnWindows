@@ -411,7 +411,7 @@ static void audio_callback(
             /* Flush if adding this frame would exceed MTU */
             if (accum_frames > 0 && (g_active_codec != AudioCodec::SBC || accum_size + out_size > max_raw || accum_frames + out_frames > 15)) {
                 transport->send_media(
-                    accum, accum_size, first_ts,
+                    accum, accum_size, first_ts, g_timestamp - first_ts,
                     static_cast<uint8_t>(accum_frames), g_active_codec);
                 accum_size = 0;
                 accum_frames = 0;
@@ -432,7 +432,7 @@ static void audio_callback(
     /* Flush remaining accumulated frames */
     if (accum_frames > 0) {
         transport->send_media(
-            accum, accum_size, first_ts,
+            accum, accum_size, first_ts, g_timestamp - first_ts,
             static_cast<uint8_t>(accum_frames), g_active_codec);
     }
 

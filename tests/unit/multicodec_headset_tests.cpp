@@ -5,6 +5,7 @@
 #include "aptx_encoder.h"
 #include "ldac_encoder.h"
 #include "audio_codec_config.h"
+#include "audio_timing.h"
 #include "headset_identity.h"
 #include <array>
 
@@ -81,13 +82,16 @@ TEST_CASE("AAP validates model metadata independently of the advertising name") 
 TEST_CASE("Adaptive requires an R2 48 kHz stereo capability and emits its RTP header") {
     auto config = adaptive::capabilities;
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 2);
+    CHECK(adaptive::advertised(config.data(), 30));
     CHECK(adaptive::stereo_mode(config.data(), 30) == 0);
+    const uint8_t ldac[]{0x2d, 1, 0, 0, 0xaa, 0, 0x3c, 7};
+    CHECK_FALSE(adaptive::advertised(ldac, sizeof(ldac)));
     config[7] = 8;
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 8);
     config[15] = 0;
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 0);
     std::array<uint8_t, 12> bytes{};
-    adaptive::rtp(bytes.data(), 0x1234, 2400);
+    audio_timing::media_rtp_header(bytes.data(), 0x1234, 2400, false, 0xa3);
     const std::array<uint8_t, 12> expected{0x80, 0x60, 0x12, 0x34, 0, 0, 9, 0x60, 0, 0, 0, 0xa3};
     CHECK(bytes == expected);
 }
@@ -271,4 +275,52 @@ TEST_CASE("VVT-1 vendor capabilities preserve aptX, HD and both extended LL endp
         CHECK(adaptive::stereo_mode(caps, sizeof(ll)) == 0);
     }
     CHECK_FALSE(aptx::parse_endpoint(10, ldac_cap, sizeof(ldac_cap), endpoint));
+}
+
+
+TEST_CASE("aptX LL builds extended sink levels without advertising backchannel and fits 7.5 ms raw packets") {
+    uint8_t extension[]{0x0a, 0, 0, 0, 2, 0, 0x32, 3, 0, 0, 0, 0xe8, 3, 0, 0, 0, 0};
+    aptx::Endpoint endpoint{};
+    REQUIRE(aptx::parse_endpoint(6, extension, sizeof(extension), endpoint));
+    uint8_t config[10]{};
+    aptx::ll_configuration(endpoint, config);
+    const uint8_t expected[]{2, 0, 14, 1, 0xe8, 3, 50, 1, 14, 1};
+    CHECK(std::equal(std::begin(config), std::end(config), std::begin(expected)));
+    extension[7] = 1;
+    REQUIRE(aptx::parse_endpoint(6, extension, 8, endpoint));
+    aptx::ll_configuration(endpoint, config);
+    CHECK(config[0] == 0);
+
+    for (auto rate : {44100u, 48000u}) {
+        AptxEncoder ll(AudioCodec::AptxLl), standard(AudioCodec::Aptx);
+        const auto limit = rate == 44100 ? 328 : 360;
+        CHECK(aptx::packet_samples(AudioCodec::AptxLl, rate, 667) == limit);
+        REQUIRE(ll.init(128, EncoderQuality::High, rate, 2));
+        REQUIRE(standard.init(128, EncoderQuality::High, rate, 2));
+        std::array<uint8_t, 128 * 4> pcm{};
+        for (unsigned i = 0; i < 128; ++i) {
+            pcm[4 * i + 1] = uint8_t(i + 64);
+            pcm[4 * i + 3] = uint8_t(i);
+        }
+        std::array<uint8_t, 128> raw{}, reference{};
+        uint32_t size = raw.size(), ref_size = reference.size(), frames = 0;
+        REQUIRE(ll.encode(pcm.data(), pcm.size(), raw.data(), &size, &frames));
+        REQUIRE(standard.encode(pcm.data(), pcm.size(), reference.data(), &ref_size, &frames));
+        CHECK(raw == reference);
+        REQUIRE(ll.init(128, EncoderQuality::High, rate, 2));
+        size = raw.size();
+        REQUIRE(ll.encode(pcm.data(), pcm.size(), raw.data(), &size, &frames));
+        CHECK(raw == reference);
+    }
+}
+
+TEST_CASE("Retry sends the same RTP sequence; the AAC marker stays on the last fragment") {
+    std::array<uint8_t, 12> initial{}, retry{}, final{};
+    audio_timing::media_rtp_header(initial.data(), 0xffff, 1024, false, 0x11223344);
+    audio_timing::media_rtp_header(retry.data(), 0xffff, 1024, false, 0x11223344);
+    audio_timing::media_rtp_header(final.data(), 0, 1024, true, 0x11223344);
+    CHECK(initial == retry);
+    CHECK(initial[1] == 0x60);
+    CHECK(final[1] == 0xe0);
+    CHECK(std::equal(initial.begin() + 4, initial.end(), final.begin() + 4));
 }

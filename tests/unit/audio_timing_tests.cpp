@@ -20,19 +20,21 @@ TEST_CASE("RTP clock preserves 44.1 and 48 kHz over an hour, including wrap") {
         audio_timing::MediaClock clock;
         const uint32_t base = UINT32_MAX - 1000;
         for (uint64_t samples = 0; samples < uint64_t(rate) * 3600; samples += 864) {
-            const auto elapsed = samples * 1000 / rate;
-            REQUIRE(clock.due(base + static_cast<uint32_t>(samples), rate, elapsed, 40) == elapsed + 40);
+            const auto elapsed = samples * 1000000 / rate;
+            REQUIRE(clock.due(base + static_cast<uint32_t>(samples), rate, elapsed, elapsed, 40) == elapsed + 40000);
         }
         CHECK(clock.stalls() == 0);
     }
 }
 
-TEST_CASE("Playout recovers from a stall without replaying the prior schedule") {
+TEST_CASE("A late callback cannot move the media clock; an actual PCM gap can") {
     audio_timing::MediaClock clock;
-    CHECK(clock.due(0, 48000, 1000, 40) == 1040);
-    CHECK(clock.due(864, 48000, 1200, 40) == 1200);
-    CHECK(clock.due(1728, 48000, 1201, 40) == 1218);
+    CHECK(clock.due(0, 48000, 1000000, 1000000, 40) == 1040000);
+    CHECK(clock.due(864, 48000, 1018000, 1200000, 40) == 1058000);
+    CHECK(clock.due(1728, 48000, 1036000, 1201000, 40) == 1076000);
     CHECK(clock.stalls() == 1);
+    CHECK(clock.due(2592, 48000, 1550000, 1550000, 40, true) == 1590000);
+    CHECK(clock.due(3456, 48000, 1568000, 1568000, 40) == 1608000);
 }
 
 TEST_CASE("Upsampling is invariant across capture callback boundaries") {
@@ -132,22 +134,20 @@ TEST_CASE("Playback volume has a continuous monotonic attenuation curve") {
 
 TEST_CASE("Playout buffer changes gradually for each queued timestamp") {
     audio_timing::MediaClock clock;
-    CHECK(clock.due(0, 48000, 1000, 40) == 1040);
-    CHECK(clock.due(480, 48000, 1000, 20) == 1049);
+    CHECK(clock.due(0, 48000, 1000000, 1000000, 40) == 1040000);
+    CHECK(clock.due(480, 48000, 1000000, 1000000, 20) == 1049000);
     CHECK(clock.applied_buffer() == 39);
-    CHECK(clock.due(480, 48000, 1004, 20) == 1049);
-    CHECK(clock.due(960, 48000, 1008, 50) == 1060);
+    CHECK(clock.due(480, 48000, 1000000, 1004000, 20) == 1049000);
+    CHECK(clock.due(960, 48000, 1008000, 1008000, 50) == 1060000);
     CHECK(clock.applied_buffer() == 40);
 }
 
-TEST_CASE("AAC deadline survives a blocked link and backlog is bounded in samples") {
+TEST_CASE("Fragments on the same RTP timestamp share one deadline") {
     audio_timing::MediaClock clock;
-    CHECK(clock.due(0, 48000, 100, 40, false) == 140);
-    CHECK(clock.due(1024, 48000, 300, 40, false) == 161);
-    CHECK(clock.due(2048, 48000, 301, 40, false) == 182);
-    CHECK_FALSE(audio_timing::aac_backlog_full(5 * 1024, 0, 48000, 40));
-    CHECK(audio_timing::aac_backlog_full(6 * 1024, 0, 48000, 40));
-    CHECK(audio_timing::aac_backlog_full(6 * 1024 - 100, UINT32_MAX - 99, 44100, 40));
+    CHECK(clock.due(0, 48000, 100000, 100000, 40) == 140000);
+    CHECK(clock.due(1024, 48000, 122000, 175000, 40) == 161333);
+    CHECK(clock.due(1024, 48000, 122000, 177000, 40) == 161333);
+    CHECK(clock.due(2048, 48000, 142000, 177000, 40) == 182666);
 }
 
 TEST_CASE("AAC boundary quantizes signed Q31 without wrapping peaks") {
@@ -159,17 +159,46 @@ TEST_CASE("AAC boundary quantizes signed Q31 without wrapping peaks") {
     CHECK(audio_timing::quantize_s16(65536 * 1200) == 1200);
 }
 
-TEST_CASE("LDAC queue is measured in samples and recovers a late send without moving the clock") {
-    CHECK_FALSE(audio_timing::ldac_backlog_full(3839, 0, 48000, 40));
-    CHECK(audio_timing::ldac_backlog_full(3840, 0, 48000, 40));
+TEST_CASE("Media deadlines use enqueue age and queue span follows RTP wrap") {
     CHECK(audio_timing::queue_span_ms(3830, UINT32_MAX - 9, 48000) == 80);
-    CHECK_FALSE(audio_timing::media_credit_wait_expired(99));
-    CHECK(audio_timing::media_credit_wait_expired(100));
-    CHECK_FALSE(audio_timing::ldac_packet_expired(120, 40));
-    CHECK(audio_timing::ldac_packet_expired(121, 40));
-    audio_timing::MediaClock clock;
-    CHECK(clock.due(0, 48000, 100, 40, false) == 140);
-    CHECK(clock.due(256, 48000, 250, 40, false) == 145);
-    CHECK(clock.due(512, 48000, 251, 40, false) == 150);
-    CHECK(clock.stalls() == 1);
+    CHECK_FALSE(audio_timing::media_packet_expired(220000, 100000, 40));
+    CHECK(audio_timing::media_packet_expired(220001, 100000, 40));
+}
+
+TEST_CASE("Ten minutes of batched PCM and periodic callback delays do not accumulate media latency") {
+    // A 10 ms capture producer, first encode/payload sizes from each codec,
+    // 150 ppm capture clock skew, and periodic 55 ms consumer interruptions.
+    struct Case { unsigned rate, samples, buffer; };
+    for (const auto test : {Case{44100,864,40}, Case{48000,256,40}, Case{48000,360,20},
+                            Case{48000,1024,40}, Case{96000,512,40}, Case{48000,1200,40}}) {
+        audio_timing::MediaClock clock;
+        uint64_t sent_at = 0, sent_samples = 0, max_latency = 0;
+        for (uint64_t ts = 0; ts + test.samples <= uint64_t(test.rate) * 600; ts += test.samples) {
+            const auto nominal = ts * 1000000 / test.rate;
+            const auto producer_us = nominal - nominal * 150 / 1000000;
+            const auto arrived = (producer_us / 10000 + 1) * 10000;
+            const auto scheduled = clock.due(static_cast<uint32_t>(ts), test.rate, arrived,
+                                             std::max(arrived, sent_at), test.buffer);
+            REQUIRE(scheduled + 26000 >= arrived + test.buffer * 1000);
+            REQUIRE(scheduled <= arrived + test.buffer * 1000 + 26000);
+            const auto outage = scheduled % 10000000 < 55000 && scheduled >= 10000000
+                ? scheduled / 10000000 * 10000000 + 55000 : 0;
+            sent_at = std::max({sent_at, arrived, scheduled, outage}) + 500;
+            max_latency = std::max(max_latency, sent_at - arrived);
+            sent_samples += test.samples;
+        }
+        CHECK(sent_samples == uint64_t(test.rate) * 600 / test.samples * test.samples);
+        CHECK(max_latency <= test.buffer * 1000 + 85000);
+    }
+}
+
+TEST_CASE("Rolling egress rate smooths burst sends without reporting the encoder target") {
+    audio_timing::TransportRateWindow window;
+    window.add(1000, 0, 0);
+    window.add(1250, 33000, 30000);
+    window.add(1500, 65000, 60000);
+    window.add(1750, 95000, 90000);
+    const auto [wire, payload] = window.add(2000, 126000, 123750);
+    CHECK(wire == 1008.0);
+    CHECK(payload == 990.0);
 }

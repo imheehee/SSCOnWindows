@@ -316,9 +316,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     bool pcm_gap_reported = false;
     unsigned initial_frames = 0;
     uint64_t telemetry_bucket = 0;
-    uint64_t previous_rtp_bytes = 0, previous_payload_bytes = 0, previous_rtp_tick = GetTickCount64();
+    audio_timing::TransportRateWindow transport_rates;
     uint64_t previous_queue_drops = 0, previous_stalls = 0, previous_send_errors = 0, previous_sent_packets = 0;
-    uint64_t previous_pcm_frames = 0, previous_pcm_drops = 0;
+    uint64_t previous_pcm_frames = 0, previous_pcm_drops = 0, previous_waits = 0, previous_retries = 0;
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
     int ldac_quality = -1;
@@ -337,7 +337,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     }
     const auto publish_bucket = [&](uint64_t index, AudioEncoder *encoder, BtStackTransport *transport) {
         if (bucket.index == index) return;
-        if (bucket.count && encoder && transport) {
+        if (bucket.index && encoder && transport && transport->is_streaming()) {
             const auto &ring = g_ctx.ring;
             const auto frame_bytes = ring.channels * (ring.bits_per_sample / 8);
             A2dpService::StreamStats st;
@@ -363,15 +363,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             const auto tick = GetTickCount64();
             const auto sent_bytes = transport->sent_rtp_bytes();
             const auto media = transport->media_stats();
-            if (tick > previous_rtp_tick) {
-                if (sent_bytes >= previous_rtp_bytes)
-                    st.rtp_kbps = 8.0 * (sent_bytes - previous_rtp_bytes) / (tick - previous_rtp_tick);
-                if (media.payload_bytes >= previous_payload_bytes)
-                    st.payload_kbps = 8.0 * (media.payload_bytes - previous_payload_bytes) / (tick - previous_rtp_tick);
-            }
-            previous_rtp_tick = tick;
-            previous_rtp_bytes = sent_bytes;
-            previous_payload_bytes = media.payload_bytes;
+            const auto rates = transport_rates.add(tick, sent_bytes, media.payload_bytes);
+            st.rtp_kbps = rates.first;
+            st.payload_kbps = rates.second;
             st.uses_rtp = !aptx::raw(g_ctx.active_codec);
             st.sent_packets = media.sent_packets;
             st.credit_retries = media.credit_retries;
@@ -397,6 +391,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.recent_queue_drops = delta(st.queue_rejections, previous_queue_drops);
             st.recent_stalls = delta(st.playout_stalls, previous_stalls);
             const auto current_errors = delta(st.send_fails, previous_send_errors);
+            st.recent_send_errors = current_errors;
+            st.recent_acl_waits = delta(st.acl_credit_waits, previous_waits);
+            st.recent_credit_retries = delta(st.credit_retries, previous_retries);
             const auto current_sent = delta(st.sent_packets, previous_sent_packets);
             if (current_sent + current_errors)
                 st.error_rate = double(current_errors) / (current_sent + current_errors);
@@ -407,17 +404,17 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             if (write_telemetry) {
                 telemetry_bucket = index;
                 telemetry_write(st, encoder->codec_name());
-                if (g_ctx.active_codec == AudioCodec::LDAC) {
-                    char summary[300];
-                    snprintf(summary, sizeof(summary),
-                             "LDAC: target=%u kbps payload=%.1f kbps RTP=%.1f kbps encoded queue=%u/%u ms peak=%u "
-                             "sent=%llu drops=%llu ACL waits=%llu retries=%llu completed=%llu",
-                             st.bitrate_kbps, st.payload_kbps, st.rtp_kbps, st.queue_depth, st.queue_ms, st.peak_queue_depth,
-                             static_cast<unsigned long long>(st.sent_packets), static_cast<unsigned long long>(st.queue_rejections),
-                             static_cast<unsigned long long>(st.acl_credit_waits), static_cast<unsigned long long>(st.credit_retries),
-                             static_cast<unsigned long long>(st.acl_completed));
-                    transport->log_audio_diagnostic(summary);
-                }
+                char summary[400];
+                snprintf(summary, sizeof(summary),
+                         "%s transport: target=%u kbps payload=%.1f kbps wire=%.1f kbps queue=%u/%u ms peak=%u "
+                         "sent=%llu samples=%llu at %u Hz captured_frames=%llu drops=%llu ACL waits=%llu "
+                         "host waits with credit=%llu retries=%llu HCI completed=%llu",
+                         encoder->codec_name(), st.bitrate_kbps, st.payload_kbps, st.rtp_kbps, st.queue_depth, st.queue_ms, st.peak_queue_depth,
+                         static_cast<unsigned long long>(st.sent_packets), static_cast<unsigned long long>(media.sent_samples), g_ctx.encode_sample_rate,
+                         static_cast<unsigned long long>(st.captured_frames), static_cast<unsigned long long>(st.queue_rejections),
+                         static_cast<unsigned long long>(st.acl_credit_waits), static_cast<unsigned long long>(media.host_waits),
+                         static_cast<unsigned long long>(st.credit_retries), static_cast<unsigned long long>(st.acl_completed));
+                transport->log_audio_diagnostic(summary);
             }
         }
         bucket = {index};
@@ -576,10 +573,9 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                             ldac_next_check = now + 1000;
                             if (!ldac_quiet_since) ldac_quiet_since = now;
                             const auto failures = g_ctx.stats_send_fails.load(std::memory_order_relaxed) + transport->playout_stalls() + transport->link_send_errors();
-                            const auto depth = transport->get_queue_depth();
                             const auto acl_waits = transport->acl_credit_waits();
-                            if (failures > ldac_previous_failures || depth > 12 ||
-                                (depth > 6 && acl_waits > ldac_last_acl_waits)) {
+                            if (failures > ldac_previous_failures || transport->media_stats().queue_ms > transport->playout_buffer() + 25 ||
+                                (transport->media_stats().queue_ms > transport->playout_buffer() + 10 && acl_waits > ldac_last_acl_waits)) {
                                 desired = std::min(2, desired + 1);
                                 ldac_quiet_since = now;
                             } else if (transport->get_queue_depth() < 5 && now - ldac_quiet_since >= 10000) {
@@ -731,7 +727,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     if (ok && out_size > 0) {
                         const bool packet_per_frame = g_ctx.active_codec != AudioCodec::SBC && g_ctx.active_codec != AudioCodec::SbcXq;
                         if ((packet_per_frame || accum_size + out_size > max_raw || accum_frames + out_frames > 15) && accum_frames > 0) {
-                            bool sent = transport->send_media(accum, accum_size, first_ts,
+                            bool sent = transport->send_media(accum, accum_size, first_ts, g_ctx.timestamp - first_ts,
                                                               static_cast<uint8_t>(accum_frames), g_ctx.active_codec);
                             g_ctx.stats_total_sends.fetch_add(1, std::memory_order_relaxed);
                             if (!sent) g_ctx.stats_send_fails.fetch_add(1, std::memory_order_relaxed);
@@ -749,14 +745,14 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         }
                     }
 
-                    g_ctx.timestamp += g_ctx.active_codec == AudioCodec::LDAC
+                    g_ctx.timestamp += g_ctx.active_codec == AudioCodec::LDAC && ok
                                            ? out_frames * ldac::frame_samples(encode_sr)
                                            : pcm_frames_per_encode;
                     offset += bytes_per_encode;
                 }
 
                 if (accum_frames > 0) {
-                    bool sent = transport->send_media(accum, accum_size, first_ts,
+                    bool sent = transport->send_media(accum, accum_size, first_ts, g_ctx.timestamp - first_ts,
                                                       static_cast<uint8_t>(accum_frames), g_ctx.active_codec);
                     g_ctx.stats_total_sends.fetch_add(1, std::memory_order_relaxed);
                     if (!sent) g_ctx.stats_send_fails.fetch_add(1, std::memory_order_relaxed);

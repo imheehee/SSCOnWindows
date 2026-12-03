@@ -13,20 +13,6 @@ inline constexpr uint8_t rates = 0x3c;
 inline constexpr uint16_t rtp_bytes = 12;
 inline constexpr uint16_t min_l2cap_mtu = 679;
 
-// Consistent with the BTstack RTP header on other A2DP codecs.
-inline void rtp(uint8_t *out, uint16_t sequence, uint32_t timestamp) {
-    out[0] = 0x80;
-    out[1] = 0x60;
-    out[2] = static_cast<uint8_t>(sequence >> 8);
-    out[3] = static_cast<uint8_t>(sequence);
-    for (unsigned i = 0; i < 4; ++i)
-        out[4 + i] = static_cast<uint8_t>(timestamp >> (24 - 8 * i));
-    out[8] = 0x11;
-    out[9] = 0x22;
-    out[10] = 0x33;
-    out[11] = 0x44;
-}
-
 constexpr uint8_t rate_bit(uint32_t hz) {
     switch (hz) {
     case 44100:
@@ -46,6 +32,11 @@ constexpr uint32_t rate_for(uint8_t bit) {
     for (uint32_t hz : {44100u, 48000u, 88200u, 96000u})
         if (rate_bit(hz) == bit) return hz;
     return 0;
+}
+
+constexpr unsigned bitrate_base(unsigned rate) {
+    return rate == 44100 || rate == 88200 ? 303u : rate == 48000 || rate == 96000 ? 330u
+                                                                                  : 0u;
 }
 
 constexpr uint32_t frame_samples(uint32_t hz) {

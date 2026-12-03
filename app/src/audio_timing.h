@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <utility>
 
 namespace audio_timing {
 inline constexpr uint64_t stats_interval_ms = 250;
@@ -74,57 +75,35 @@ inline uint32_t queue_span_ms(uint32_t newest, uint32_t oldest, uint32_t rate) {
     return rate ? static_cast<uint32_t>(static_cast<uint64_t>(newest - oldest) * 1000 / rate) : 0;
 }
 
-inline bool ldac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, uint32_t buffer_ms) {
-    return queue_span_ms(newest, oldest, rate) >= buffer_ms + 40;
-}
-
-inline bool ldac_packet_expired(uint64_t age_ms, uint32_t buffer_ms) {
-    return age_ms > buffer_ms + 80;
-}
-
-inline bool media_credit_wait_expired(uint64_t waited_ms) {
-    return waited_ms >= 100;
-}
-
-// Clock from RTP sample counts, retaining fractional milliseconds over time.
-inline bool aac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, uint32_t buffer_ms) {
-    return rate && static_cast<uint64_t>(newest - oldest) * 1000 >=
-                       static_cast<uint64_t>(rate) * (buffer_ms + 80u);
-}
-
+// Track absolute sample deadlines in microseconds, including timestamp wrap.
+// Enqueue time is used only for slow clock correction or a real capture gap.
+// A late CAN_SEND_NOW callback never changes the origin.
 class MediaClock {
 public:
-    uint64_t due(uint32_t timestamp, uint32_t rate, uint64_t now, uint32_t buffer_ms, bool rebase_after_stall = true) {
-        if (!started_) {
+    uint64_t due(uint32_t timestamp, uint32_t rate, uint64_t enqueued_us,
+                 uint64_t now_us, uint32_t buffer_ms, bool new_segment = false) {
+        if (!started_ || new_segment) {
             started_ = true;
-            base_ms_ = now + buffer_ms;
-            buffer_ms_ = buffer_ms;
+            origin_us_ = enqueued_us;
+            samples_ = 0;
             last_timestamp_ = timestamp;
+            buffer_ms_ = buffer_ms;
+            was_overdue_ = false;
+        } else if (timestamp != last_timestamp_) {
+            samples_ += static_cast<uint32_t>(timestamp - last_timestamp_);
+            last_timestamp_ = timestamp;
+            // WASAPI samples and QPC are independent clocks. Keep normal capture
+            // batching (about 10 ms) out of drift correction.
+            const int64_t phase = static_cast<int64_t>(enqueued_us) -
+                                  (origin_us_ + elapsed(rate));
+            if (phase > 15000) origin_us_ += 25;
+            if (phase < -15000) origin_us_ -= 25;
+            if (buffer_ms_ != buffer_ms)
+                buffer_ms_ += buffer_ms_ < buffer_ms ? 1 : -1;
         }
-        samples_ += static_cast<uint32_t>(timestamp - last_timestamp_);
-        last_timestamp_ = timestamp;
-        // Move the playout origin gradually so a shorter buffer does not burst
-        // already queued audio and a longer buffer does not insert a large gap.
-        if (timestamp != previous_timestamp_) {
-            if (buffer_ms_ < buffer_ms) {
-                ++base_ms_;
-                ++buffer_ms_;
-            } else if (buffer_ms_ > buffer_ms && base_ms_ > 0) {
-                --base_ms_;
-                --buffer_ms_;
-            }
-            previous_timestamp_ = timestamp;
-        }
-        auto target = base_ms_ + samples_ * 1000 / rate;
-        // After an actual stall, restart the schedule without a catch-up burst.
-        const bool overdue = now > target + buffer_ms;
-        if (overdue && rebase_after_stall) {
-            base_ms_ += now - target;
-            target = now;
-            ++stalls_;
-        } else if (overdue && !was_overdue_) {
-            ++stalls_;
-        }
+        const auto target = static_cast<uint64_t>(origin_us_ + elapsed(rate) + 1000 * buffer_ms_);
+        const bool overdue = now_us > target + 1000ULL * buffer_ms_;
+        if (overdue && !was_overdue_) ++stalls_;
         was_overdue_ = overdue;
         return target;
     }
@@ -138,15 +117,34 @@ public:
     }
 
 private:
-    uint64_t base_ms_ = 0;
+    int64_t elapsed(uint32_t rate) const {
+        return static_cast<int64_t>(samples_ * 1000000 / rate);
+    }
+
+    int64_t origin_us_ = 0;
     uint64_t samples_ = 0;
     uint64_t stalls_ = 0;
     uint32_t last_timestamp_ = 0;
-    uint32_t previous_timestamp_ = 0;
     uint32_t buffer_ms_ = 0;
     bool started_ = false;
     bool was_overdue_ = false;
 };
+
+inline bool media_packet_expired(uint64_t now_us, uint64_t enqueued_us, uint32_t buffer_ms) {
+    return now_us - enqueued_us > (buffer_ms + 80ULL) * 1000;
+}
+
+inline void media_rtp_header(uint8_t *out, uint16_t sequence, uint32_t timestamp,
+                             bool marker, uint32_t ssrc) {
+    out[0] = 0x80;
+    out[1] = marker ? 0xe0 : 0x60;
+    out[2] = static_cast<uint8_t>(sequence >> 8);
+    out[3] = static_cast<uint8_t>(sequence);
+    for (unsigned i = 0; i < 4; ++i) {
+        out[4 + i] = static_cast<uint8_t>(timestamp >> (24 - 8 * i));
+        out[8 + i] = static_cast<uint8_t>(ssrc >> (24 - 8 * i));
+    }
+}
 
 // Each input frame produces exactly two output frames across callback boundaries.
 template <class Sample>
@@ -164,6 +162,27 @@ void upsample_2x(const Sample *input, uint32_t frames, uint32_t channels,
         output += 2 * channels;
     }
 }
+
+// Keep a five-point window (four 250 ms intervals) for host egress rates.
+class TransportRateWindow {
+public:
+    std::pair<double, double> add(uint64_t now, uint64_t wire, uint64_t payload) {
+        samples_[next_] = {now, wire, payload};
+        next_ = (next_ + 1) % samples_.size();
+        count_ = std::min(count_ + 1, samples_.size());
+        const auto &oldest = samples_[count_ < samples_.size() ? 0 : next_];
+        if (now <= oldest.tick || wire < oldest.wire || payload < oldest.payload) return {};
+        const auto elapsed = static_cast<double>(now - oldest.tick);
+        return {8.0 * (wire - oldest.wire) / elapsed, 8.0 * (payload - oldest.payload) / elapsed};
+    }
+
+private:
+    struct Sample {
+        uint64_t tick, wire, payload;
+    };
+    std::array<Sample, 5> samples_{};
+    size_t next_ = 0, count_ = 0;
+};
 
 struct EncodeStats {
     double mean = 0;

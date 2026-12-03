@@ -194,7 +194,7 @@ public:
      * codec: which codec produced the data (for payload header)
      */
     bool send_media(const uint8_t *data, uint32_t size,
-                    uint32_t timestamp, uint8_t frames,
+                    uint32_t timestamp, uint32_t samples, uint8_t frames,
                     AudioCodec codec);
 
     /* Get the negotiated media channel MTU */
@@ -284,7 +284,7 @@ public:
         return sent_rtp_bytes_.load();
     }
     struct MediaStats {
-        uint64_t payload_bytes, sent_packets, expired_packets, credit_retries, acl_completed;
+        uint64_t payload_bytes, sent_packets, expired_packets, credit_retries, acl_completed, sent_samples, host_waits;
         uint32_t queue_ms, peak_depth;
     };
     MediaStats media_stats() const;
@@ -417,7 +417,6 @@ private:
     uint8_t ldac_local_seid_ = 0;
     uint8_t aptx_seids_[3]{};
     uint8_t adaptive_seid_ = 0;
-    uint16_t adaptive_sequence_ = 0;
     std::array<uint8_t, adaptive::capabilities.size()> adaptive_configuration_{};
 
     /* Stream endpoint pointers (owned by BTstack) */
@@ -524,7 +523,9 @@ private:
         uint8_t data[1024];
         uint32_t size = 0;
         uint32_t timestamp = 0;
+        uint32_t samples = 0;
         bool marker = false;
+        bool new_segment = false;
         uint64_t queued_at = 0;
     };
     static const int MEDIA_QUEUE_CAPACITY = 64;
@@ -535,19 +536,24 @@ private:
     std::mutex send_mutex_;
 
     void request_media_when_due();
+    void schedule_media_timer(uint64_t delay_us);
     void reset_media_playout();
     void *media_timer_ = nullptr;
     void *media_waitable_timer_ = nullptr;
     bool media_timer_pending_ = false;
     bool media_can_send_pending_ = false;
     uint64_t media_can_send_requested_at_ = 0;
-    uint16_t ldac_sequence_ = 0;
-    std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0};
-    std::atomic<uint64_t> media_queue_drops_{0}, media_expired_packets_{0}, media_credit_retries_{0}, media_acl_completed_{0};
+    uint16_t media_sequence_ = 0;
+    bool aac_partial_unit_ = false;
+    uint64_t media_last_enqueue_us_ = 0;
+    std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0}, sent_samples_{0}, media_host_waits_{0};
+    std::atomic<uint64_t> media_expired_packets_{0}, media_credit_retries_{0}, media_acl_completed_{0};
     std::atomic<uint32_t> media_queue_ms_{0}, media_peak_depth_{0};
-    // Both helpers require send_mutex_.
+    // Queue helpers require send_mutex_.
     void update_media_queue_stats();
-    void discard_expired_ldac_packets();
+    void pop_media_packet();
+    void discard_expired_media(uint64_t now_us);
+    uint32_t target_media_buffer() const;
     std::atomic<bool> first_media_sent_{false};
     std::atomic<uint32_t> link_send_errors_{0};
     std::atomic<uint32_t> playout_buffer_ms_{36};

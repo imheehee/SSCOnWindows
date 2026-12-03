@@ -15,9 +15,7 @@ bool AptxEncoder::init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t cha
     shutdown();
     if (!aptx::supported(codec_) || !aptx::rate_bit(rate) || channels != 2) return false;
     const bool hd = codec_ == AudioCodec::AptxHd;
-    const unsigned width = hd ? 6 : 4;
-    const unsigned max_samples = codec_ == AudioCodec::AptxLl ? 128 : 256;
-    samples_ = std::min(max_samples, static_cast<unsigned>(mtu / width) * 4);
+    samples_ = aptx::packet_samples(codec_, rate, mtu);
     if (samples_ < 4) return false;
     rate_ = rate;
     context_ = aptx_init(hd);
@@ -31,7 +29,7 @@ bool AptxEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint3
     const auto capacity = *size;
     *size = *frames = 0;
     if (!context_ || bytes != samples_ * 2 * pcm_width || capacity < required) return false;
-    std::array<uint8_t, 256 * 2 * 3> pcm24{};
+    std::array<uint8_t, 360 * 2 * 3> pcm24{};
     for (unsigned i = 0; i < samples_ * 2; ++i) {
         if (hd) {
             for (unsigned b = 0; b < 3; ++b) pcm24[i * 3 + b] = pcm[i * 4 + b + 1];
@@ -89,8 +87,18 @@ const AdaptiveApi &adaptive_api() {
 } // namespace
 
 bool AdaptiveEncoder::available() {
-    const auto &api = adaptive_api();
-    return api.create && api.destroy && api.encode;
+    static const bool ready = [] {
+        const auto &api = adaptive_api();
+        if (!api.create || !api.destroy || !api.encode) return false;
+        auto *context = api.create();
+        if (!context) return false;
+        std::array<int32_t, adaptive::samples * 2> pcm{};
+        std::array<uint8_t, adaptive::payload> output{};
+        const auto bytes = api.encode(context, pcm.data(), adaptive::samples, output.data(), output.size());
+        api.destroy(context);
+        return bytes == output.size();
+    }();
+    return ready;
 }
 
 bool AdaptiveEncoder::init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) {

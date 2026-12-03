@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "doctest/doctest.h"
 #include "ldac_encoder.h"
+#include "audio_timing.h"
 
 TEST_CASE("Sony libldac encodes each supported PCM format and transport rate") {
     for (auto rate : {44100u, 48000u, 88200u, 96000u}) {
@@ -9,6 +10,7 @@ TEST_CASE("Sony libldac encodes each supported PCM format and transport rate") {
             for (auto quality : {EncoderQuality::High, EncoderQuality::Standard, EncoderQuality::Mobile}) {
                 const auto kbps = (rate == 44100 || rate == 88200 ? 303u : 330u) *
                                   (3u - static_cast<unsigned>(quality));
+                CHECK(ldac::bitrate_base(rate) * (3u - static_cast<unsigned>(quality)) == kbps);
                 LdacEncoder encoder(pcm24);
                 CHECK_FALSE(encoder.init(666, quality, rate, 2));
                 CHECK_FALSE(encoder.init(667, quality, rate, 1));
@@ -69,7 +71,7 @@ TEST_CASE("LDAC S24 preserves low significant sample bits and uses an explicit R
     CHECK(packed[5] == 0x80);
 
     uint8_t rtp[ldac::rtp_bytes]{};
-    ldac::rtp(rtp, 0x1234, 0x89abcdef);
+    audio_timing::media_rtp_header(rtp, 0x1234, 0x89abcdef, false, 0x11223344);
     const uint8_t expected[]{0x80, 0x60, 0x12, 0x34, 0x89, 0xab, 0xcd, 0xef, 0x11, 0x22, 0x33, 0x44};
     for (std::size_t i = 0; i < sizeof(expected); ++i) CHECK(rtp[i] == expected[i]);
 }

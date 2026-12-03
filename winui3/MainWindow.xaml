@@ -216,6 +216,7 @@
                             <TextBlock x:Name="EncodeBudgetText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                             <TextBlock x:Uid="QueueText" x:Name="QueueText" TextWrapping="Wrap" Text="Queue: &#8212;" Style="{StaticResource CaptionGrayTextStyle}"
                                        Typography.NumeralAlignment="Tabular" />
+                            <TextBlock x:Name="RecentTransportText" TextWrapping="Wrap" />
                             <TextBlock x:Name="TransportCountersText" TextWrapping="Wrap" />
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -233,6 +234,21 @@
                                     <Line x:Name="GraphBudget" Stroke="#FFDAA347" StrokeThickness="1.5" StrokeDashArray="4,3" />
                                     <Path x:Name="GraphMean" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="1.5" />
                                     <Path x:Name="GraphPeak" Stroke="#FFDA775A" StrokeThickness="1.5" />
+                                </Canvas>
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Height="52">
+                                    <TextBlock x:Name="QueueGraphTopTick" VerticalAlignment="Top" />
+                                    <TextBlock Text="0 ms" VerticalAlignment="Bottom" />
+                                </Grid>
+                                <Canvas Grid.Column="1" x:Name="QueueGraph" Height="52" Background="#15FFFFFF"
+                                        SizeChanged="OnGraphSizeChanged">
+                                    <Path x:Name="GraphPcmQueue" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="1.5" />
+                                    <Path x:Name="GraphMediaQueue" Stroke="#FFDA775A" StrokeThickness="1.5" />
                                 </Canvas>
                             </Grid>
                             <Grid>
@@ -292,6 +308,7 @@
                                     <ComboBoxItem x:Uid="Standard" Content="Standard" />
                                     <ComboBoxItem x:Uid="Mobile" Content="Mobile" />
                                 </ComboBox>
+                                <TextBlock x:Name="FixedQualityText" VerticalAlignment="Center" Visibility="Collapsed" TextWrapping="Wrap" />
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Spacing="8">

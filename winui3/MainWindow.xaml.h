@@ -123,6 +123,9 @@ namespace winrt::A2DPWBWinUI::implementation
         bool uiReady_{ false };
         int selectedCodecIndex_{ 0 };
         int selectedQualityIndex_{ 0 };
+        bool updatingQualityLabels_ = false;
+        uint32_t activeBitrateKbps_ = 0;
+        std::string activeCodecName_;
         uint32_t activeRequestRate_ = 0;
         uint32_t activeEncodedRate_ = 0;
         void MarkAudioSettingsChanged();

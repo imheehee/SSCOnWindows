@@ -7,6 +7,8 @@
  */
 
 #include "btstack_transport.h"
+#include <chrono>
+#include <utility>
 #include "connection_session.h"
 #include "a760_diagnostics.h"
 #include "winusb_a760_target.h"
@@ -1260,8 +1262,13 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
         write_vendor_codec_id(config_info, aptx_endpoint->wire.vendor, aptx_endpoint->wire.codec);
         config_info[6] = aptx::rate_bit(sample_rate) | 2;
         config_len = aptx_endpoint->wire.length;
-        if (codec == AudioCodec::AptxLl)
-            memcpy(config_info + 7, aptx_endpoint->ll_extra, config_len - 7);
+        if (codec == AudioCodec::AptxLl) {
+            aptx::ll_configuration(*aptx_endpoint, config_info + 7);
+            log_negotiation("aptX LL SET_CONFIGURATION: SEID=%u vendor=0x%08X rate=%u flags=0x%02X bytes=%u target=%u initial=%u SRA=%u/%u good=%u; raw stereo, no backchannel\n",
+                            remote, aptx_endpoint->wire.vendor, sample_rate, config_info[7], config_len,
+                            little_endian_read_16(config_info, 9), little_endian_read_16(config_info, 11), config_info[13],
+                            config_info[14], little_endian_read_16(config_info, 15));
+        }
         break;
     case AudioCodec::LDAC:
         write_vendor_codec_id(config_info, ldac::vendor, ldac::codec);
@@ -1501,8 +1508,8 @@ bool BtStackTransport::stop_stream() {
 }
 
 void BtStackTransport::reset_media_playout() {
-    adaptive_sequence_ = 0;
-    ldac_sequence_ = 0;
+    media_sequence_ = 0;
+    aac_partial_unit_ = false;
     if (media_timer_pending_) {
         if (media_waitable_timer_) CancelWaitableTimer(media_waitable_timer_);
         btstack_run_loop_remove_timer(static_cast<btstack_timer_source_t *>(media_timer_));
@@ -1517,36 +1524,59 @@ void BtStackTransport::reset_media_playout() {
     sent_rtp_bytes_.store(0);
     sent_payload_bytes_.store(0);
     sent_packets_.store(0);
+    sent_samples_.store(0);
+    media_host_waits_.store(0);
     media_credit_retries_.store(0);
     media_acl_completed_.store(0);
     std::lock_guard<std::mutex> lock(send_mutex_);
-    media_queue_drops_.store(0);
     media_expired_packets_.store(0);
     media_queue_ms_.store(0);
     media_peak_depth_.store(0);
     media_queue_count_.store(0);
     media_queue_head_ = media_queue_tail_ = 0;
+    media_last_enqueue_us_ = 0;
 }
 
 BtStackTransport::MediaStats BtStackTransport::media_stats() const {
     return {sent_payload_bytes_.load(), sent_packets_.load(), media_expired_packets_.load(),
-            media_credit_retries_.load(), media_acl_completed_.load(), media_queue_ms_.load(), media_peak_depth_.load()};
+            media_credit_retries_.load(), media_acl_completed_.load(), sent_samples_.load(), media_host_waits_.load(), media_queue_ms_.load(), media_peak_depth_.load()};
 }
 
 void BtStackTransport::update_media_queue_stats() {
     const auto count = static_cast<uint32_t>(media_queue_count_.load());
     const auto last = (media_queue_head_ + MEDIA_QUEUE_CAPACITY - 1) % MEDIA_QUEUE_CAPACITY;
-    media_queue_ms_.store(count > 1 ? audio_timing::queue_span_ms(media_queue_[last].timestamp, media_queue_[media_queue_tail_].timestamp, sample_rate_) : 0);
+    const auto &newest = media_queue_[last];
+    media_queue_ms_.store(count ? audio_timing::queue_span_ms(newest.timestamp + newest.samples,
+                                                              media_queue_[media_queue_tail_].timestamp, sample_rate_)
+                                : 0);
     if (count > media_peak_depth_.load()) media_peak_depth_.store(count);
 }
 
-void BtStackTransport::discard_expired_ldac_packets() {
-    const auto now = GetTickCount64();
+uint32_t BtStackTransport::target_media_buffer() const {
+    // LL receivers have a small decode buffer. Leave up to 20 ms on the
+    // host, including capture batching, and report this applied limit to UI.
+    return selected_codec_ == AudioCodec::AptxLl ? std::min(playout_buffer(), 20u) : playout_buffer();
+}
+
+static uint64_t media_now_us() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+void BtStackTransport::pop_media_packet() {
+    media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
+    media_queue_count_.fetch_sub(1);
+}
+
+void BtStackTransport::discard_expired_media(uint64_t now_us) {
+    // Raw aptX has no RTP timestamp for a dropped unit and carries a
+    // continuous predictive stream. Let a transient pause drain in order.
+    if (aptx::raw(selected_codec_) || aac_partial_unit_) return;
     unsigned expired = 0;
     while (media_queue_count_.load() &&
-           audio_timing::ldac_packet_expired(now - media_queue_[media_queue_tail_].queued_at, playout_buffer())) {
-        media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
-        media_queue_count_.fetch_sub(1);
+           audio_timing::media_packet_expired(now_us, media_queue_[media_queue_tail_].queued_at, target_media_buffer())) {
+        pop_media_packet();
         ++expired;
     }
     if (expired) {
@@ -1555,53 +1585,55 @@ void BtStackTransport::discard_expired_ldac_packets() {
     }
 }
 
+void BtStackTransport::schedule_media_timer(uint64_t delay_us) {
+    if (media_waitable_timer_) {
+        LARGE_INTEGER interval{};
+        interval.QuadPart = -static_cast<int64_t> delay_us * 10;
+        if (SetWaitableTimer(media_waitable_timer_, &interval, 0, nullptr, nullptr, FALSE)) {
+            media_timer_pending_ = true;
+            return;
+        }
+    }
+    auto *timer = static_cast<btstack_timer_source_t *>(media_timer_);
+    btstack_run_loop_set_timer_context(timer, this);
+    btstack_run_loop_set_timer_handler(timer, [](btstack_timer_source_t *source) {
+        auto *self = static_cast<BtStackTransport *>(btstack_run_loop_get_timer_context(source));
+        self->media_timer_pending_ = false;
+        self->request_media_when_due();
+    });
+    btstack_run_loop_set_timer(timer, static_cast<uint32_t>((delay_us + 999) / 1000));
+    media_timer_pending_ = true;
+    btstack_run_loop_add_timer(timer);
+}
+
 void BtStackTransport::request_media_when_due() {
     if (!streaming_.load() || !a2dp_cid_ || !sample_rate_ ||
         media_timer_pending_ || media_can_send_pending_) return;
-    uint32_t timestamp = 0;
+    uint32_t timestamp;
+    uint64_t enqueued;
+    bool new_segment;
     {
         std::lock_guard<std::mutex> lock(send_mutex_);
-        if (selected_codec_ == AudioCodec::LDAC) discard_expired_ldac_packets();
+        discard_expired_media(media_now_us());
         if (!media_queue_count_.load()) return;
-        timestamp = media_queue_[media_queue_tail_].timestamp;
+        auto &head = media_queue_[media_queue_tail_];
+        timestamp = head.timestamp;
+        enqueued = head.queued_at;
+        new_segment = std::exchange(head.new_segment, false);
     }
-    static const auto frequency = [] {
-        LARGE_INTEGER value{};
-        QueryPerformanceFrequency(&value);
-        return value.QuadPart;
-    }();
-    LARGE_INTEGER counter{};
-    QueryPerformanceCounter(&counter);
-    const uint64_t now = counter.QuadPart * 1000 / frequency;
-    const auto due = media_clock_.due(timestamp, sample_rate_, now, playout_buffer(),
-                                      selected_codec_ != AudioCodec::AAC && selected_codec_ != AudioCodec::LDAC);
+    const auto now = media_now_us();
+    const auto due = media_clock_.due(timestamp, sample_rate_, enqueued, now, target_media_buffer(), new_segment);
     playout_stalls_.store(media_clock_.stalls());
     applied_playout_ms_.store(media_clock_.applied_buffer(), std::memory_order_relaxed);
     if (due > now) {
-        if (media_waitable_timer_) {
-            LARGE_INTEGER interval{};
-            interval.QuadPart = -static_cast<int64_t>(due - now) * 10000;
-            if (SetWaitableTimer(media_waitable_timer_, &interval, 0, nullptr, nullptr, FALSE)) {
-                media_timer_pending_ = true;
-                return;
-            }
-        }
-        auto *timer = static_cast<btstack_timer_source_t *>(media_timer_);
-        btstack_run_loop_set_timer_context(timer, this);
-        btstack_run_loop_set_timer_handler(timer, [](btstack_timer_source_t *source) {
-            auto *self = static_cast<BtStackTransport *>(btstack_run_loop_get_timer_context(source));
-            self->media_timer_pending_ = false;
-            self->request_media_when_due();
-        });
-        btstack_run_loop_set_timer(timer, static_cast<uint32_t>(due - now));
-        media_timer_pending_ = true;
-        btstack_run_loop_add_timer(timer);
+        schedule_media_timer(due - now);
         return;
     }
-    if (selected_codec_ == AudioCodec::LDAC || selected_codec_ == AudioCodec::AAC) {
-        if (const auto *link = hci_connection_for_bd_addr_and_type(remote_addr_be_, BD_ADDR_TYPE_ACL);
-            link && hci_number_free_acl_slots_for_handle(link->con_handle) == 0)
+    if (const auto *link = hci_connection_for_bd_addr_and_type(remote_addr_be_, BD_ADDR_TYPE_ACL)) {
+        if (hci_number_free_acl_slots_for_handle(link->con_handle) == 0)
             acl_credit_waits_.fetch_add(1, std::memory_order_relaxed);
+        else if (!hci_can_send_acl_packet_now(link->con_handle))
+            media_host_waits_.fetch_add(1, std::memory_order_relaxed);
     }
     media_can_send_pending_ = true;
     media_can_send_requested_at_ = GetTickCount64();
@@ -1609,7 +1641,7 @@ void BtStackTransport::request_media_when_due() {
 }
 
 bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
-                                  uint32_t timestamp, uint8_t frames,
+                                  uint32_t timestamp, uint32_t samples, uint8_t frames,
                                   AudioCodec codec) {
     if (!streaming_.load()) return false;
 
@@ -1624,31 +1656,22 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
         const auto limit = std::min(buffer_size, mtu ? mtu : 679u);
         const bool aac = codec == AudioCodec::AAC;
         const bool frame_count_header = codec == AudioCodec::SBC || codec == AudioCodec::SbcXq || codec == AudioCodec::LDAC;
-        const auto queued = media_queue_count_.load();
-        // Bound latency in sample time, independently of how many RTP fragments
-        // an access unit occupies. Never enqueue a partial LATM access unit.
-        if (queued && ((aac && audio_timing::aac_backlog_full(timestamp, media_queue_[media_queue_tail_].timestamp, sample_rate_, playout_buffer())) ||
-                       (codec == AudioCodec::LDAC && audio_timing::ldac_backlog_full(timestamp, media_queue_[media_queue_tail_].timestamp, sample_rate_, playout_buffer())))) {
-            send_failure_count_.fetch_add(1);
-            const auto rejected = media_queue_drops_.fetch_add(1);
-            if (rejected % 32 == 0)
-                log_negotiation("%s queue deadline: dropping encoded packet depth=%d MTU=%u queued_samples=%u\n",
-                                aac ? "AAC" : "LDAC", queued, mtu,
-                                timestamp - media_queue_[media_queue_tail_].timestamp);
-            return false;
-        }
         const auto count = aac ? audio_codec_config::aac_fragment_count(size, limit) : 1u;
-        if (size == 0 || !count ||
+        if (!size || !samples || !count ||
             count > static_cast<uint32_t>(MEDIA_QUEUE_CAPACITY - media_queue_count_.load()) ||
             (aac && frames != 1) ||
             (frame_count_header && (frames < 1 || frames > 15)) ||
-            (!aac && size > limit - static_cast<uint32_t>(frame_count_header))) {
+            (!aac && size + static_cast<uint32_t>(frame_count_header) > limit)) {
             send_failure_count_.fetch_add(1);
             return false;
         }
 
         // A LATM access unit may span multiple RTP packets with the same
         // timestamp. Reserve space for all fragments before enqueueing any.
+        const auto queued_at = media_now_us();
+        const bool new_segment = !media_queue_count_.load() && media_last_enqueue_us_ &&
+                                 queued_at - media_last_enqueue_us_ >= 250000;
+        media_last_enqueue_us_ = queued_at;
         for (uint32_t fragment = 0; fragment < count; ++fragment) {
             MediaPacket &slot = media_queue_[media_queue_head_];
             const auto offset = aac ? fragment * limit : 0u;
@@ -1658,7 +1681,9 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
             slot.size = bytes + static_cast<unsigned>(frame_count_header);
             slot.timestamp = timestamp;
             slot.marker = aac && fragment + 1 == count;
-            slot.queued_at = codec == AudioCodec::LDAC ? GetTickCount64() : 0;
+            slot.samples = samples;
+            slot.new_segment = new_segment && fragment == 0;
+            slot.queued_at = queued_at;
             media_queue_head_ = (media_queue_head_ + 1) % MEDIA_QUEUE_CAPACITY;
         }
         media_queue_count_.fetch_add(static_cast<int>(count));
@@ -2167,13 +2192,18 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             a2dp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
 
         if (info_len <= size - 11 && info_len >= 6) {
-            if (const auto mode = adaptive::stereo_mode(info, info_len))
-                remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
             log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u\n", remote_seid, vid, cid, info_len);
 
-            if (vid == 0xd7 && cid == 0x00ad) remote_caps_.adaptive_advertised = true;
+            if (adaptive::advertised(info, info_len)) {
+                remote_caps_.adaptive_advertised = true;
+                const auto mode = adaptive::stereo_mode(info, info_len);
+                if (mode) remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
+                log_negotiation("aptX Adaptive SEID=%u bytes=%u remote=%s; local encoder=%s (48 kHz R2 stereo)\n",
+                                remote_seid, info_len, mode ? "R2 compatible" : "unsupported profile",
+                                adaptive_seid_ ? "self-test passed" : "unavailable");
+            }
             aptx::Endpoint endpoint{};
             if (aptx::parse_endpoint(remote_seid, info, info_len, endpoint))
                 remote_caps_.aptx_seps.push_back(endpoint);
@@ -2241,6 +2271,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         if (a2dp_subevent_signaling_capabilities_complete_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         log_negotiation("AVDTP capabilities complete: elapsed=%llu ms\n",
                         static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
+        log_negotiation("aptX Adaptive discovery summary: advertised=%d R2_SEPs=%zu local_encoder=%d\n",
+                        remote_caps_.adaptive_advertised, remote_caps_.adaptive_seps.size(), adaptive_seid_ != 0);
         /* All SEP capabilities have been discovered */
         fprintf(stderr, "BTstack: Capability discovery complete (SBC=%d, AAC=%d, SSC=%d)\n",
                 remote_caps_.sbc, remote_caps_.aac, remote_caps_.ssc);
@@ -2363,7 +2395,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                                                  a2dp_subevent_streaming_can_send_media_packet_now_get_local_seid(packet))) break;
         media_can_send_pending_ = false;
         if (!streaming_.load() || !a2dp_cid_) break;
-        /* Dequeue one media packet, then send it OUTSIDE the lock
+        /* Peek one media packet, then send it OUTSIDE the lock
          * so send_mutex isn't held during the L2CAP write (which can
          * block the WASAPI thread trying to enqueue in send_media). */
         {
@@ -2373,19 +2405,17 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             static DWORD diag_last = 0;
             diag_can_send++;
             MediaPacket pkt;
-            const bool ldac_mode = selected_codec_ == AudioCodec::LDAC;
+            const bool raw = aptx::raw(selected_codec_);
             bool drop_head = false;
+            bool failed = false;
+            bool retry = false;
             bool have_packet = false;
             {
                 std::lock_guard<std::mutex> lock(send_mutex_);
-                if (ldac_mode) discard_expired_ldac_packets();
-                if (media_queue_count_.load() > 0) {
+                const auto requested = media_queue_tail_;
+                discard_expired_media(media_now_us());
+                if (media_queue_count_.load() && requested == media_queue_tail_ && !media_queue_[media_queue_tail_].new_segment) {
                     pkt = media_queue_[media_queue_tail_];
-                    if (!ldac_mode) {
-                        media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
-                        media_queue_count_.fetch_sub(1);
-                        update_media_queue_stats();
-                    }
                     have_packet = true;
                 }
             }
@@ -2408,38 +2438,34 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 int max_payload = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
                 if (max_payload > 0 && pkt.size <= (uint32_t)max_payload) {
                     uint8_t status;
-                    if (ldac_mode) {
-                        std::array<uint8_t, ldac::rtp_bytes + sizeof(MediaPacket::data)> wire;
-                        ldac::rtp(wire.data(), ldac_sequence_, pkt.timestamp);
-                        memcpy(wire.data() + ldac::rtp_bytes, pkt.data, pkt.size);
+                    if (raw) {
+                        status = avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, pkt.data, static_cast<uint16_t>(pkt.size));
+                    } else {
+                        std::array<uint8_t, codec_policy::rtp_header_bytes + sizeof(MediaPacket::data)> wire;
+                        const uint32_t ssrc = selected_codec_ == AudioCodec::AptxAdaptive ? 0xa3 : 0x11223344;
+                        audio_timing::media_rtp_header(wire.data(), media_sequence_, pkt.timestamp, pkt.marker, ssrc);
+                        memcpy(wire.data() + codec_policy::rtp_header_bytes, pkt.data, pkt.size);
                         status = avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, wire.data(),
-                                                                       static_cast<uint16_t>(ldac::rtp_bytes + pkt.size));
-                    } else if (selected_codec_ == AudioCodec::AptxAdaptive && pkt.size == adaptive::payload) {
-                        std::array<uint8_t, adaptive::header + adaptive::payload> wire;
-                        adaptive::rtp(wire.data(), adaptive_sequence_++, pkt.timestamp);
-                        memcpy(wire.data() + adaptive::header, pkt.data, pkt.size);
-                        status = avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, wire.data(), wire.size());
-                    } else
-                        status = aptx::raw(selected_codec_)
-                                     ? avdtp_source_stream_send_media_packet(a2dp_cid_, local_seid_, pkt.data, static_cast<uint16_t>(pkt.size))
-                                     : a2dp_source_stream_send_media_payload_rtp(
-                                           a2dp_cid_, local_seid_, static_cast<uint8_t>(pkt.marker),
-                                           pkt.timestamp,
-                                           pkt.data, (uint16_t)pkt.size);
-                    if (ldac_mode && status == BTSTACK_ACL_BUFFERS_FULL) {
+                                                                       static_cast<uint16_t>(codec_policy::rtp_header_bytes + pkt.size));
+                    }
+                    if (status == BTSTACK_ACL_BUFFERS_FULL) {
+                        retry = true;
                         media_credit_retries_.fetch_add(1);
                     } else if (status != ERROR_CODE_SUCCESS) {
-                        drop_head = ldac_mode;
+                        failed = drop_head = true;
                         link_send_errors_.fetch_add(1);
                         send_failure_count_.fetch_add(1);
                         diag_tx_err++;
                     } else {
-                        if (ldac_mode) ++ldac_sequence_;
-                        drop_head = ldac_mode;
-                        const bool frame_count = ldac_mode || selected_codec_ == AudioCodec::SBC || selected_codec_ == AudioCodec::SbcXq;
+                        if (!raw) ++media_sequence_;
+                        aac_partial_unit_ = selected_codec_ == AudioCodec::AAC && !pkt.marker;
+                        drop_head = true;
+                        const bool frame_count = selected_codec_ == AudioCodec::LDAC ||
+                                                 selected_codec_ == AudioCodec::SBC || selected_codec_ == AudioCodec::SbcXq;
                         sent_payload_bytes_.fetch_add(pkt.size - static_cast<unsigned>(frame_count));
                         sent_packets_.fetch_add(1);
-                        const auto previous = sent_rtp_bytes_.fetch_add(pkt.size + (aptx::raw(selected_codec_) ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
+                        if (!aac_partial_unit_) sent_samples_.fetch_add(pkt.samples, std::memory_order_relaxed);
+                        const auto previous = sent_rtp_bytes_.fetch_add(pkt.size + (raw ? 0 : codec_policy::rtp_header_bytes), std::memory_order_relaxed);
                         if (!previous) {
                             const auto tick = GetTickCount64();
                             first_media_tick_.store(tick);
@@ -2451,7 +2477,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         diag_tx_ok++;
                     }
                 } else {
-                    drop_head = ldac_mode;
+                    failed = drop_head = true;
                     link_send_errors_.fetch_add(1);
                     send_failure_count_.fetch_add(1);
                     diag_tx_err++;
@@ -2460,8 +2486,14 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             if (drop_head) {
                 std::lock_guard<std::mutex> lock(send_mutex_);
                 if (media_queue_count_.load()) {
-                    media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
-                    media_queue_count_.fetch_sub(1);
+                    pop_media_packet();
+                    if (failed && selected_codec_ == AudioCodec::AAC) {
+                        aac_partial_unit_ = false;
+                        while (media_queue_count_.load() && media_queue_[media_queue_tail_].timestamp == pkt.timestamp) {
+                            pop_media_packet();
+                            media_expired_packets_.fetch_add(1);
+                        }
+                    }
                     update_media_queue_stats();
                 }
             }
@@ -2479,7 +2511,13 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             }
             /* Chain next CAN_SEND_NOW if queue still has data.
              * If empty, send_media() will trigger when new data arrives. */
-            request_media_when_due();
+            if (retry) {
+                // A credit may be consumed by signaling before this write.
+                // Defer re-arming so a synchronous CAN_SEND_NOW cannot recurse.
+                schedule_media_timer(1000);
+            } else {
+                request_media_when_due();
+            }
         }
         break;
 
@@ -2806,14 +2844,13 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     self.drive_profile_connection();
     const auto media_wait = GetTickCount64() - self.media_can_send_requested_at_;
     if (self.streaming_.load() && self.media_queue_count_.load() && self.media_can_send_pending_ &&
-        ((self.selected_codec_ == AudioCodec::LDAC && audio_timing::media_credit_wait_expired(media_wait)) ||
-         (self.selected_codec_ == AudioCodec::AAC && media_wait >= 300))) {
+        media_wait >= 100) {
         const auto *link = hci_connection_for_bd_addr_and_type(self.remote_addr_be_, BD_ADDR_TYPE_ACL);
         const auto credits = link ? hci_number_free_acl_slots_for_handle(link->con_handle) : 0;
-        if (self.selected_codec_ == AudioCodec::LDAC || !self.sent_rtp_bytes_.load())
-            self.log_negotiation("%s awaiting CAN_SEND_NOW: queued=%d/%u ms MTU=%u ACL credits=%d completed=%llu\n",
-                                 self.selected_codec_ == AudioCodec::LDAC ? "LDAC" : "AAC", self.media_queue_count_.load(),
-                                 self.media_queue_ms_.load(), self.get_media_mtu(), credits,
+        if (!credits || media_wait >= 200 || !self.sent_rtp_bytes_.load())
+            self.log_negotiation("Media awaiting CAN_SEND_NOW: codec=%u wait=%llu ms queued=%d/%u ms MTU=%u ACL credits=%d completed=%llu\n",
+                                 static_cast<unsigned>(self.selected_codec_), static_cast<unsigned long long>(media_wait),
+                                 self.media_queue_count_.load(), self.media_queue_ms_.load(), self.get_media_mtu(), credits,
                                  static_cast<unsigned long long>(self.media_acl_completed_.load()));
         // This is a level request in BTstack. Re-arm the same endpoint,
         // without dequeuing media or bypassing L2CAP's credit check.
