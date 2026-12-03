@@ -96,6 +96,11 @@ public:
         double error_rate = 0.0; /* send failures / total sends (0..1) */
         double loss_rate = 0.0;  /* ring overflow drops / captured (0..1) */
         double rtp_kbps = 0.0;
+        double payload_kbps = 0.0;
+        uint64_t sent_packets = 0;
+        uint64_t credit_retries = 0, acl_completed = 0;
+        uint64_t recent_queue_drops = 0, recent_stalls = 0;
+        uint32_t queue_ms = 0, peak_queue_depth = 0;
         uint32_t bitrate_kbps = 0; /* current effective bitrate */
         uint32_t applied_buffer_ms = 0;
         int applied_ldac_request = -1;
@@ -130,6 +135,11 @@ public:
         bool ssc = false;
         uint8_t ldac_rates = 0;
         uint8_t extra_codecs = 0;
+        uint32_t rate_bits = 0;
+        bool adaptive_advertised = false;
+        unsigned rate_options(int codec_index) const {
+            return codec_index >= 0 && codec_index < 14 ? (rate_bits >> (2 * codec_index)) & 3u : 0;
+        }
         uint8_t supported_ssc_modes = 0;
         bool ssc_uhq = false; /* SSC UHQ2 / 96 kHz capability bit */
         uint8_t ssc_cap = 0;  /* raw SSC capability octet */
@@ -278,9 +288,10 @@ private:
     /* ---- Headset capabilities (bit 0 = known, 1 = SBC, 2 = AAC,
      * 3 = SSC, 4 = SSC UHQ2/96 kHz). Written on the worker thread right
      * after A2DP discovery, read from the UI thread. */
+    std::atomic<uint32_t> device_rate_bits_{0};
     std::atomic<uint32_t> device_caps_bits_{0};
     std::atomic<uint8_t> device_ssc_cap_{0};
-    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0);
+    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0, uint32_t rate_bits = 0, bool adaptive_advertised = false);
 
     /* ---- Callbacks ---- */
     StateCallback state_cb_;

@@ -70,6 +70,18 @@ inline double frame_ms(uint32_t samples, uint32_t rate) {
     return rate ? 1000.0 * samples / rate : 0.0;
 }
 
+inline uint32_t queue_span_ms(uint32_t newest, uint32_t oldest, uint32_t rate) {
+    return rate ? static_cast<uint32_t>(static_cast<uint64_t>(newest - oldest) * 1000 / rate) : 0;
+}
+
+inline bool ldac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, uint32_t buffer_ms) {
+    return queue_span_ms(newest, oldest, rate) >= buffer_ms + 40;
+}
+
+inline bool media_credit_wait_expired(uint64_t waited_ms) {
+    return waited_ms >= 100;
+}
+
 // Clock from RTP sample counts, retaining fractional milliseconds over time.
 inline bool aac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, uint32_t buffer_ms) {
     return rate && static_cast<uint64_t>(newest - oldest) * 1000 >=

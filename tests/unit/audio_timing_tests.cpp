@@ -158,3 +158,16 @@ TEST_CASE("AAC boundary quantizes signed Q31 without wrapping peaks") {
     CHECK(audio_timing::quantize_s16(-32768) == -1);
     CHECK(audio_timing::quantize_s16(65536 * 1200) == 1200);
 }
+
+TEST_CASE("LDAC queue is measured in samples and recovers a late send without moving the clock") {
+    CHECK_FALSE(audio_timing::ldac_backlog_full(3839, 0, 48000, 40));
+    CHECK(audio_timing::ldac_backlog_full(3840, 0, 48000, 40));
+    CHECK(audio_timing::queue_span_ms(3830, UINT32_MAX - 9, 48000) == 80);
+    CHECK_FALSE(audio_timing::media_credit_wait_expired(99));
+    CHECK(audio_timing::media_credit_wait_expired(100));
+    audio_timing::MediaClock clock;
+    CHECK(clock.due(0, 48000, 100, 40, false) == 140);
+    CHECK(clock.due(256, 48000, 250, 40, false) == 145);
+    CHECK(clock.due(512, 48000, 251, 40, false) == 150);
+    CHECK(clock.stalls() == 1);
+}

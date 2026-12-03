@@ -94,7 +94,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uint32_t appliedBufferMs_ = 0;
         bool applyingBufferPreset_ = false;
         bool applyingAudioSettings_ = false;
-        void StartStream(const std::string& mac, const std::string& name,
+        bool StartStream(const std::string& mac, const std::string& name,
                          const std::string& logText);
         void StopStream();
         void SetStreamingUi(bool streaming);
@@ -168,6 +168,7 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget RestoreAudioSettings(ConnectionProfile profile);
         Microsoft::UI::Dispatching::DispatcherQueueTimer audioSettingsTimer_{nullptr};
         ConnectionProfile startingProfile_;
+        std::string audioApplyFailure_;
         ConnectionProfile workingProfile_;
         void LoadDeviceAudio(const std::string& address);
         void SaveDeviceAudio();

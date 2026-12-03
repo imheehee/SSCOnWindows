@@ -2,6 +2,7 @@
 #pragma once
 #include "audio_encoder.h"
 #include <cstddef>
+#include <cstring>
 
 namespace aptx {
 struct WireCodec {
@@ -35,6 +36,26 @@ struct Endpoint {
     uint8_t rates;
     uint8_t ll_extra[10]{};
 };
+inline bool parse_endpoint(uint8_t seid, const uint8_t *data, size_t size, Endpoint &endpoint) {
+    if (size < 7 || !(data[6] & 2) || !(data[6] & 0x30)) return false;
+    const uint32_t vendor = data[0] | (uint32_t(data[1]) << 8) | (uint32_t(data[2]) << 16) | (uint32_t(data[3]) << 24);
+    const uint16_t codec = static_cast<uint16_t>(data[4] | (data[5] << 8));
+    for (const auto &wire : codecs) {
+        if ((vendor != wire.vendor && !(wire.kind == AudioCodec::AptxLl && vendor == 0xd7)) ||
+            codec != wire.codec || size < wire.length) continue;
+        endpoint = {wire, seid, data[6]};
+        endpoint.wire.vendor = vendor;
+        if (wire.kind == AudioCodec::AptxLl && (data[7] & 2)) {
+            if (size < 17) return false;
+            endpoint.wire.length = 17;
+            std::memcpy(endpoint.ll_extra, data + 7, 10);
+            endpoint.ll_extra[0] &= 2;
+        }
+        return true;
+    }
+    return false;
+}
+
 } // namespace aptx
 
 struct aptx_context;

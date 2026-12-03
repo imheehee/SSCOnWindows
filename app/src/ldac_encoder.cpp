@@ -40,8 +40,7 @@ bool LdacEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint3
     std::array<uint8_t, samples * 3> packed{};
     if (pcm24_) {
         // The shared PCM pipeline produces little-endian signed 32-bit PCM.
-        for (unsigned i = 0; i < samples; ++i)
-            for (unsigned b = 0; b < 3; ++b) packed[3 * i + b] = pcm[4 * i + b + 1];
+        ldac::pack_pcm24(pcm, packed.data(), samples);
         pcm = packed.data();
     }
     int used = 0, written = 0, count = 0;

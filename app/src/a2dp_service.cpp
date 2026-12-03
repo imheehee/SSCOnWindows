@@ -316,7 +316,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     bool pcm_gap_reported = false;
     unsigned initial_frames = 0;
     uint64_t telemetry_bucket = 0;
-    uint64_t previous_rtp_bytes = 0, previous_rtp_tick = GetTickCount64();
+    uint64_t previous_rtp_bytes = 0, previous_payload_bytes = 0, previous_rtp_tick = GetTickCount64();
+    uint64_t previous_queue_drops = 0, previous_stalls = 0, previous_send_errors = 0, previous_sent_packets = 0;
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
     int ldac_quality = -1;
@@ -360,10 +361,21 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.acl_credit_waits = transport->acl_credit_waits();
             const auto tick = GetTickCount64();
             const auto sent_bytes = transport->sent_rtp_bytes();
-            if (tick > previous_rtp_tick && sent_bytes >= previous_rtp_bytes)
-                st.rtp_kbps = 8.0 * (sent_bytes - previous_rtp_bytes) / (tick - previous_rtp_tick);
+            const auto media = transport->media_stats();
+            if (tick > previous_rtp_tick) {
+                if (sent_bytes >= previous_rtp_bytes)
+                    st.rtp_kbps = 8.0 * (sent_bytes - previous_rtp_bytes) / (tick - previous_rtp_tick);
+                if (media.payload_bytes >= previous_payload_bytes)
+                    st.payload_kbps = 8.0 * (media.payload_bytes - previous_payload_bytes) / (tick - previous_rtp_tick);
+            }
             previous_rtp_tick = tick;
             previous_rtp_bytes = sent_bytes;
+            previous_payload_bytes = media.payload_bytes;
+            st.sent_packets = media.sent_packets;
+            st.credit_retries = media.credit_retries;
+            st.acl_completed = media.acl_completed;
+            st.queue_ms = media.queue_ms;
+            st.peak_queue_depth = media.peak_depth;
             st.queue_depth = transport->get_queue_depth();
             st.total_sends = g_ctx.stats_total_sends.load(std::memory_order_relaxed);
             st.send_fails = transport->link_send_errors();
@@ -375,7 +387,17 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.encoder_errors = encode_errors;
             st.pcm_gaps = pcm_gaps;
             st.queue_rejections = g_ctx.stats_send_fails.load(std::memory_order_relaxed);
-            if (st.total_sends) st.error_rate = double(st.send_fails) / std::max(st.total_sends, st.send_fails);
+            const auto delta = [](uint64_t current, uint64_t &previous) {
+                const auto elapsed = current >= previous ? current - previous : current;
+                previous = current;
+                return elapsed;
+            };
+            st.recent_queue_drops = delta(st.queue_rejections, previous_queue_drops);
+            st.recent_stalls = delta(st.playout_stalls, previous_stalls);
+            const auto current_errors = delta(st.send_fails, previous_send_errors);
+            const auto current_sent = delta(st.sent_packets, previous_sent_packets);
+            if (current_sent + current_errors)
+                st.error_rate = double(current_errors) / (current_sent + current_errors);
             if (captured + dropped) st.loss_rate = double(dropped) / (captured + dropped);
             publish_stats(st);
             if (write_telemetry) {
@@ -800,13 +822,15 @@ A2dpService::~A2dpService() {
 }
 
 void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
-                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs) {
+                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs, uint32_t rate_bits, bool adaptive_advertised) {
+    device_rate_bits_.store(rate_bits, std::memory_order_relaxed);
     device_ssc_cap_.store(ssc_cap, std::memory_order_relaxed);
     uint32_t bits = 1u;
     if (sbc) bits |= (1u << 1);
     if (aac) bits |= (1u << 2);
     if (ssc) bits |= (1u << 3);
     if (ssc_uhq) bits |= (1u << 4);
+    if (adaptive_advertised) bits |= (1u << 5);
     bits |= static_cast<uint32_t>(supported_modes) << 8;
     bits |= static_cast<uint32_t>(ldac_rates) << 16;
     bits |= static_cast<uint32_t>(extra_codecs) << 24;
@@ -818,6 +842,8 @@ A2dpService::DeviceCaps A2dpService::get_device_caps() const {
     DeviceCaps c;
     c.supported_ssc_modes = static_cast<uint8_t>(bits >> 8);
     c.known = (bits & 1u) != 0;
+    c.adaptive_advertised = (bits & (1u << 5)) != 0;
+    c.rate_bits = device_rate_bits_.load(std::memory_order_relaxed);
     c.sbc = (bits & (1u << 1)) != 0;
     c.aac = (bits & (1u << 2)) != 0;
     c.ssc = (bits & (1u << 3)) != 0;
@@ -1583,8 +1609,19 @@ void A2dpService::streaming_thread_func_inner() {
     for (unsigned i = 0; i < 3; ++i)
         if (transport->compatible_capture_rate(aptx::codecs[i].kind, 0)) extra_codecs |= 2u << i;
     if (transport->compatible_capture_rate(AudioCodec::AptxAdaptive, 0)) extra_codecs |= 0x10;
+    uint32_t rate_bits = 0;
+    const auto record_rates = [&](int index, AudioCodec codec) {
+        if (transport->compatible_capture_rate(codec, 44100)) rate_bits |= 1u << (2 * index);
+        if (transport->compatible_capture_rate(codec, 48000)) rate_bits |= 2u << (2 * index);
+    };
+    record_rates(1, AudioCodec::AAC);
+    record_rates(2, AudioCodec::SBC);
+    record_rates(5, AudioCodec::SbcXq);
+    for (unsigned i = 0; i < 3; ++i) record_rates(6 + i, aptx::codecs[i].kind);
+    record_rates(11, AudioCodec::AptxAdaptive);
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
-                    (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs);
+                    (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs,
+                    rate_bits, raw_caps.adaptive_advertised);
     AudioCodec selected_codec = requested_codec;
 #ifndef AAC_ENCODER_AVAILABLE
     caps.aac = false;
@@ -1605,14 +1642,14 @@ void A2dpService::streaming_thread_func_inner() {
             if ((!buds_profile || mode.rate == 44100) && transport->supports_ssc(mode.rate, mode.mode))
                 candidates.push_back({AudioCodec::SSC, mode.rate, mode.mode});
         }
-        if (caps.ldac) candidates.push_back({AudioCodec::LDAC, transport->compatible_capture_rate(AudioCodec::LDAC, 0), Ssc48Mode::Automatic});
+        if (p.codec == "auto" && caps.ldac) candidates.push_back({AudioCodec::LDAC, transport->compatible_capture_rate(AudioCodec::LDAC, 0), Ssc48Mode::Automatic});
         if (p.codec == "auto") {
             for (const auto codec : {AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
                 if (const auto rate = transport->compatible_capture_rate(codec, 0))
                     candidates.push_back({codec, rate, Ssc48Mode::Automatic});
         }
         for (const auto codec : {AudioCodec::AAC, AudioCodec::SBC}) {
-            if (codec == AudioCodec::AAC ? !caps.aac : !caps.sbc) continue;
+            if (p.codec != "auto" || (codec == AudioCodec::AAC ? !caps.aac : !caps.sbc)) continue;
             const auto preferred = transport->compatible_capture_rate(codec, 48000);
             const auto alternate = transport->compatible_capture_rate(codec, 44100);
             if (preferred) candidates.push_back({codec, preferred, Ssc48Mode::Automatic});
@@ -1643,8 +1680,6 @@ void A2dpService::streaming_thread_func_inner() {
             }
             if (auto_rate) break;
         }
-    } else {
-        if (requested_codec != AudioCodec::SSC) caps.ssc = false;
     }
     const bool invalid_manual = !automatic_rate && requested_codec == AudioCodec::SSC && p.sample_rate != 0 &&
                                 ((buds_profile && p.sample_rate != 44100) || !transport->supports_ssc(p.sample_rate, p.ssc_48_mode));
@@ -1652,7 +1687,8 @@ void A2dpService::streaming_thread_func_inner() {
         transport->log_audio_diagnostic("Manual SSC mode unavailable for this headset; select automatic or an advertised compatible mode");
     if ((automatic_rate && !auto_rate) || invalid_manual ||
         (requested_codec == AudioCodec::LDAC && !caps.ldac) ||
-        (!automatic_rate && !direct_extra_codec && !codec_policy::resolve_codec(requested_codec, caps, &selected_codec))) {
+        (!automatic_rate && !direct_extra_codec && !codec_policy::codec_present(requested_codec, caps))) {
+        transport->log_audio_diagnostic("Codec unavailable: requested=" + p.codec + " rate=" + std::to_string(p.sample_rate));
         notify_state(stop_requested_.load() ? State::Idle : State::Error,
                      L(stop_requested_.load() ? "status.ready" : "error.no_compatible_codec"));
         transport->disconnect();
@@ -1738,8 +1774,9 @@ void A2dpService::streaming_thread_func_inner() {
      * WASAPI only captures at 48 kHz.  The encode thread will apply 2x SRC.
      * A device without the UHQ2 (0x02) capability bit cannot decode 96 kHz
      * (silence), so fall back to 48 kHz (shared policy, codec_policy.h). */
-    if (selected_codec == AudioCodec::LDAC && sr != preferred_sr) {
-        transport->log_audio_diagnostic("LDAC: WASAPI did not supply the negotiated PCM rate");
+    if (sr != preferred_sr) {
+        transport->log_audio_diagnostic("WASAPI capture rate differs from the required rate: " +
+                                        std::to_string(sr) + " / " + std::to_string(preferred_sr));
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
         return;
@@ -1769,6 +1806,8 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Configure codec — use encode_sr so the remote side negotiates UHQ caps */
     if (!auto_rate && !transport->configure_codec(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), quality, p.ssc_48_mode)) {
+        transport->log_audio_diagnostic("Manual AVDTP configuration rejected or timed out: codec=" + p.codec +
+                                        " rate=" + std::to_string(encode_sr));
         notify_state(State::Error, L("error.codec_configure"));
         transport->disconnect();
         return;
@@ -1888,6 +1927,12 @@ void A2dpService::streaming_thread_func_inner() {
                                             ? (encode_sr == 96000 ? "SSC UHQ" : ((transport->ssc_config() & codec_policy::SSC_HIFI) && encode_sr == 48000) ? "SSC HiFi"
                                                                                                                                                            : "SSC")
                                             : codec_name_for(selected_codec);
+    transport->log_audio_diagnostic("Audio format: requested=" + std::to_string(p.sample_rate) +
+                                    " mix=" + std::to_string(wasapi_capture.get_mix_sample_rate()) +
+                                    " capture=" + std::to_string(sr) + " encoder=" + std::to_string(encode_sr) +
+                                    " AVDTP=" + std::to_string(transport->negotiated_rate()) +
+                                    " PCM container=" + std::to_string(sample_bytes * 8) +
+                                    " requested bits=" + std::to_string(p.bit_depth));
     const StreamInfo stream_info{negotiated_codec_name,
                                  encoder->get_bitrate_kbps(), encode_sr, use_ch,
                                  wasapi_capture.get_sample_rate(),

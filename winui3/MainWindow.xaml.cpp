@@ -1128,7 +1128,7 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.device_name = selectedDevice_.name;
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
-        profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.bitrate_kbps = selectedCodecIndex_ == 0 ? static_cast<uint32_t>(selectedBitrateKbps_) : 0;
         profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
         profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
@@ -1194,7 +1194,7 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
-        profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.bitrate_kbps = selectedCodecIndex_ == 0 ? static_cast<uint32_t>(selectedBitrateKbps_) : 0;
         profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
         profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
@@ -1279,6 +1279,19 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         const bool fixed = selectedCodecIndex_ >= 5 && selectedCodecIndex_ <= 8 || selectedCodecIndex_ == 11;
         quality.IsEnabled(!fixed);
+        if (auto bitrate = BitrateValueText()) {
+            if (ldac) {
+                bitrate.Text(selectedQualityIndex_ == 3 ? hstring(UiText(L"Adaptive", L"가변")) :
+                    ldacBase ? AToW(std::to_string(ldacBase * (3 - std::clamp(selectedQualityIndex_, 0, 2))) + " kbps") :
+                    hstring(UiText(L"Depends on negotiated rate", L"협상 주파수에 따라 결정")));
+            } else if (selectedCodecIndex_ != 0) {
+                bitrate.Text(fixed ? UiText(L"Fixed by codec", L"코덱 규격으로 고정") :
+                                    UiText(L"Set by quality and negotiation", L"음질 및 협상으로 결정"));
+            } else {
+                bitrate.Text(selectedBitrateKbps_ ? AToW(std::to_string(selectedBitrateKbps_) + " kbps") :
+                                                    hstring(UiText(L"Auto", L"자동")));
+            }
+        }
         if (!fixed)
             ToolTipService::SetToolTip(quality, box_value(UiText(L"Encoder target; device limits are applied during negotiation.",
                                                                  L"인코더 목표값입니다. 협상 시 기기 한도가 적용됩니다.")));
@@ -1307,6 +1320,9 @@ namespace winrt::A2DPWBWinUI::implementation
             BitrateSlider().IsEnabled(selectedCodecIndex_ == 0 && settings_.ssc_bitrate_mode == 3);
             UpdateBitDepthForCodec();
             UpdateDeviceCaps();
+            if (!loadingDeviceAudio_ && selectedRateIndex_ > 0 &&
+                !RateCombo().Items().GetAt(selectedRateIndex_).as<ComboBoxItem>().IsEnabled())
+                RateCombo().SelectedIndex(0);
             MarkAudioSettingsChanged();
         }
     }
@@ -1316,7 +1332,8 @@ namespace winrt::A2DPWBWinUI::implementation
         const int row = QualityCombo().SelectedIndex();
         if (row < 0 || row >= static_cast<int>(qualityRows.size())) return;
         selectedQualityIndex_ = qualityRows[row];
-        if (uiReady_ && activeLdac_ && selectedCodecIndex_ == 3 && !pendingAudioSettings_ && !applyingAudioSettings_) {
+        if (uiReady_ && !loadingDeviceAudio_) UpdateQualityLabels();
+        if (uiReady_ && !loadingDeviceAudio_ && activeLdac_ && selectedCodecIndex_ == 3 && !pendingAudioSettings_ && !applyingAudioSettings_) {
             service_->set_ldac_quality(selectedQualityIndex_);
             ldacQualityPending_ = true;
             ReconnectSettingsText().Text(UiText(L"Waiting for LDAC encoder output…", L"LDAC 품질 적용 확인 중…"));
@@ -1636,11 +1653,11 @@ namespace winrt::A2DPWBWinUI::implementation
         service_->stop_streaming();
     }
 
-    void MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText)
+    bool MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText)
     {
         if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || isStreaming_) {
             if (isStreaming_) AppendLog(LogTag::Warn, "Disconnect first.");
-            return;
+            return false;
         }
 
         ConnectionProfile profile{};
@@ -1648,7 +1665,7 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.device_name = name;
         profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
         profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
-        profile.bitrate_kbps = static_cast<uint32_t>(selectedBitrateKbps_);
+        profile.bitrate_kbps = selectedCodecIndex_ == 0 ? static_cast<uint32_t>(selectedBitrateKbps_) : 0;
         profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
         profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
         profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
@@ -1670,7 +1687,9 @@ namespace winrt::A2DPWBWinUI::implementation
         if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
+            return false;
         }
+        return true;
     }
 
     void MainWindow::OnReconnectLastClick(IInspectable const&, RoutedEventArgs const&)
@@ -2814,16 +2833,17 @@ namespace winrt::A2DPWBWinUI::implementation
                 ldacQualityPending_ = false;
                 ReconnectSettingsText().Text(UiText(L"LDAC quality applied live.", L"LDAC 품질을 실시간 적용했습니다."));
             }
-            BitrateValueText().Text(target ? AToW(std::to_string(target) + " kbps") : hstring(UiText(L"Adaptive", L"가변")));
+            // The target label is updated from the selected codec and rate.
         }
         if (stats.applied_buffer_ms && stats.applied_buffer_ms != appliedBufferMs_) {
             appliedBufferMs_ = stats.applied_buffer_ms;
             UpdateBufferState();
         }
-        char applied_rate[160];
+        char applied_rate[240];
         snprintf(applied_rate, sizeof(applied_rate),
-                 UiText("Encoder %u kbps · sent RTP %.1f kbps", "인코더 %u kbps · RTP 전송 %.1f kbps"),
-                 stats.bitrate_kbps, stats.rtp_kbps);
+                 UiText("Encoder %u kbps · codec payload %.1f kbps · transport %.1f kbps",
+                        "인코더 %u kbps · 코덱 페이로드 %.1f kbps · 전송 %.1f kbps"),
+                 stats.bitrate_kbps, stats.payload_kbps, stats.rtp_kbps);
         BitrateText().Text(AToW(applied_rate));
         char buf[128];
         snprintf(buf, sizeof(buf), UiText("250 ms mean: %.2f ms", "250ms 평균: %.2f ms"), stats.latency_ms);
@@ -2840,8 +2860,9 @@ namespace winrt::A2DPWBWinUI::implementation
         ErrorRateText().Text(AToW(buf));
         snprintf(buf, sizeof(buf), UiText("Loss Rate: %.2f%%", "손실률: %.2f%%"), stats.loss_rate * 100.0);
         LossRateText().Text(AToW(buf));
-        snprintf(buf, sizeof(buf), UiText("Queue: %u  (sends=%llu fails=%llu)", "대기열: %u (전송=%llu 실패=%llu)"), stats.queue_depth,
-                 (unsigned long long)stats.total_sends, (unsigned long long)stats.send_fails);
+        snprintf(buf, sizeof(buf), UiText("Encoded queue %u packets / %u ms · peak %u · sent %llu",
+                                           "인코딩 대기열 %u패킷 / %ums · 최대 %u · 전송 %llu"), stats.queue_depth,
+                 stats.queue_ms, stats.peak_queue_depth, (unsigned long long)stats.sent_packets);
         QueueText().Text(AToW(buf));
 
         /* Severity highlighting, mirroring the CLI health rows (warn latency > 15 ms,
@@ -2864,11 +2885,11 @@ namespace winrt::A2DPWBWinUI::implementation
         const char* verdict = UiText("Good", "양호");
         LogTag tone = LogTag::Ok;
         if ((stats.frame_budget_ms > 0 && stats.encode_mean_ms > stats.frame_budget_ms) || stats.error_rate >= 0.05 ||
-            stats.loss_rate >= 0.02 || stats.queue_depth >= 32) {
+            stats.queue_ms >= appliedBufferMs_ + 40u || stats.recent_queue_drops > 1) {
             verdict = UiText("Poor", "불량");
             tone = LogTag::Error;
         } else if (stats.latency_ms > 10.0 || stats.error_rate >= 0.01 ||
-                   stats.loss_rate >= 0.005 || stats.queue_depth >= 8 || stats.queue_rejections || stats.playout_stalls) {
+                   stats.queue_ms > appliedBufferMs_ + 10u || stats.recent_queue_drops || stats.recent_stalls) {
             verdict = UiText("Fair", "보통");
             tone = LogTag::Warn;
         }
@@ -2885,11 +2906,11 @@ namespace winrt::A2DPWBWinUI::implementation
             why_add(UiText("send errors", "전송 오류"));
         if (stats.loss_rate >= 0.005)
             why_add(UiText("audio dropped", "오디오 프레임 손실"));
-        if (stats.queue_rejections)
-            why_add(UiText("queue rejected packets in this session", "이번 연결에서 대기열 거부 발생"));
-        if (stats.playout_stalls)
-            why_add(UiText("playout timing stalled in this session", "이번 연결에서 전송 타이밍 지연 발생"));
-        if (stats.queue_depth >= 8)
+        if (stats.recent_queue_drops)
+            why_add(UiText("encoded packets dropped in this interval", "최근 구간 인코딩 패킷 폐기"));
+        if (stats.recent_stalls)
+            why_add(UiText("playout timing stalled in this interval", "최근 구간 전송 타이밍 지연"));
+        if (stats.queue_ms > appliedBufferMs_ + 10u)
             why_add(UiText("encoded packets accumulating", "인코딩된 패킷이 대기열에 쌓입니다"));
         health += why.empty() ? UiText("No dropped frames or send errors", "프레임 손실과 전송 오류가 없습니다") : why;
         StreamHealthText().Text(AToW(health));
@@ -2906,13 +2927,14 @@ namespace winrt::A2DPWBWinUI::implementation
 
         UpdateDeviceCaps();
 
-        char counters[320];
+        char counters[480];
         snprintf(counters, sizeof(counters), UiText(
-            "Dropped PCM frames %llu · send errors %llu · queue rejections %llu · playout delays %llu · PCM gaps %llu · encoder errors %llu",
-            "PCM 손실 %llu프레임 · 전송 오류 %llu회 · 대기열 거부 %llu회 · 전송 지연 %llu회 · PCM 공급 중단 %llu회 · 인코더 오류 %llu회"),
+            "Total · PCM drops %llu · send errors %llu · encoded packet drops %llu · ACL wait/retry %llu/%llu · HCI completed %llu · playout stalls %llu · PCM gaps %llu · encoder errors %llu",
+            "누적 · PCM 손실 %llu · 전송 오류 %llu · 인코딩 패킷 폐기 %llu · ACL 대기/재시도 %llu/%llu · HCI 완료 %llu · 전송 지연 %llu · PCM 공급 중단 %llu · 인코더 오류 %llu"),
             (unsigned long long)stats.dropped_frames, (unsigned long long)stats.send_fails,
-            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.playout_stalls,
-            (unsigned long long)stats.pcm_gaps, (unsigned long long)stats.encoder_errors);
+            (unsigned long long)stats.queue_rejections, (unsigned long long)stats.acl_credit_waits,
+            (unsigned long long)stats.credit_retries, (unsigned long long)stats.acl_completed,
+            (unsigned long long)stats.playout_stalls, (unsigned long long)stats.pcm_gaps, (unsigned long long)stats.encoder_errors);
         TransportCountersText().Text(AToW(counters));
         UpdateSparkline();
     }
@@ -2980,7 +3002,8 @@ namespace winrt::A2DPWBWinUI::implementation
             const uint8_t ldacFlag = index == 1 ? 4 : index == 2 ? 32 : index == 3 ? 16 : index == 5 ? 8 : 0;
             const bool enabled = ldac_options ? ldacFlag && (!caps.known || (caps.ldac_rates & ldacFlag)) :
                                  ssc_options ? index <= 4 && (!caps.known || (caps.supported_ssc_modes & flag)) :
-                                 index == 2 || index == 3;
+                                 (index == 2 || index == 3) &&
+                                 (!caps.known || (caps.rate_options(selectedCodecIndex_) & (index == 2 ? 1u : 2u)));
             RateCombo().Items().GetAt(index).as<ComboBoxItem>().IsEnabled(enabled);
         }
         if (!caps.known) {
@@ -2997,6 +3020,12 @@ namespace winrt::A2DPWBWinUI::implementation
         if (caps.aac) add("AAC");
         if (caps.ssc) add("SSC");
         if (caps.ldac_rates) add("LDAC");
+        if (caps.extra_codecs & 1) add("SBC XQ");
+        if (caps.extra_codecs & 2) add("aptX");
+        if (caps.extra_codecs & 4) add("aptX HD");
+        if (caps.extra_codecs & 8) add("aptX Low Latency");
+        if (caps.adaptive_advertised) add(AdaptiveEncoder::available() && (caps.extra_codecs & 0x10)
+            ? "aptX Adaptive" : UiText("aptX Adaptive (local mode unavailable)", "aptX Adaptive (로컬 사용 불가)"));
         if (list.empty()) list = "none advertised";
         std::string text = "Codecs: " + list;
         if (caps.ssc) {
@@ -3172,9 +3201,13 @@ namespace winrt::A2DPWBWinUI::implementation
                 audioApplyTick_ = 0;
             }
             if (pendingAudioSettings_ || restoringAudioSettings_) {
-                ReconnectSettingsText().Text(restoringAudioSettings_
-                    ? UiText(L"Previous working settings restored.", L"이전 정상 설정을 복구했습니다.")
-                    : UiText(L"Audio settings applied.", L"오디오 설정 적용 완료."));
+                if (restoringAudioSettings_) {
+                    LoadDeviceAudio(startingProfile_.device_address);
+                    ReconnectSettingsText().Text(std::wstring(UiText(L"Previous settings restored · ", L"이전 설정 복구 · ")) +
+                                                std::wstring(AToW(audioApplyFailure_)));
+                } else {
+                    ReconnectSettingsText().Text(UiText(L"Audio settings applied.", L"오디오 설정 적용 완료."));
+                }
                 service_->end_audio_reconfiguration();
                 const bool reapply = audioSettingsChangedDuringApply_ && !restoringAudioSettings_;
                 pendingAudioSettings_ = false;
@@ -3184,6 +3217,7 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         } else if (state == A2dpService::State::Error && pendingAudioSettings_) {
             pendingAudioSettings_ = false;
+            audioApplyFailure_ = text;
             ReconnectSettingsText().Text(UiText(L"Settings failed. Restoring the previous session…", L"설정 적용 실패. 이전 세션을 복구하는 중…"));
             RestoreAudioSettings(workingProfile_);
         } else if (state == A2dpService::State::Error && restoringAudioSettings_ && !applyingAudioSettings_) {
@@ -3358,8 +3392,9 @@ namespace winrt::A2DPWBWinUI::implementation
         SetStreamingUi(false);
         audioSettingsChangedDuringApply_ = false; // StartStream reads the latest values.
         pendingAudioSettings_ = true;
-        StartStream(mac, name, UiText("Apply audio settings", "오디오 설정 적용"));
-        if (!isStreaming_) {
+        audioApplyFailure_.clear();
+        if (!StartStream(mac, name, UiText("Apply audio settings", "오디오 설정 적용"))) {
+            audioApplyFailure_ = "stream start rejected";
             pendingAudioSettings_ = false;
             RestoreAudioSettings(workingProfile_);
         }

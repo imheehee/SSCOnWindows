@@ -249,3 +249,26 @@ TEST_CASE("VVT-1 trace uses registered codec IDs and lacks our Adaptive vendor I
     CHECK((ldac_cap[7] & ldac::stereo) != 0);
     CHECK(adaptive::stereo_mode(alt_ll, sizeof(alt_ll)) == 0);
 }
+
+TEST_CASE("VVT-1 vendor capabilities preserve aptX, HD and both extended LL endpoints") {
+    const uint8_t standard[]{0x4f, 0, 0, 0, 1, 0, 0x32};
+    const uint8_t hd[]{0xd7, 0, 0, 0, 0x24, 0, 0x32, 0, 0, 0, 0};
+    const uint8_t ll[]{0x0a, 0, 0, 0, 2, 0, 0x32, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ll_alt[]{0xd7, 0, 0, 0, 2, 0, 0x32, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ldac_cap[]{0x2d, 1, 0, 0, 0xaa, 0, 0x3c, 7};
+    aptx::Endpoint endpoint{};
+    REQUIRE(aptx::parse_endpoint(5, standard, sizeof(standard), endpoint));
+    CHECK(endpoint.wire.kind == AudioCodec::Aptx);
+    CHECK(endpoint.rates & aptx::rate_bit(44100));
+    REQUIRE(aptx::parse_endpoint(7, hd, sizeof(hd), endpoint));
+    CHECK(endpoint.wire.kind == AudioCodec::AptxHd);
+    CHECK(endpoint.rates & aptx::rate_bit(48000));
+    for (const auto *caps : {ll, ll_alt}) {
+        REQUIRE(aptx::parse_endpoint(6, caps, sizeof(ll), endpoint));
+        CHECK(endpoint.wire.kind == AudioCodec::AptxLl);
+        CHECK(endpoint.wire.length == 17);
+        CHECK_FALSE(aptx::parse_endpoint(6, caps, sizeof(ll) - 1, endpoint));
+        CHECK(adaptive::stereo_mode(caps, sizeof(ll)) == 0);
+    }
+    CHECK_FALSE(aptx::parse_endpoint(10, ldac_cap, sizeof(ldac_cap), endpoint));
+}

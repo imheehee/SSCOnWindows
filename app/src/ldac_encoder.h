@@ -12,6 +12,20 @@ inline constexpr uint8_t rates = 0x3c;
 inline constexpr uint16_t rtp_bytes = 12;
 inline constexpr uint16_t min_l2cap_mtu = 679;
 
+// Consistent with the BTstack RTP header on other A2DP codecs.
+inline void rtp(uint8_t *out, uint16_t sequence, uint32_t timestamp) {
+    out[0] = 0x80;
+    out[1] = 0x60;
+    out[2] = static_cast<uint8_t>(sequence >> 8);
+    out[3] = static_cast<uint8_t>(sequence);
+    for (unsigned i = 0; i < 4; ++i)
+        out[4 + i] = static_cast<uint8_t>(timestamp >> (24 - 8 * i));
+    out[8] = 0x11;
+    out[9] = 0x22;
+    out[10] = 0x33;
+    out[11] = 0x44;
+}
+
 constexpr uint8_t rate_bit(uint32_t hz) {
     switch (hz) {
     case 44100:
@@ -35,6 +49,12 @@ constexpr uint32_t rate_for(uint8_t bit) {
 
 constexpr uint32_t frame_samples(uint32_t hz) {
     return hz >= 88200 ? 256 : 128;
+}
+
+inline void pack_pcm24(const uint8_t *pcm32, uint8_t *pcm24, size_t samples) {
+    for (size_t i = 0; i < samples; ++i)
+        for (unsigned b = 0; b < 3; ++b)
+            pcm24[3 * i + b] = pcm32[4 * i + b + 1];
 }
 
 struct Endpoint {

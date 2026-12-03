@@ -58,3 +58,18 @@ TEST_CASE("LDAC rejects ambiguous vendor rates") {
     CHECK(ldac::rate_for(ldac::rates) == 0);
     CHECK(ldac::rate_bit(192000) == 0);
 }
+
+TEST_CASE("LDAC S24 preserves low significant sample bits and uses an explicit RTP timeline") {
+    const uint8_t pcm32[]{0, 0xab, 0x12, 0, 0xff, 0x11, 0x22, 0x80};
+    uint8_t packed[6]{};
+    ldac::pack_pcm24(pcm32, packed, 2);
+    CHECK(packed[0] == 0xab);
+    CHECK(packed[1] == 0x12);
+    CHECK(packed[3] == 0x11);
+    CHECK(packed[5] == 0x80);
+
+    uint8_t rtp[ldac::rtp_bytes]{};
+    ldac::rtp(rtp, 0x1234, 0x89abcdef);
+    const uint8_t expected[]{0x80, 0x60, 0x12, 0x34, 0x89, 0xab, 0xcd, 0xef, 0x11, 0x22, 0x33, 0x44};
+    for (size_t i = 0; i < sizeof(expected); ++i) CHECK(rtp[i] == expected[i]);
+}

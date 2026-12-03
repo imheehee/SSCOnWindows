@@ -283,6 +283,11 @@ public:
     uint64_t sent_rtp_bytes() const {
         return sent_rtp_bytes_.load();
     }
+    struct MediaStats {
+        uint64_t payload_bytes, sent_packets, queue_drops, credit_retries, acl_completed;
+        uint32_t queue_ms, peak_depth;
+    };
+    MediaStats media_stats() const;
     uint32_t link_send_errors() const {
         return link_send_errors_.load();
     }
@@ -299,6 +304,7 @@ public:
         bool ssc = false;
         std::vector<ldac::Endpoint> ldac_seps;
         std::vector<aptx::Endpoint> aptx_seps;
+        bool adaptive_advertised = false;
         std::vector<std::pair<uint8_t, uint8_t>> adaptive_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
@@ -534,7 +540,11 @@ private:
     bool media_timer_pending_ = false;
     bool media_can_send_pending_ = false;
     uint64_t media_can_send_requested_at_ = 0;
-    std::atomic<uint64_t> sent_rtp_bytes_{0};
+    uint16_t ldac_sequence_ = 0;
+    std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0};
+    std::atomic<uint64_t> media_queue_drops_{0}, media_credit_retries_{0}, media_acl_completed_{0};
+    std::atomic<uint32_t> media_queue_ms_{0}, media_peak_depth_{0};
+    void update_media_queue_stats(); // call under send_mutex_
     std::atomic<bool> first_media_sent_{false};
     std::atomic<uint32_t> link_send_errors_{0};
     std::atomic<uint32_t> playout_buffer_ms_{36};
