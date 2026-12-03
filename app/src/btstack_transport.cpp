@@ -352,6 +352,16 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
 
     /* Initialize HCI with WinUSB transport */
     hci_init(hci_transport_usb_instance(), nullptr);
+    hci_set_hardware_error_callback([](uint8_t) {
+        static btstack_context_callback_registration_t power_off{};
+        static bool power_off_pending = false;
+        if (std::exchange(power_off_pending, true)) return;
+        power_off.callback = [](void *) {
+            power_off_pending = false;
+            hci_power_control(HCI_POWER_OFF);
+        };
+        btstack_run_loop_execute_on_main_thread(&power_off);
+    });
 
     /* Realtek chipset initialization — only when a Realtek PID is configured.
      * set_product_id() must be called before init() with the detected PID.
@@ -2262,11 +2272,14 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             const bool busy = remote_sep_busy(remote_seid);
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
-            std::string raw(info_len * 3 + 1, '\0');
-            for (unsigned i = 0; i < info_len; ++i)
-                snprintf(raw.data() + 3 * i, 4, "%02X ", info[i]);
-            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d data=%s\n",
-                            remote_seid, vid, cid, info_len, busy, raw.c_str());
+            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d\n",
+                            remote_seid, vid, cid, info_len, busy);
+            for (unsigned offset = 0; offset < info_len; offset += 32) {
+                char raw[32 * 3 + 1]{};
+                for (unsigned i = 0; i < std::min<unsigned>(32, info_len - offset); ++i)
+                    snprintf(raw + 3 * i, 4, "%02X ", info[offset + i]);
+                log_negotiation("AVDTP vendor data: SEID=%u offset=%u %s\n", remote_seid, offset, raw);
+            }
 
             if (adaptive::advertised(info, info_len)) {
                 remote_caps_.adaptive_advertised = true;
