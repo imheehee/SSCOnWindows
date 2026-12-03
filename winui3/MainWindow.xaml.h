@@ -127,6 +127,7 @@ namespace winrt::A2DPWBWinUI::implementation
         uint32_t activeEncodedRate_ = 0;
         void MarkAudioSettingsChanged();
         int selectedRateIndex_{ 0 };
+        int ldacBitDepthIndex_ = 2;
         int selectedBitDepthIndex_{ 0 };
         int selectedBitrateKbps_{ 0 };
         bool isStreaming_{ false };

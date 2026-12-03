@@ -97,6 +97,7 @@ public:
         double loss_rate = 0.0;  /* ring overflow drops / captured (0..1) */
         double rtp_kbps = 0.0;
         double payload_kbps = 0.0;
+        bool uses_rtp = true;
         uint64_t sent_packets = 0;
         uint64_t credit_retries = 0, acl_completed = 0;
         uint64_t recent_queue_drops = 0, recent_stalls = 0;

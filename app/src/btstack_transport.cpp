@@ -1540,26 +1540,28 @@ void BtStackTransport::update_media_queue_stats() {
     if (count > media_peak_depth_.load()) media_peak_depth_.store(count);
 }
 
+void BtStackTransport::discard_expired_ldac_packets() {
+    const auto now = GetTickCount64();
+    unsigned expired = 0;
+    while (media_queue_count_.load() &&
+           audio_timing::ldac_packet_expired(now - media_queue_[media_queue_tail_].queued_at, playout_buffer())) {
+        media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
+        media_queue_count_.fetch_sub(1);
+        ++expired;
+    }
+    if (expired) {
+        media_expired_packets_.fetch_add(expired);
+        update_media_queue_stats();
+    }
+}
+
 void BtStackTransport::request_media_when_due() {
     if (!streaming_.load() || !a2dp_cid_ || !sample_rate_ ||
         media_timer_pending_ || media_can_send_pending_) return;
     uint32_t timestamp = 0;
     {
         std::lock_guard<std::mutex> lock(send_mutex_);
-        if (selected_codec_ == AudioCodec::LDAC) {
-            const auto now = GetTickCount64();
-            unsigned expired = 0;
-            while (media_queue_count_.load() &&
-                   audio_timing::ldac_packet_expired(now - media_queue_[media_queue_tail_].queued_at, playout_buffer())) {
-                media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
-                media_queue_count_.fetch_sub(1);
-                ++expired;
-            }
-            if (expired) {
-                media_expired_packets_.fetch_add(expired);
-                update_media_queue_stats();
-            }
-        }
+        if (selected_codec_ == AudioCodec::LDAC) discard_expired_ldac_packets();
         if (!media_queue_count_.load()) return;
         timestamp = media_queue_[media_queue_tail_].timestamp;
     }
@@ -2376,6 +2378,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             bool have_packet = false;
             {
                 std::lock_guard<std::mutex> lock(send_mutex_);
+                if (ldac_mode) discard_expired_ldac_packets();
                 if (media_queue_count_.load() > 0) {
                     pkt = media_queue_[media_queue_tail_];
                     if (!ldac_mode) {

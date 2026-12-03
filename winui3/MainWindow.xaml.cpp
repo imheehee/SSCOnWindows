@@ -1386,6 +1386,8 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnBitDepthChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         selectedBitDepthIndex_ = BitDepthCombo().SelectedIndex();
+        if (selectedCodecIndex_ == 3 && (selectedBitDepthIndex_ == 1 || selectedBitDepthIndex_ == 2))
+            ldacBitDepthIndex_ = selectedBitDepthIndex_;
         MarkAudioSettingsChanged();
     }
 
@@ -1425,7 +1427,7 @@ namespace winrt::A2DPWBWinUI::implementation
             break;
         case 3:
             BitDepthCombo().IsEnabled(true);
-            if (selectedBitDepthIndex_ != 1 && selectedBitDepthIndex_ != 2) BitDepthCombo().SelectedIndex(2);
+            BitDepthCombo().SelectedIndex(ldacBitDepthIndex_);
             BitDepthHintText().Text(UiText(L"LDAC PCM input: 16 or 24 bit", L"LDAC PCM 입력: 16 또는 24비트"));
             break;
         default:
@@ -2841,8 +2843,11 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         char applied_rate[240];
         snprintf(applied_rate, sizeof(applied_rate),
-                 UiText("Encoder %u kbps · codec payload %.1f kbps · transport %.1f kbps",
-                        "인코더 %u kbps · 코덱 페이로드 %.1f kbps · 전송 %.1f kbps"),
+                 stats.uses_rtp
+                     ? UiText("Encoder %u kbps · codec payload %.1f kbps · RTP %.1f kbps",
+                              "인코더 %u kbps · 코덱 페이로드 %.1f kbps · RTP %.1f kbps")
+                     : UiText("Encoder %u kbps · codec payload %.1f kbps · raw transport %.1f kbps",
+                              "인코더 %u kbps · 코덱 페이로드 %.1f kbps · 원시 전송 %.1f kbps"),
                  stats.bitrate_kbps, stats.payload_kbps, stats.rtp_kbps);
         BitrateText().Text(AToW(applied_rate));
         char buf[128];
@@ -2889,7 +2894,8 @@ namespace winrt::A2DPWBWinUI::implementation
             verdict = UiText("Poor", "불량");
             tone = LogTag::Error;
         } else if (stats.latency_ms > 10.0 || stats.error_rate >= 0.01 ||
-                   stats.queue_ms > appliedBufferMs_ + 10u || stats.recent_queue_drops || stats.recent_stalls) {
+                   stats.loss_rate >= 0.005 || stats.queue_ms > appliedBufferMs_ + 10u ||
+                   stats.recent_queue_drops || stats.recent_stalls) {
             verdict = UiText("Fair", "보통");
             tone = LogTag::Warn;
         }

@@ -318,6 +318,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     uint64_t telemetry_bucket = 0;
     uint64_t previous_rtp_bytes = 0, previous_payload_bytes = 0, previous_rtp_tick = GetTickCount64();
     uint64_t previous_queue_drops = 0, previous_stalls = 0, previous_send_errors = 0, previous_sent_packets = 0;
+    uint64_t previous_pcm_frames = 0, previous_pcm_drops = 0;
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
     int ldac_quality = -1;
@@ -371,6 +372,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             previous_rtp_tick = tick;
             previous_rtp_bytes = sent_bytes;
             previous_payload_bytes = media.payload_bytes;
+            st.uses_rtp = !aptx::raw(g_ctx.active_codec);
             st.sent_packets = media.sent_packets;
             st.credit_retries = media.credit_retries;
             st.acl_completed = media.acl_completed;
@@ -398,11 +400,24 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             const auto current_sent = delta(st.sent_packets, previous_sent_packets);
             if (current_sent + current_errors)
                 st.error_rate = double(current_errors) / (current_sent + current_errors);
-            if (captured + dropped) st.loss_rate = double(dropped) / (captured + dropped);
+            const auto current_captured = delta(captured, previous_pcm_frames);
+            const auto current_dropped = delta(dropped, previous_pcm_drops);
+            if (current_captured + current_dropped) st.loss_rate = double(current_dropped) / (current_captured + current_dropped);
             publish_stats(st);
             if (write_telemetry) {
                 telemetry_bucket = index;
                 telemetry_write(st, encoder->codec_name());
+                if (g_ctx.active_codec == AudioCodec::LDAC) {
+                    char summary[300];
+                    snprintf(summary, sizeof(summary),
+                             "LDAC: target=%u kbps payload=%.1f kbps RTP=%.1f kbps encoded queue=%u/%u ms peak=%u "
+                             "sent=%llu drops=%llu ACL waits=%llu retries=%llu completed=%llu",
+                             st.bitrate_kbps, st.payload_kbps, st.rtp_kbps, st.queue_depth, st.queue_ms, st.peak_queue_depth,
+                             static_cast<unsigned long long>(st.sent_packets), static_cast<unsigned long long>(st.queue_rejections),
+                             static_cast<unsigned long long>(st.acl_credit_waits), static_cast<unsigned long long>(st.credit_retries),
+                             static_cast<unsigned long long>(st.acl_completed));
+                    transport->log_audio_diagnostic(summary);
+                }
             }
         }
         bucket = {index};

@@ -545,7 +545,9 @@ private:
     std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0};
     std::atomic<uint64_t> media_queue_drops_{0}, media_expired_packets_{0}, media_credit_retries_{0}, media_acl_completed_{0};
     std::atomic<uint32_t> media_queue_ms_{0}, media_peak_depth_{0};
-    void update_media_queue_stats(); // call under send_mutex_
+    // Both helpers require send_mutex_.
+    void update_media_queue_stats();
+    void discard_expired_ldac_packets();
     std::atomic<bool> first_media_sent_{false};
     std::atomic<uint32_t> link_send_errors_{0};
     std::atomic<uint32_t> playout_buffer_ms_{36};
