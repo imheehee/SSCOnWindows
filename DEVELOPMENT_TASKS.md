@@ -153,3 +153,7 @@ Adaptive 로컬 회귀 시험에서 상류 R2 무음 프레임의 블록 카운�
 LL 프레임 및 설정 참고 자료는 [PipeWire aptX](https://github.com/PipeWire/pipewire/blob/master/spa/plugins/bluez5/a2dp-codec-aptx.c)와 [BlueCaster 패킷화](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/5e1a9d159f935798f031b5833befed45522e54ef/app/src/crates/pipeline/src/packetizer.rs)에서 확인할 수 있다. Adaptive 라이브러리 고정 커밋과 재배포 고지는 기존 [서드파티 라이선스](THIRD_PARTY_LICENSES.md)에 기록돼 있다.
 
 실물 재시험에서는 균형 40ms와 같은 트랙으로 aptX LL 48kHz, aptX HD, LDAC 96kHz/24비트/990kbps를 각각 1분, 이후 10분씩 재생한다. 각 구간의 적용 버퍼, 대기열 및 폐기 증가량, 청취 결과와 저장한 진단 로그를 비교한다. LDAC에서만 폐기가 증가하면 같은 위치에서 수동 660kbps를 별도로 비교한다. Adaptive는 협상 요약에서 광고와 R2 SEP를 먼저 확인한다. 원본 PCAP은 빌드 입력과 배포 파일에서 제외했다.
+
+로컬 C++ 단위·협상 테스트 72개를 실행했다. AddressSanitizer와 UndefinedBehaviorSanitizer를 사용한 실행도 통과했다. 10분 모델은 약 10ms PCM 배치, 150ppm 클럭 오차와 55ms 전송 중단을 포함한다. aptX LL 소프트웨어 왕복에서는 328/360바이트 패킷을 각각 999.94/1000.00Hz로 디코딩했다. 왼쪽 1kHz 테스트 동안 오른쪽 에너지는 각각 111.5/111.1dB 낮았다. Rust 인코더의 C ABI 단위 테스트도 통과했다.
+
+Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 있었다. L2CAP 미디어 MTU는 895바이트였고 669/673바이트 미디어 패킷은 각각 단일 HCI ACL 전송에 들어갔다. 따라서 해당 Windows 캡처에서는 ACL 단편화가 관찰되지 않았으며, 이 수치로 앱의 A760 세션 무선 품질을 확정할 수 없다. 현재 앱의 LDAC 프레임당 128/256샘플 RTP 산정은 [Android LDAC 송신 구현](https://github.com/LineageOS/android_packages_modules_Bluetooth/blob/lineage-23.2/system/stack/a2dp/a2dp_vendor_ldac_encoder.cc#L405)을 따른다.
