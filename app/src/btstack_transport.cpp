@@ -1588,7 +1588,7 @@ void BtStackTransport::discard_expired_media(uint64_t now_us) {
 void BtStackTransport::schedule_media_timer(uint64_t delay_us) {
     if (media_waitable_timer_) {
         LARGE_INTEGER interval{};
-        interval.QuadPart = -static_cast<int64_t> delay_us * 10;
+        interval.QuadPart = -static_cast<int64_t>(delay_us) * 10;
         if (SetWaitableTimer(media_waitable_timer_, &interval, 0, nullptr, nullptr, FALSE)) {
             media_timer_pending_ = true;
             return;
