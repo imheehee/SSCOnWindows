@@ -111,3 +111,20 @@ Adaptive 로컬 회귀 시험에서 상류 R2 무음 프레임의 블록 카운�
 | 진단 | WinUI에서 진단 로그를 한 파일로 저장한다. 빌드 SHA, 컨트롤러·대상 주소, ACL 인증·암호화, L2CAP 요청·응답 수치, SEP Capability, 최초 PCM·RTP 및 UI 등록, AAP 초기화/첫 배터리/첫 착용/기능 준비/모드 보고/UI 시각을 비교할 수 있다. 링크 키 원문은 내보낸 로그에 기록하지 않는다. | 다른 ACL의 보안 이벤트, 불충분 보안, 실패, 잘린 L2CAP 패킷 및 소음 모드 미조회를 포함해 Linux 단위·협상 테스트 63개 통과. |
 
 실물 확인은 기존 Windows 설정을 유지한 채 VVT-1 수동 SBC 연결과 전원 재인가를 각각 한 차례 수행한 뒤 진단 로그를 저장한다. `Secured AVDTP dispatch` 앞의 `GAP security`와 뒤의 L2CAP 응답 수치를 확인한다. 실제 A760 전송 여부는 같은 세션의 `First media accepted`와 `UI active BTstack stream`을 대조한다. AirPods는 EQ 창을 연 채 연결하고 `AAP L2CAP opened`, `AAP noise controls ready`, `AAP noise controls shown` 및 `AAP noise mode shown`을 대조한다.
+
+### P0 VVT-1 Source SDP 및 SEP 시작 순서
+
+두 USBPcap 원본을 직접 비교했다. 실패한 A760 세션 두 건 모두 ACL 연결, 인증 0x00, 암호화 0x01 및 AVDTP L2CAP 구성이 성공했다. 기존 0x66 사례는 이번 실패 지점과 별개다.
+
+| 증거 | A760 실패 캡처 | Windows 정상 캡처 |
+|---|---|---|
+| Audio Source SDP 0x110A/0x0009 | 패킷 1437→1438과 2069→2070에서 `07 00 01 00 06 00 03 36 00 00 00` 반환 | 패킷 70229에서 `0x110D / 0x0103` 반환 |
+| AVDTP 신호 채널 | 호스트가 먼저 PSM 0x0019를 열었다 | Source SDP 응답 뒤 수신기가 PSM 0x0019를 열었다 |
+| Discover | L2CAP 설정 완료 후 약 0.2ms, `20 01` / `40 01`, 응답 없음 | 설정 완료 후 513.837ms, `00 01`, 87.600ms 뒤 SEP 7개 수신 |
+| L2CAP 및 ACL | Discover ACL PB=0, 길이 6바이트. AVDTP 구성에서 수신기 MTU 895, 호스트 요청 MTU 1017. 완료 패킷 알림 확인 | Discover ACL PB=0, 길이 6바이트. 수신기 초기 요청 MTU 895 및 Flush Timeout 0xFFFF. Discover와 후속 Capability 응답은 다른 트랜잭션 레이블을 정상 사용 |
+| 실제 코덱 | Discover 이후 진행하지 못함 | SBC, AAC, LDAC `0x0000012D:0x00AA`, aptX `0x0000004F:0x0001`, aptX HD `0x000000D7:0x0024`, LL 계열 `0x0000000A:0x0002` 및 `0x000000D7:0x0002`. Windows는 LDAC 설정·Open·Start 이후 미디어 전송. 앱 Adaptive 경로의 `0x000000D7:0x00AD`는 이 캡처에 없음 |
+
+- `btstack_transport.cpp`의 이전 초기화는 `sdp_init`만 호출했으며 Source 레코드를 등록하지 않았다. `a2dp_source_sdp.c`는 BTstack의 레코드 생성기를 사용해 PSM 0x0019, AVDTP 1.3, A2DP 1.3 및 Player 기능을 장기 수명 버퍼에 등록한다. HCI 가동 전에 등록을 끝내며 종료에서 해제한다.
+- `tests/integration/vvt1_source_sdp.c`는 동일 요청의 빈 응답을 재현하고, 생산 레코드 등록 후 `07 00 01 00 18 00 15 36 00 12 36 00 0F 09 00 09 36 00 09 36 00 06 19 11 0D 09 01 03 00`을 확인한다. Windows와 같은 UUID·버전을 SDP의 16비트 길이 인코딩으로 반환한다. 0x0004와 작은 MTU에서의 Continuation State도 검증한다.
+- VVT-1만 같은 암호화 ACL에서 수신 AVDTP를 먼저 받을 수 있도록 500ms 유예한다. 수신 연결이 없으면 기존 발신 협상으로 전환한다. 그 기기의 신호 CID에만 Discover를 최대 500ms 유예한다. AirPods와 Galaxy Buds는 기존 SEP 발견 타이밍을 사용한다.
+- 원본에는 민감한 정보와 다른 USB 트래픽이 있어 저장소와 빌드 입력에서 제외했다. 통합 테스트에는 공개 SDP 요청 필드와 응답 구조만 사용했다. 새 빌드의 VVT-1 실제 오디오 및 기기별 회귀 검증은 남아 있다.

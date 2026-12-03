@@ -16,7 +16,14 @@ enum class SecurityStage { Idle,
                            WaitAcl,
                            WaitSecurity,
                            StartProfile,
+                           WaitPeerProfile,
                            Profile };
+
+inline constexpr uint64_t vvt_peer_profile_wait_ms = 500;
+
+constexpr bool peer_profile_wait_elapsed(uint64_t elapsed_ms) {
+    return elapsed_ms >= vvt_peer_profile_wait_ms;
+}
 
 constexpr bool authenticated_acl(uint16_t expected, uint16_t actual, uint8_t level,
                                  uint8_t required, uint8_t status) {

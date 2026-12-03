@@ -3,6 +3,7 @@
 #include "connection_session.h"
 #include "doctest/doctest.h"
 #include "aptx_encoder.h"
+#include "ldac_encoder.h"
 #include "audio_codec_config.h"
 #include "headset_identity.h"
 #include <array>
@@ -226,4 +227,25 @@ TEST_CASE("Validated AirPods Pro battery and wear allow baseline noise commands 
     CHECK_FALSE(airpods::can_control_noise(state));
     state.pro_family = true;
     CHECK(airpods::can_control_noise(state));
+}
+
+TEST_CASE("VVT-1 receiver signaling can win before the bounded outgoing fallback") {
+    using connection_session::SignalingEvent;
+    CHECK_FALSE(connection_session::peer_profile_wait_elapsed(499));
+    CHECK(connection_session::peer_profile_wait_elapsed(500));
+    CHECK(connection_session::classify_signaling(0, 7, true, true, true, false) == SignalingEvent::Outgoing);
+    CHECK(connection_session::classify_signaling(7, 8, true, false, true, true) == SignalingEvent::Reject);
+    CHECK(connection_session::classify_signaling(0, 7, true, false, false, true) == SignalingEvent::Incoming);
+    CHECK(connection_session::accepts_media_event(7, 1, 7, 1));
+    CHECK_FALSE(connection_session::accepts_media_event(7, 1, 8, 1));
+}
+
+TEST_CASE("VVT-1 trace uses registered codec IDs and lacks our Adaptive vendor ID pair") {
+    const uint8_t ldac_cap[]{0x2d, 0x01, 0, 0, 0xaa, 0, 0x3c, 0x07};
+    const uint8_t alt_ll[]{0xd7, 0, 0, 0, 0x02, 0, 0x32, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK((ldac_cap[0] | ldac_cap[1] << 8) == ldac::vendor);
+    CHECK(ldac_cap[4] == ldac::codec);
+    CHECK((ldac_cap[6] & ldac::rate_bit(48000)) != 0);
+    CHECK((ldac_cap[7] & ldac::stereo) != 0);
+    CHECK(adaptive::stereo_mode(alt_ll, sizeof(alt_ll)) == 0);
 }

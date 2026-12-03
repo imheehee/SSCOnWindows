@@ -1125,10 +1125,11 @@ std::string A2dpService::negotiation_log() {
     return transport_ ? transport_->negotiation_log() : std::string{};
 }
 
-void A2dpService::allow_incoming_peer(const std::string &address) {
+void A2dpService::allow_incoming_peer(const std::string &address, bool vvt_profile) {
     std::lock_guard<std::mutex> lock(transport_mutex_);
     incoming_peer_ = address;
-    if (transport_) transport_->set_incoming_peer(address);
+    incoming_vvt_profile_ = vvt_profile;
+    if (transport_) transport_->set_incoming_peer(address, vvt_profile);
 }
 
 bool A2dpService::pending_incoming_peer() {
@@ -1179,7 +1180,7 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
     }
     transport_->set_firmware_dir(get_config_dir());
     transport_->set_link_key_dir(get_config_dir());
-    transport_->set_incoming_peer(incoming_peer_);
+    transport_->set_incoming_peer(incoming_peer_, incoming_vvt_profile_);
 
     if (firmware) {
         transport_->set_a760_experiment(std::move(*firmware));

@@ -17,6 +17,7 @@
 #include "adaptive_wire.h"
 #include "headset_identity.h"
 #include "connection_session.h"
+#include "a2dp_source_sdp.h"
 #include "buds_protocol.h"
 #include "codec_policy.h"
 #include "a760_firmware.h"
@@ -116,7 +117,7 @@ public:
      * Blocks until connection + stream establishment completes or fails.
      */
     bool connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first = false);
-    void set_incoming_peer(const std::string &address);
+    void set_incoming_peer(const std::string &address, bool vvt_profile);
     bool has_incoming_peer();
     const char *preflight_failure() const {
         return preflight_failure_.load();
@@ -361,6 +362,7 @@ private:
     std::atomic<bool> connect_result_{false};
     std::atomic<uint8_t> signaling_failure_{0};
     std::atomic<const char *> preflight_failure_{nullptr};
+    uint8_t a2dp_source_sdp_record_[SSC_A2DP_SOURCE_RECORD_SIZE]{};
     std::mutex peer_mutex_;
     std::atomic<connection_session::SecurityStage> security_stage_{connection_session::SecurityStage::Idle};
     bool authenticate_before_profile_ = false; // streaming worker only
@@ -371,6 +373,9 @@ private:
     void fail_profile_connection(const char *stage, uint8_t status);
     std::array<uint8_t, 6> standby_peer_{};
     bool standby_enabled_ = false;
+    bool standby_vvt_profile_ = false;
+    bool requested_vvt_profile_ = false;
+    uint64_t peer_profile_wait_started_ = 0; // BTstack thread only
     bool standby_applied_ = false;
     bool incoming_pending_ = false;
     bool standby_acl_requested_ = false;

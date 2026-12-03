@@ -63,3 +63,11 @@ if(BUILD_TESTING AND WIN32)
     add_dependencies(a2dpwb_tests bond_store_windows_test)
     add_test(NAME bond_store_windows_test COMMAND bond_store_windows_test)
 endif()
+
+if(BUILD_TESTING AND TARGET btstack)
+    add_executable(vvt1_source_sdp_test integration/vvt1_source_sdp.c
+                   ${CMAKE_SOURCE_DIR}/app/src/a2dp_source_sdp.c)
+    target_link_libraries(vvt1_source_sdp_test PRIVATE btstack)
+    add_dependencies(a2dpwb_tests vvt1_source_sdp_test)
+    add_test(NAME vvt1_source_sdp_test COMMAND vvt1_source_sdp_test)
+endif()

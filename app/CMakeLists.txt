@@ -46,6 +46,7 @@ configure_file(
 # ==========================================================================
 add_library(a2dpwb_core STATIC
     src/a2dp_service.cpp
+    src/a2dp_source_sdp.c
     src/btstack_transport.cpp
     src/wasapi_capture.cpp
     src/speaker_mute.cpp

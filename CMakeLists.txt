@@ -41,6 +41,45 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
         list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${original}")
         list(APPEND BTSTACK_CLASSIC_SRC "${CMAKE_CURRENT_BINARY_DIR}/${source}.c")
     endforeach()
+    # Let the app defer Discover on one accepted VVT-1 signaling CID. Keep
+    # normal incoming and outgoing timers for all other peers and roles.
+    set(BTSTACK_A2DP "${BTSTACK_ROOT}/src/classic/a2dp.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BTSTACK_A2DP}")
+    file(READ "${BTSTACK_A2DP}" a2dp_source)
+    set(timer_start "static void a2dp_config_process_timer_start(uint16_t avdtp_cid){")
+    set(discover_now "    if (config_process->outgoing_active){\n        log_info(\"discover seps\");")
+    set(discover_later "a2dp_config_process_timer_start(connection->avdtp_cid);")
+    foreach(anchor IN ITEMS timer_start discover_now discover_later)
+        string(FIND "${a2dp_source}" "${${anchor}}" anchor_offset)
+        if(anchor_offset EQUAL -1)
+            message(FATAL_ERROR "Recheck pinned BTstack A2DP discovery hook: ${anchor}")
+        endif()
+    endforeach()
+    string(REPLACE "${timer_start}" [=[
+static uint16_t ssc_delayed_source_cid;
+static uint32_t ssc_discovery_timer_delay_ms;
+
+void ssc_a2dp_defer_source_discovery(uint16_t cid){
+    ssc_delayed_source_cid = cid;
+}
+
+static void a2dp_config_process_timer_start(uint16_t avdtp_cid, uint32_t delay_ms){
+    ssc_discovery_timer_delay_ms = delay_ms;]=] a2dp_source "${a2dp_source}")
+    string(REPLACE "&a2dp_config_process_set_config_timer, A2DP_SET_CONFIG_DELAY_MS);"
+                   "&a2dp_config_process_set_config_timer, ssc_discovery_timer_delay_ms);"
+                   a2dp_source "${a2dp_source}")
+    string(REPLACE "${discover_now}" [=[
+    const bool peer_needs_time = role == AVDTP_ROLE_SOURCE && ssc_delayed_source_cid == connection->avdtp_cid;
+    if (peer_needs_time) ssc_delayed_source_cid = 0;
+    if (config_process->outgoing_active && !peer_needs_time){
+        log_info("discover seps");]=] a2dp_source "${a2dp_source}")
+    string(REPLACE "${discover_later}"
+                   "a2dp_config_process_timer_start(connection->avdtp_cid, peer_needs_time ? 500 : A2DP_SET_CONFIG_DELAY_MS);"
+                   a2dp_source "${a2dp_source}")
+    set(generated_a2dp "${CMAKE_CURRENT_BINARY_DIR}/a2dp.c")
+    file(WRITE "${generated_a2dp}" "${a2dp_source}")
+    list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${BTSTACK_A2DP}")
+    list(APPEND BTSTACK_CLASSIC_SRC "${generated_a2dp}")
     # Windows platform sources (run loop, WinUSB HCI transport, TLV storage)
     file(GLOB BTSTACK_WINDOWS_SRC ${BTSTACK_ROOT}/platform/windows/*.c)
     # Bind an experimental session to one interface; generic probing always skips A760.

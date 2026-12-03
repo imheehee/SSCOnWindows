@@ -1052,7 +1052,8 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::UpdateIncomingPermission()
     {
         if (service_) service_->allow_incoming_peer(settings_.auto_connect_on_start && !userDisconnected_
-                                                       ? settings_.last_device_mac : std::string{});
+                                                       ? settings_.last_device_mac : std::string{},
+                                                   connection_session::authenticate_before_profile(settings_.last_device_name));
     }
 
     void MainWindow::StartLastAtLaunch()

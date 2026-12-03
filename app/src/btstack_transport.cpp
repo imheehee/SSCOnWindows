@@ -488,6 +488,12 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
     /* Register vendor codec stream endpoints */
     self->register_codec_endpoints();
 
+    const auto source_sdp = ssc_a2dp_register_source_sdp(self->a2dp_source_sdp_record_);
+    self->log_negotiation("Local SDP Audio Source: UUID=0x110A PSM=0x0019 A2DP=0x0103 status=0x%02X\n", source_sdp);
+    if (source_sdp != ERROR_CODE_SUCCESS) {
+        self->signal_event(self->init_event_, false);
+        return 0;
+    }
     /* Enable custom pre-init so Realtek chipset driver can send
      * vendor commands before HCI Reset (Phase 1: read LMP subversion).
      * Without this, Phase 1 runs during Phase 2's slot and the
@@ -706,6 +712,7 @@ void BtStackTransport::shutdown() {
         a2dp_source_deinit();
         rfcomm_deinit();
         sdp_client_deinit();
+        sdp_unregister_service(sdp_get_service_record_handle(a2dp_source_sdp_record_));
         sdp_deinit();
         l2cap_deinit();
         btstack_run_loop_deinit();
@@ -843,7 +850,7 @@ bool BtStackTransport::get_link_key_hex(const uint8_t remote_addr[6],
 /* Connect                                                                   */
 /* ======================================================================== */
 
-void BtStackTransport::set_incoming_peer(const std::string &address) {
+void BtStackTransport::set_incoming_peer(const std::string &address, bool vvt_profile) {
     bd_addr_t parsed{};
     std::lock_guard<std::mutex> guard(peer_mutex_);
     standby_enabled_ = address.size() == 17 && sscanf_bd_addr(address.c_str(), parsed);
@@ -852,6 +859,7 @@ void BtStackTransport::set_incoming_peer(const std::string &address) {
         standby_acl_ready_at_ = 0;
         standby_acl_handle_ = HCI_CON_HANDLE_INVALID;
     }
+    standby_vvt_profile_ = standby_enabled_ && vvt_profile;
     std::copy_n(parsed, 6, standby_peer_.begin());
 }
 
@@ -932,6 +940,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
         has_remote_addr_ = true;
         incoming_pending_ = false;
         outgoing_pending_ = true;
+        requested_vvt_profile_ = authenticate_first;
         connection_tick_ = GetTickCount64();
         if (authenticate_first) security_stage_.store(SecurityStage::OpenAcl);
     }
@@ -996,7 +1005,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
 void BtStackTransport::drive_profile_connection() {
     using connection_session::SecurityStage;
     auto stage = security_stage_.load();
-    if ((stage != SecurityStage::OpenAcl && stage != SecurityStage::StartProfile) ||
+    if ((stage != SecurityStage::OpenAcl && stage != SecurityStage::StartProfile && stage != SecurityStage::WaitPeerProfile) ||
         WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return;
     bd_addr_t peer;
     {
@@ -1005,14 +1014,22 @@ void BtStackTransport::drive_profile_connection() {
         memcpy(peer, remote_addr_be_, sizeof(peer));
     }
     auto *acl = hci_connection_for_bd_addr_and_type(peer, BD_ADDR_TYPE_ACL);
-    if (stage == SecurityStage::StartProfile) {
+    if (stage == SecurityStage::StartProfile || stage == SecurityStage::WaitPeerProfile) {
         if (!acl || acl->state != OPEN ||
             !connection_session::authenticated_acl(security_handle_, acl->con_handle,
                                                    gap_security_level(acl->con_handle), gap_get_security_level(), 0)) {
             fail_profile_connection("secured ACL released before AVDTP", ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER);
             return;
         }
-        if (!security_stage_.compare_exchange_strong(stage, SecurityStage::Profile)) return;
+        if (stage == SecurityStage::StartProfile) {
+            peer_profile_wait_started_ = GetTickCount64();
+            if (security_stage_.compare_exchange_strong(stage, SecurityStage::WaitPeerProfile))
+                log_negotiation("VVT-1: encrypted ACL ready; waiting for receiver SDP/AVDTP before outbound fallback\n");
+            return;
+        }
+        if (!connection_session::peer_profile_wait_elapsed(GetTickCount64() - peer_profile_wait_started_) ||
+            !security_stage_.compare_exchange_strong(stage, SecurityStage::Profile))
+            return;
         uint16_t cid = 0;
         const auto status = a2dp_source_establish_stream(peer, &cid);
         log_negotiation("Secured AVDTP dispatch: ACL=0x%04X CID=%u status=0x%02X; SDP Audio Sink then signaling\n",
@@ -1970,7 +1987,8 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             if (handle == session_acl_handle_.load()) disconnect_reason_.store(reason);
             const auto stage = security_stage_.load();
             if ((stage == connection_session::SecurityStage::WaitSecurity ||
-                 stage == connection_session::SecurityStage::StartProfile) &&
+                 stage == connection_session::SecurityStage::StartProfile ||
+                 stage == connection_session::SecurityStage::WaitPeerProfile) &&
                 handle == security_handle_)
                 fail_profile_connection("ACL disconnected before AVDTP", reason);
             {
@@ -2010,6 +2028,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         bd_addr_t peer;
         a2dp_subevent_signaling_connection_established_get_bd_addr(packet, peer);
         bool reject = false;
+        bool defer_discovery = false;
         {
             std::lock_guard<std::mutex> guard(peer_mutex_);
             using connection_session::SignalingEvent;
@@ -2018,9 +2037,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 memcmp(peer, remote_addr_be_, 6) == 0,
                 standby_enabled_ && memcmp(peer, standby_peer_.data(), 6) == 0);
             if (event == SignalingEvent::Current || event == SignalingEvent::Outgoing) {
+                defer_discovery = status == ERROR_CODE_SUCCESS && requested_vvt_profile_;
                 const auto stage = security_stage_.exchange(connection_session::SecurityStage::Idle);
                 if (stage != connection_session::SecurityStage::Idle && stage != connection_session::SecurityStage::Profile)
-                    log_negotiation("Receiver opened AVDTP during ACL security setup: CID=%u\n", cid);
+                    log_negotiation("Receiver opened AVDTP before outbound fallback: CID=%u\n", cid);
                 a2dp_cid_.store(cid);
                 outgoing_pending_ = false;
             } else if (event == SignalingEvent::Incoming) {
@@ -2030,6 +2050,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 SecureZeroMemory(key, sizeof(key));
                 reject = !bonded;
                 if (bonded) {
+                    requested_vvt_profile_ = standby_vvt_profile_;
+                    defer_discovery = requested_vvt_profile_;
                     if (memcmp(remote_addr_be_, peer, 6) != 0) aap_pro_family_.store(false);
                     memcpy(remote_addr_be_, peer, 6);
                     has_remote_addr_ = true;
@@ -2071,6 +2093,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
             log_negotiation("AVDTP signaling ready: handle=0x%04X CID=%u elapsed=%llu ms\n", session_acl_handle_.load(), cid,
                             static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
+            if (defer_discovery) {
+                ssc_a2dp_defer_source_discovery(cid);
+                log_negotiation("VVT-1: deferring Discover on signaling CID=%u\n", cid);
+            }
             /* Don't signal yet — wait for capability discovery to complete */
         }
         break;

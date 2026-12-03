@@ -225,7 +225,7 @@ public:
     uint64_t connection_generation() const {
         return connection_generation_.load();
     }
-    void allow_incoming_peer(const std::string &address);
+    void allow_incoming_peer(const std::string &address, bool vvt_profile = false);
     bool pending_incoming_peer();
     bool bluetooth_busy() const {
         return running_.load() || scanning_.load();
@@ -305,6 +305,7 @@ private:
     std::unique_ptr<BtStackTransport> transport_;
     std::mutex transport_mutex_;
     std::string incoming_peer_;
+    bool incoming_vvt_profile_ = false;
     std::atomic<bool> btstack_ready_{false};
     std::atomic<bool> btstack_init_failed_{false};
 
