@@ -78,6 +78,10 @@ inline bool ldac_backlog_full(uint32_t newest, uint32_t oldest, uint32_t rate, u
     return queue_span_ms(newest, oldest, rate) >= buffer_ms + 40;
 }
 
+inline bool ldac_packet_expired(uint64_t age_ms, uint32_t buffer_ms) {
+    return age_ms > buffer_ms + 80;
+}
+
 inline bool media_credit_wait_expired(uint64_t waited_ms) {
     return waited_ms >= 100;
 }

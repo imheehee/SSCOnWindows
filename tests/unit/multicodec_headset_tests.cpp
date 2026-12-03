@@ -259,10 +259,10 @@ TEST_CASE("VVT-1 vendor capabilities preserve aptX, HD and both extended LL endp
     aptx::Endpoint endpoint{};
     REQUIRE(aptx::parse_endpoint(5, standard, sizeof(standard), endpoint));
     CHECK(endpoint.wire.kind == AudioCodec::Aptx);
-    CHECK(endpoint.rates & aptx::rate_bit(44100));
+    CHECK((endpoint.rates & aptx::rate_bit(44100)) != 0);
     REQUIRE(aptx::parse_endpoint(7, hd, sizeof(hd), endpoint));
     CHECK(endpoint.wire.kind == AudioCodec::AptxHd);
-    CHECK(endpoint.rates & aptx::rate_bit(48000));
+    CHECK((endpoint.rates & aptx::rate_bit(48000)) != 0);
     for (const auto *caps : {ll, ll_alt}) {
         REQUIRE(aptx::parse_endpoint(6, caps, sizeof(ll), endpoint));
         CHECK(endpoint.wire.kind == AudioCodec::AptxLl);

@@ -284,7 +284,7 @@ public:
         return sent_rtp_bytes_.load();
     }
     struct MediaStats {
-        uint64_t payload_bytes, sent_packets, queue_drops, credit_retries, acl_completed;
+        uint64_t payload_bytes, sent_packets, expired_packets, credit_retries, acl_completed;
         uint32_t queue_ms, peak_depth;
     };
     MediaStats media_stats() const;
@@ -525,6 +525,7 @@ private:
         uint32_t size = 0;
         uint32_t timestamp = 0;
         bool marker = false;
+        uint64_t queued_at = 0;
     };
     static const int MEDIA_QUEUE_CAPACITY = 64;
     MediaPacket media_queue_[MEDIA_QUEUE_CAPACITY];
@@ -542,7 +543,7 @@ private:
     uint64_t media_can_send_requested_at_ = 0;
     uint16_t ldac_sequence_ = 0;
     std::atomic<uint64_t> sent_rtp_bytes_{0}, sent_payload_bytes_{0}, sent_packets_{0};
-    std::atomic<uint64_t> media_queue_drops_{0}, media_credit_retries_{0}, media_acl_completed_{0};
+    std::atomic<uint64_t> media_queue_drops_{0}, media_expired_packets_{0}, media_credit_retries_{0}, media_acl_completed_{0};
     std::atomic<uint32_t> media_queue_ms_{0}, media_peak_depth_{0};
     void update_media_queue_stats(); // call under send_mutex_
     std::atomic<bool> first_media_sent_{false};

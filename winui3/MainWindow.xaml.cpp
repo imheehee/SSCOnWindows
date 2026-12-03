@@ -3119,7 +3119,8 @@ namespace winrt::A2DPWBWinUI::implementation
             startupWaitingForWake_ = false;
             if (startupTimer_) startupTimer_.Stop();
         }
-        if (state == A2dpService::State::Idle && text == "status.waiting_saved_device") {
+        const bool linkEnded = state == A2dpService::State::Idle && text == "status.waiting_saved_device";
+        if (linkEnded && !pendingAudioSettings_ && !restoringAudioSettings_) {
             startupConnecting_ = false;
             ScheduleStartupRetry(true);
         }
@@ -3215,12 +3216,13 @@ namespace winrt::A2DPWBWinUI::implementation
                 audioSettingsChangedDuringApply_ = false;
                 if (reapply) MarkAudioSettingsChanged();
             }
-        } else if (state == A2dpService::State::Error && pendingAudioSettings_) {
+        } else if ((state == A2dpService::State::Error || linkEnded) && pendingAudioSettings_) {
             pendingAudioSettings_ = false;
-            audioApplyFailure_ = text;
+            const auto& copy = CopyForKey(text);
+            audioApplyFailure_ = copy.headline[0] ? copy.headline : text;
             ReconnectSettingsText().Text(UiText(L"Settings failed. Restoring the previous session…", L"설정 적용 실패. 이전 세션을 복구하는 중…"));
             RestoreAudioSettings(workingProfile_);
-        } else if (state == A2dpService::State::Error && restoringAudioSettings_ && !applyingAudioSettings_) {
+        } else if ((state == A2dpService::State::Error || linkEnded) && restoringAudioSettings_ && !applyingAudioSettings_) {
             service_->end_audio_reconfiguration();
             restoringAudioSettings_ = false;
             audioApplyTick_ = 0;

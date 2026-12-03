@@ -386,7 +386,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
             st.dropped_frames = dropped;
             st.encoder_errors = encode_errors;
             st.pcm_gaps = pcm_gaps;
-            st.queue_rejections = g_ctx.stats_send_fails.load(std::memory_order_relaxed);
+            st.queue_rejections = g_ctx.stats_send_fails.load(std::memory_order_relaxed) + media.expired_packets;
             const auto delta = [](uint64_t current, uint64_t &previous) {
                 const auto elapsed = current >= previous ? current - previous : current;
                 previous = current;

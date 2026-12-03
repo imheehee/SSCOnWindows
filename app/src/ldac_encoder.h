@@ -3,6 +3,7 @@
 
 #include "audio_encoder.h"
 #include <array>
+#include <cstddef>
 
 namespace ldac {
 inline constexpr uint32_t vendor = 0x0000012d;
@@ -51,8 +52,8 @@ constexpr uint32_t frame_samples(uint32_t hz) {
     return hz >= 88200 ? 256 : 128;
 }
 
-inline void pack_pcm24(const uint8_t *pcm32, uint8_t *pcm24, size_t samples) {
-    for (size_t i = 0; i < samples; ++i)
+inline void pack_pcm24(const uint8_t *pcm32, uint8_t *pcm24, std::size_t samples) {
+    for (std::size_t i = 0; i < samples; ++i)
         for (unsigned b = 0; b < 3; ++b)
             pcm24[3 * i + b] = pcm32[4 * i + b + 1];
 }

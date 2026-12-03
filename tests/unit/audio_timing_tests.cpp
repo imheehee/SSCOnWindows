@@ -165,6 +165,8 @@ TEST_CASE("LDAC queue is measured in samples and recovers a late send without mo
     CHECK(audio_timing::queue_span_ms(3830, UINT32_MAX - 9, 48000) == 80);
     CHECK_FALSE(audio_timing::media_credit_wait_expired(99));
     CHECK(audio_timing::media_credit_wait_expired(100));
+    CHECK_FALSE(audio_timing::ldac_packet_expired(120, 40));
+    CHECK(audio_timing::ldac_packet_expired(121, 40));
     audio_timing::MediaClock clock;
     CHECK(clock.due(0, 48000, 100, 40, false) == 140);
     CHECK(clock.due(256, 48000, 250, 40, false) == 145);

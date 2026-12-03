@@ -1521,6 +1521,7 @@ void BtStackTransport::reset_media_playout() {
     media_acl_completed_.store(0);
     std::lock_guard<std::mutex> lock(send_mutex_);
     media_queue_drops_.store(0);
+    media_expired_packets_.store(0);
     media_queue_ms_.store(0);
     media_peak_depth_.store(0);
     media_queue_count_.store(0);
@@ -1528,7 +1529,7 @@ void BtStackTransport::reset_media_playout() {
 }
 
 BtStackTransport::MediaStats BtStackTransport::media_stats() const {
-    return {sent_payload_bytes_.load(), sent_packets_.load(), media_queue_drops_.load(),
+    return {sent_payload_bytes_.load(), sent_packets_.load(), media_expired_packets_.load(),
             media_credit_retries_.load(), media_acl_completed_.load(), media_queue_ms_.load(), media_peak_depth_.load()};
 }
 
@@ -1545,6 +1546,20 @@ void BtStackTransport::request_media_when_due() {
     uint32_t timestamp = 0;
     {
         std::lock_guard<std::mutex> lock(send_mutex_);
+        if (selected_codec_ == AudioCodec::LDAC) {
+            const auto now = GetTickCount64();
+            unsigned expired = 0;
+            while (media_queue_count_.load() &&
+                   audio_timing::ldac_packet_expired(now - media_queue_[media_queue_tail_].queued_at, playout_buffer())) {
+                media_queue_tail_ = (media_queue_tail_ + 1) % MEDIA_QUEUE_CAPACITY;
+                media_queue_count_.fetch_sub(1);
+                ++expired;
+            }
+            if (expired) {
+                media_expired_packets_.fetch_add(expired);
+                update_media_queue_stats();
+            }
+        }
         if (!media_queue_count_.load()) return;
         timestamp = media_queue_[media_queue_tail_].timestamp;
     }
@@ -1641,6 +1656,7 @@ bool BtStackTransport::send_media(const uint8_t *data, uint32_t size,
             slot.size = bytes + static_cast<unsigned>(frame_count_header);
             slot.timestamp = timestamp;
             slot.marker = aac && fragment + 1 == count;
+            slot.queued_at = codec == AudioCodec::LDAC ? GetTickCount64() : 0;
             media_queue_head_ = (media_queue_head_ + 1) % MEDIA_QUEUE_CAPACITY;
         }
         media_queue_count_.fetch_add(static_cast<int>(count));

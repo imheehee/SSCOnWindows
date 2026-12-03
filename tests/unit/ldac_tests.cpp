@@ -71,5 +71,5 @@ TEST_CASE("LDAC S24 preserves low significant sample bits and uses an explicit R
     uint8_t rtp[ldac::rtp_bytes]{};
     ldac::rtp(rtp, 0x1234, 0x89abcdef);
     const uint8_t expected[]{0x80, 0x60, 0x12, 0x34, 0x89, 0xab, 0xcd, 0xef, 0x11, 0x22, 0x33, 0x44};
-    for (size_t i = 0; i < sizeof(expected); ++i) CHECK(rtp[i] == expected[i]);
+    for (std::size_t i = 0; i < sizeof(expected); ++i) CHECK(rtp[i] == expected[i]);
 }
