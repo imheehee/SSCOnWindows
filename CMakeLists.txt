@@ -46,6 +46,8 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
     set(BTSTACK_A2DP "${BTSTACK_ROOT}/src/classic/a2dp.c")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BTSTACK_A2DP}")
     file(READ "${BTSTACK_A2DP}" a2dp_source)
+    string(REPLACE "#include \"a2dp.h\"
+" "" a2dp_source "${a2dp_source}")
     set(timer_start "static void a2dp_config_process_timer_start(uint16_t avdtp_cid){")
     set(discover_now "    if (config_process->outgoing_active){\n        log_info(\"discover seps\");")
     set(discover_later "a2dp_config_process_timer_start(connection->avdtp_cid);")

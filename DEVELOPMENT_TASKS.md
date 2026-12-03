@@ -127,4 +127,4 @@ Adaptive 로컬 회귀 시험에서 상류 R2 무음 프레임의 블록 카운�
 - `btstack_transport.cpp`의 이전 초기화는 `sdp_init`만 호출했으며 Source 레코드를 등록하지 않았다. `a2dp_source_sdp.c`는 BTstack의 레코드 생성기를 사용해 PSM 0x0019, AVDTP 1.3, A2DP 1.3 및 Player 기능을 장기 수명 버퍼에 등록한다. HCI 가동 전에 등록을 끝내며 종료에서 해제한다.
 - `tests/integration/vvt1_source_sdp.c`는 동일 요청의 빈 응답을 재현하고, 생산 레코드 등록 후 `07 00 01 00 18 00 15 36 00 12 36 00 0F 09 00 09 36 00 09 36 00 06 19 11 0D 09 01 03 00`을 확인한다. Windows와 같은 UUID·버전을 SDP의 16비트 길이 인코딩으로 반환한다. 0x0004와 작은 MTU에서의 Continuation State도 검증한다.
 - VVT-1만 같은 암호화 ACL에서 수신 AVDTP를 먼저 받을 수 있도록 500ms 유예한다. 수신 연결이 없으면 기존 발신 협상으로 전환한다. 그 기기의 신호 CID에만 Discover를 최대 500ms 유예한다. AirPods와 Galaxy Buds는 기존 SEP 발견 타이밍을 사용한다.
-- 원본에는 민감한 정보와 다른 USB 트래픽이 있어 저장소와 빌드 입력에서 제외했다. 통합 테스트에는 공개 SDP 요청 필드와 응답 구조만 사용했다. 새 빌드의 VVT-1 실제 오디오 및 기기별 회귀 검증은 남아 있다.
+- 로컬에서 기존 및 신규 단위·협상 테스트 65개와 SDP 통합 테스트를 통과했다. SDP 통합 테스트는 AddressSanitizer와 UndefinedBehaviorSanitizer를 켠 상태에서도 통과했다. 원본에는 민감한 정보와 다른 USB 트래픽이 있어 저장소와 빌드 입력에서 제외했다. 통합 테스트에는 공개 SDP 요청 필드와 응답 구조만 사용했다. 새 빌드의 VVT-1 실제 오디오 및 기기별 회귀 검증은 남아 있다.

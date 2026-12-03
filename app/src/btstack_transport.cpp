@@ -1027,9 +1027,10 @@ void BtStackTransport::drive_profile_connection() {
                 log_negotiation("VVT-1: encrypted ACL ready; waiting for receiver SDP/AVDTP before outbound fallback\n");
             return;
         }
-        if (!connection_session::peer_profile_wait_elapsed(GetTickCount64() - peer_profile_wait_started_) ||
-            !security_stage_.compare_exchange_strong(stage, SecurityStage::Profile))
-            return;
+        if (!connection_session::peer_profile_wait_elapsed(GetTickCount64() - peer_profile_wait_started_)) return;
+        // An incoming L2CAP channel can still be configuring when the wait expires.
+        if (avdtp_get_connection_for_bd_addr(peer)) return;
+        if (!security_stage_.compare_exchange_strong(stage, SecurityStage::Profile)) return;
         uint16_t cid = 0;
         const auto status = a2dp_source_establish_stream(peer, &cid);
         log_negotiation("Secured AVDTP dispatch: ACL=0x%04X CID=%u status=0x%02X; SDP Audio Sink then signaling\n",
@@ -2093,8 +2094,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
             log_negotiation("AVDTP signaling ready: handle=0x%04X CID=%u elapsed=%llu ms\n", session_acl_handle_.load(), cid,
                             static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
+            ssc_a2dp_defer_source_discovery(defer_discovery ? cid : 0);
             if (defer_discovery) {
-                ssc_a2dp_defer_source_discovery(cid);
                 log_negotiation("VVT-1: deferring Discover on signaling CID=%u\n", cid);
             }
             /* Don't signal yet — wait for capability discovery to complete */
