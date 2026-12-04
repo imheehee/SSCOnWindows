@@ -18,6 +18,8 @@ if(BUILD_TESTING)
         unit/multicodec_headset_tests.cpp
         unit/smart_connect_tests.cpp
         ${CMAKE_SOURCE_DIR}/app/src/aptx_encoder.cpp
+        ${CMAKE_SOURCE_DIR}/app/src/lhdc_encoder.cpp
+        $<TARGET_OBJECTS:lhdcv5_objects>
         ${CMAKE_SOURCE_DIR}/app/src/ldac_encoder.cpp
         $<TARGET_OBJECTS:ldac_objects>
         ${CMAKE_SOURCE_DIR}/app/src/a760_payload.cpp
@@ -27,6 +29,7 @@ if(BUILD_TESTING)
     target_include_directories(a2dpwb_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/app/src
         ${CMAKE_SOURCE_DIR}/extern/libldac/inc
+        ${CMAKE_SOURCE_DIR}/extern/liblhdcv5/include
         ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty
     )
 

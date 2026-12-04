@@ -323,7 +323,7 @@ namespace
                 UiText("Press 'Scan Devices' to look for headsets, or 'Direct Connect' if you know the address.", "장치 검색으로 헤드셋을 찾거나 주소로 연결하세요."),
                 kGlyphInfo, Tone::Info } },
             { "status.waiting_saved_device",
-              { UiText("Waiting for the headset", "저장된 기기 대기 중"),
+              { UiText("Bluetooth ready · Waiting for a device", "Bluetooth 준비 완료 · 연결 대기 중"),
                 UiText("A760 is listening for the saved device to reconnect.", "A760에서 저장된 기기의 재연결을 기다립니다."),
                 UiText("Open the case or turn on the receiver. You can also select the device and press Connect.", "케이스를 열거나 수신기 전원을 켜세요. 기기를 선택하고 직접 연결할 수도 있습니다."),
                 kGlyphInfo, Tone::Info } },
@@ -733,6 +733,13 @@ namespace winrt::A2DPWBWinUI::implementation
             queue.TryEnqueue([weak]() {
                 auto captured = weak.get();
                 if (!captured || captured->trayExit_) return;
+                if (!captured->queuedReconnectAddress_.empty()) {
+                    const auto address = std::exchange(captured->queuedReconnectAddress_, {});
+                    const auto name = std::exchange(captured->queuedReconnectName_, {});
+                    captured->LoadDeviceAudio(address, true);
+                    captured->StartStream(address, name, UiText("Manual connection", "수동 연결"));
+                    return;
+                }
                 auto devices = captured->service_->get_devices();
                 captured->ScanButton().IsEnabled(true);
                 if (devices.empty()) {
@@ -1092,24 +1099,30 @@ namespace winrt::A2DPWBWinUI::implementation
         if (trayExit_) co_return;
         autoAdapterReady_ = ready;
         autoConnect_.reset_attempts(GetTickCount64());
-        if (ready) TryAutoConnect();
+        if (ready) {
+            if (settings_.auto_connect_mode != 2 && !service_->bluetooth_busy())
+                UpdateStatusCard(A2dpService::State::Idle, "status.waiting_saved_device");
+            TryAutoConnect();
+        }
     }
 
     void MainWindow::TryAutoConnect()
     {
         if (!service_ || !autoAdapterReady_ || a760ReplugPending_ || service_->bluetooth_busy() ||
             isStreaming_ || releasingSession_ || trayExit_ || a760Busy_ || sscBusy_ ||
-            applyingAudioSettings_ || pendingAudioSettings_ || restoringAudioSettings_ || firstRunShowing_) return;
+            applyingAudioSettings_ || pendingAudioSettings_ || restoringAudioSettings_ || firstRunShowing_ ||
+            !queuedReconnectAddress_.empty()) return;
         const auto mode = static_cast<auto_connect::Mode>(settings_.auto_connect_mode);
         if (mode == auto_connect::Mode::Off) return;
         const auto devices = AutoConnectDevices();
         auto incoming = service_->pending_incoming_peer();
         std::transform(incoming.begin(), incoming.end(), incoming.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         const auto now = GetTickCount64();
-        for (auto& address : service_->take_standby_observations()) {
-            std::transform(address.begin(), address.end(), address.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            autoConnect_.seen(address, now);
+        if (auto observed = service_->take_standby_observations()) {
+            for (auto& address : *observed)
+                std::transform(address.begin(), address.end(), address.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            autoConnect_.observe(*observed, now);
         }
         if (incoming.empty() && service_->standby_outbound_blocked()) return;
         const auto* next = autoConnect_.next(devices, mode, settings_.last_device_mac, incoming, now);
@@ -1130,7 +1143,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const auto priority = settings_.auto_connect_devices.find(selectedDevice_.addr_str);
         DeviceAutoConnectCombo().SelectedIndex(saved
             ? (priority == settings_.auto_connect_devices.end() ? 1 : std::clamp(priority->second + 1, 0, 2)) : -1);
-        AdaptiveReprobeButton().IsEnabled((saved || isStreaming_) && AdaptiveEncoder::available());
+        AdaptiveReprobeButton().IsEnabled((saved || isStreaming_) && (AdaptiveEncoder::available() || AdaptiveEncoder::r1_available()));
         updatingAutoConnect_ = false;
     }
 
@@ -1152,7 +1165,7 @@ namespace winrt::A2DPWBWinUI::implementation
         AppendLog(UiText("Scanning for Bluetooth audio devices (about 8 seconds)…", "Bluetooth 오디오 장치를 검색하고 있습니다. 약 8초 걸립니다."));
         ScanButton().IsEnabled(false);
         RefreshDeviceList();
-        ConnectButton().IsEnabled(false);
+        ConnectButton().IsEnabled(hasSelectedDevice_);
 
         service_->start_scan();
         // Scan result handled by scan_complete_callback (wired in constructor)
@@ -1179,6 +1192,12 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (!hasSelectedDevice_) {
             AppendLog(LogTag::Warn, UiText("Select a device first.", "먼저 연결할 장치를 선택하세요."));
+            return;
+        }
+        if (service_->is_scanning()) {
+            queuedReconnectAddress_ = selectedDevice_.addr_str;
+            queuedReconnectName_ = selectedDevice_.name;
+            service_->cancel_scan();
             return;
         }
         StartStream(selectedDevice_.addr_str, selectedDevice_.name, UiText("Connect", "연결"));
@@ -1218,6 +1237,12 @@ namespace winrt::A2DPWBWinUI::implementation
             StopStream();
             queuedReconnectAddress_ = mac;
             queuedReconnectName_ = name;
+            return;
+        }
+        if (service_->is_scanning()) {
+            queuedReconnectAddress_ = mac;
+            queuedReconnectName_ = name;
+            service_->cancel_scan();
             return;
         }
         StartStream(mac, name, UiText("Direct connect", "주소로 연결"));
@@ -1269,7 +1294,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         const bool ldac = selectedCodecIndex_ == 3;
         const bool aac = selectedCodecIndex_ == 1;
-        const bool fixed = (selectedCodecIndex_ >= 5 && selectedCodecIndex_ <= 8) || selectedCodecIndex_ == 11;
+        const bool fixed = (selectedCodecIndex_ >= 5 && selectedCodecIndex_ <= 8) || selectedCodecIndex_ == 11 || selectedCodecIndex_ == 13;
         auto quality = QualityCombo();
         const auto choice = quality.SelectedIndex();
         const auto aptxName = selectedCodecIndex_ == 6 ? "aptX" : selectedCodecIndex_ == 7 ? "aptX HD" : "aptX Low Latency";
@@ -1314,7 +1339,7 @@ namespace winrt::A2DPWBWinUI::implementation
             }
             fixedRate += L" kbps";
         } else if (selectedCodecIndex_ == 11) {
-            fixedRate = L"210 kbps · 48 kHz";
+            fixedRate = L"R1/R2 · 48 kHz";
         } else if (selectedCodecIndex_ == 5 && activeCodecName_ == "SBC XQ" && activeBitrateKbps_) {
             fixedRate = std::to_wstring(activeBitrateKbps_) + L" kbps";
         } else if (fixed) {
@@ -3041,7 +3066,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const bool officialAdaptive = (isStreaming_ || hasSelectedDevice_) &&
             connection_session::authenticate_before_profile(isStreaming_ ? startingProfile_.device_name : selectedDevice_.name);
         const auto officialNote = officialAdaptive
-            ? UiText("\nCVJ lists aptX Adaptive for VVT-1.", "\nCVJ 공식 사양 · VVT-1 aptX Adaptive 지원 표기.")
+            ? UiText("\nCVJ lists aptX Adaptive and LHDC for VVT-1.", "\nCVJ 공식 사양 · VVT-1 aptX Adaptive 및 LHDC 지원 표기.")
             : "";
         const bool ssc_options = selectedCodecIndex_ == 0;
         const bool ldac_options = selectedCodecIndex_ == 3;
@@ -3065,7 +3090,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                  L"SBC XQ에 필요한 듀얼 채널·16블록·8서브밴드·비트풀 조건을 만족하는 SBC SEP가 없습니다.")));
         codecEnabled(9, (caps.supported_ssc_modes & 4) != 0);
         codecEnabled(10, (caps.supported_ssc_modes & 8) != 0);
-        const bool adaptiveLocal = AdaptiveEncoder::available();
+        const bool adaptiveLocal = (AdaptiveEncoder::available() || AdaptiveEncoder::r1_available());
         const bool adaptiveCompatible = (caps.extra_codecs & 0x10) != 0;
         codecEnabled(11, adaptiveCompatible, adaptiveLocal);
         ToolTipService::SetToolTip(CodecCombo().Items().GetAt(RowFor(codecRows, 11)).as<ComboBoxItem>(),
@@ -3074,9 +3099,10 @@ namespace winrt::A2DPWBWinUI::implementation
                       caps.adaptive_busy && !adaptiveCompatible ? UiText(L"The compatible R2 endpoint is already in use.", L"호환 R2 엔드포인트가 이미 사용 중입니다.") :
                       !caps.adaptive_advertised && caps.discovery_incomplete ? UiText(L"Some endpoints could not be queried. See the AVDTP discovery log.", L"일부 SEP 조회에 실패했습니다. AVDTP 검색 로그를 확인하세요.") :
                       !caps.adaptive_advertised ? UiText(L"No 0x000000D7:0x00AD endpoint was advertised in this session.", L"이번 연결에 0x000000D7:0x00AD 엔드포인트가 없습니다.") :
-                      !adaptiveCompatible ? UiText(L"The peer's Adaptive profile does not match 48 kHz R2 stereo.", L"기기가 광고한 Adaptive 프로필이 48kHz R2 스테레오와 일치하지 않습니다.") :
-                      UiText(L"48 kHz R2 stereo available. Wireless playback requires testing.", L"48kHz R2 스테레오 사용 가능. 실물 재생 검증이 필요합니다.")));
-        for (unsigned i = 12; i <= 13; ++i) codecEnabled(i, false, false);
+                      !adaptiveCompatible ? UiText(L"The peer's Adaptive profile does not match 48 kHz R1/R2 stereo.", L"기기가 광고한 Adaptive 프로필이 48kHz R1/R2 스테레오와 일치하지 않습니다.") :
+                      UiText(L"48 kHz R1/R2 stereo available. Wireless playback requires testing.", L"48kHz R1/R2 스테레오 사용 가능. 실물 재생 검증이 필요합니다.")));
+        codecEnabled(12, false, false);
+        codecEnabled(13, (caps.extra_codecs & 0x20) != 0);
         RateCombo().Items().GetAt(1).as<ComboBoxItem>().Content(box_value(ldac_options ? L"96 kHz" : L"96 kHz SSC UHQ"));
         RateCombo().Items().GetAt(3).as<ComboBoxItem>().Content(box_value(ssc_options ? L"48 kHz SSC" : L"48 kHz"));
         for (uint32_t index = 1; index <= 5; ++index) {
@@ -3109,12 +3135,16 @@ namespace winrt::A2DPWBWinUI::implementation
         if (caps.extra_codecs & 4) add("aptX HD");
         if (caps.extra_codecs & 8) add("aptX Low Latency");
         if (caps.adaptive_advertised) add("aptX Adaptive");
+        if (caps.lhdc_versions & 1) add("LHDC V2");
+        if (caps.lhdc_versions & 2) add("LHDC V3/V4/LLAC");
+        if (caps.lhdc_versions & 4) add("LHDC V5");
+        if (caps.lhdc_versions & 8) add("LHDC LL");
         if (list.empty()) list = "none advertised";
         std::string text = UiText("Remote codecs: ", "기기 광고 코덱: ") + list;
         if (caps.extra_codecs & 1)
             text += UiText("\nSBC quality mode: XQ (dual channel)", "\nSBC 확장 품질: XQ (듀얼 채널)");
         text += UiText("\nAdaptive · local: ", "\nAdaptive · 로컬: ");
-        text += adaptiveLocal ? UiText("48 kHz R2 ready", "48kHz R2 준비됨") : UiText("unavailable", "사용 불가");
+        text += adaptiveLocal ? UiText("48 kHz R1/R2 host", "48kHz R1/R2 호스트") : UiText("unavailable", "사용 불가");
         text += UiText(" · this connection: ", " · 현재 연결: ");
         text += adaptiveCompatible && adaptiveLocal ? UiText("compatible endpoint", "호환 SEP 확인") :
             caps.adaptive_busy ? UiText("R2 endpoint in use", "R2 SEP 사용 중") :
@@ -3505,7 +3535,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!service_ || a760Busy_ || sscBusy_ || applyingAudioSettings_ || pendingAudioSettings_ ||
             restoringAudioSettings_ || releasingSession_ || adaptiveReprobeActive_ ||
-            !AdaptiveEncoder::available()) co_return;
+            !(AdaptiveEncoder::available() || AdaptiveEncoder::r1_available())) co_return;
         const auto mac = isStreaming_ ? startingProfile_.device_address : selectedDevice_.addr_str;
         const auto name = isStreaming_ ? startingProfile_.device_name : selectedDevice_.name;
         const bool restore = isStreaming_;
@@ -3603,7 +3633,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const AppSettings::DeviceAudioValues defaults{4, 0, 0, 0, 0, 0};
         const auto& values = found == settings_.device_audio.end() ? defaults : found->second;
         loadingDeviceAudio_ = true;
-        CodecCombo().SelectedIndex(RowFor(codecRows, std::clamp(values[0], 0, 11)));
+        CodecCombo().SelectedIndex(RowFor(codecRows, std::clamp(values[0], 0, 13)));
         QualityCombo().SelectedIndex(RowFor(qualityRows, std::clamp(values[1], 0, values[0] == 3 ? 3 : 2)));
         const auto rate = values[2];
         const int rateIndex = rate == 96000 ? 1 : rate == 44100 ? 2 : rate == 88200 && values[0] == 3 ? 5 :
@@ -3940,7 +3970,11 @@ namespace winrt::A2DPWBWinUI::implementation
         if (ready) {
             autoAdapterReady_ = true;
             autoConnect_.reset_attempts(GetTickCount64());
-            if (atStartup) TryAutoConnect();
+            if (atStartup) {
+                if (settings_.auto_connect_mode != 2 && !service_->bluetooth_busy())
+                    UpdateStatusCard(A2dpService::State::Idle, "status.waiting_saved_device");
+                TryAutoConnect();
+            }
         }
     }
 

@@ -112,6 +112,8 @@ jobs:
           Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
           Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
           Copy-Item dist/native-ssc/licenses "$dist" -Recurse
+          $lhdcNotices = New-Item -ItemType Directory -Force "$dist\licenses\liblhdcv5"
+          Copy-Item extern/liblhdcv5/LICENSE, extern/liblhdcv5/NOTICE "$lhdcNotices"
           $adaptive = 'experiments/aptx-adaptive/target/x86_64-pc-windows-msvc/release/ssc_aptx_adaptive.dll'
           Copy-Item $adaptive "$dist\winui"
           Copy-Item $adaptive "$dist\wx"

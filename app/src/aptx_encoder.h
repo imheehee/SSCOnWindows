@@ -114,10 +114,13 @@ private:
 
 class AdaptiveEncoder final : public AudioEncoder {
 public:
+    explicit AdaptiveEncoder(bool r1 = false)
+        : r1_(r1) {}
     ~AdaptiveEncoder() override {
         shutdown();
     }
     static bool available();
+    static bool r1_available();
     AudioCodec codec_type() const override {
         return AudioCodec::AptxAdaptive;
     }
@@ -127,13 +130,15 @@ public:
     bool init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) override;
     bool encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint32_t *size, uint32_t *frames) override;
     uint32_t get_pcm_frames_per_encode() const override {
-        return 1200;
+        return samples_;
     }
     uint32_t get_bitrate_kbps() const override {
-        return 210;
+        return bitrate_;
     }
     void shutdown() override;
 
 private:
     void *context_ = nullptr;
+    bool r1_;
+    uint32_t samples_ = 0, bitrate_ = 0;
 };

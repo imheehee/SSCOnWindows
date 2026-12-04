@@ -9,10 +9,10 @@ TEST_CASE("Idle auto-connect waits for incoming and never sweeps the offline lis
     const std::vector<Device> devices{{"Buds", "Buds"}, {"AirPods", "AirPods"}, {"VVT", "VVT"}, {"QCY", "QCY"}, {"Tinbuds", "Tinbuds"}};
     policy.reset_attempts(0);
     CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 7999) == nullptr);
-    REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "", 8000));
-    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 8000)->address == "AirPods");
-    policy.attempted("AirPods", 8000);
+    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 8000) == nullptr);
+    policy.observe({}, 20000);
     CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 120000) == nullptr);
+    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 86'400'000) == nullptr);
 
     REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "VVT", 120001));
     CHECK(policy.next(devices, Mode::Smart, "AirPods", "VVT", 120001)->address == "VVT");
@@ -24,27 +24,22 @@ TEST_CASE("Idle auto-connect waits for incoming and never sweeps the offline lis
     CHECK(policy.next(devices, Mode::Off, "VVT", "Buds", 130001) == nullptr);
 }
 
-TEST_CASE("Inquiry evidence outranks a blind page and failures cool down independently") {
+TEST_CASE("A still-visible receiver does not receive repeated pages") {
     using namespace auto_connect;
     Policy policy;
     const std::vector<Device> devices{{"Buds", "Buds", 1}, {"AirPods", "AirPods"}, {"VVT", "VVT"}};
-    policy.reset_attempts(100);
-    policy.seen("VVT", 9000);
+    policy.observe({"VVT"}, 9000);
     REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "", 9001));
     CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 9001)->address == "VVT");
     policy.attempted("VVT", 9001);
-    policy.seen("VVT", 11000);
-    policy.seen("AirPods", 11000);
-    REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "", 11001));
-    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 11001)->address == "AirPods");
-    policy.attempted("AirPods", 11001);
-    policy.attempted("Buds", 11500);
-    policy.seen("VVT", 19200);
-    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 19201)->address == "VVT");
-    policy.attempted("VVT", 19201);
-    policy.seen("VVT", 30000);
-    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 30000) == nullptr);
-    CHECK(policy.next(devices, Mode::Smart, "AirPods", "VVT", 30000)->address == "VVT");
+    policy.observe({"VVT"}, 40'000);
+    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 40'001) == nullptr);
+    policy.observe({}, 60'000);
+    policy.observe({"VVT", "AirPods"}, 80'000);
+    REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "", 80'001));
+    CHECK(policy.next(devices, Mode::Smart, "AirPods", "", 80'001)->address == "AirPods");
+    REQUIRE(policy.next(devices, Mode::Smart, "AirPods", "VVT", 80'001));
+    CHECK(policy.next(devices, Mode::Smart, "AirPods", "VVT", 80'001)->address == "VVT");
 }
 
 TEST_CASE("Incoming can preempt only an unestablished automatic ACL page") {

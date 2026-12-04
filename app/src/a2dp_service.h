@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <optional>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -140,6 +141,7 @@ public:
         bool ssc = false;
         uint8_t ldac_rates = 0;
         uint8_t extra_codecs = 0;
+        uint8_t lhdc_versions = 0;
         uint32_t rate_bits = 0;
         bool adaptive_advertised = false, adaptive_busy = false, discovery_incomplete = false;
         unsigned rate_options(int codec_index) const {
@@ -205,6 +207,7 @@ public:
 
     /* ---- Device scanning ---- */
     void start_scan();
+    void cancel_scan();
     bool is_scanning() const {
         return scanning_.load();
     }
@@ -242,7 +245,7 @@ public:
     }
     void allow_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
     std::string pending_incoming_peer();
-    std::vector<std::string> take_standby_observations();
+    std::optional<std::vector<std::string>> take_standby_observations();
     bool standby_outbound_blocked();
     bool prepare_standby() {
         return ensure_btstack_init();
@@ -305,9 +308,10 @@ private:
      * 3 = SSC, 4 = SSC UHQ2/96 kHz). Written on the worker thread right
      * after A2DP discovery, read from the UI thread. */
     std::atomic<uint32_t> device_rate_bits_{0};
+    std::atomic<uint8_t> device_lhdc_versions_{0};
     std::atomic<uint32_t> device_caps_bits_{0};
     std::atomic<uint8_t> device_ssc_cap_{0};
-    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0, uint32_t rate_bits = 0, bool adaptive_advertised = false, bool adaptive_busy = false, bool discovery_incomplete = false);
+    void set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq, uint8_t ssc_cap, uint8_t supported_modes = 0, uint8_t ldac_rates = 0, uint8_t extra_codecs = 0, uint32_t rate_bits = 0, bool adaptive_advertised = false, bool adaptive_busy = false, bool discovery_incomplete = false, uint8_t lhdc_versions = 0);
 
     /* ---- Callbacks ---- */
     StateCallback state_cb_;
@@ -339,6 +343,7 @@ private:
     /* ---- Worker thread ---- */
     std::mutex streaming_lifecycle_mutex_;
     std::thread scan_thread_;
+    std::atomic<bool> scan_cancelled_{false};
     std::function<void()> standby_cb_;
     std::thread worker_thread_;
     std::atomic<bool> running_{false};

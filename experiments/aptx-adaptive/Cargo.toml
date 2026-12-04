@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 aptx-native = { path = "upstream" }
+aptx-adaptive = { path = "upstream/r1" }
 
 [workspace]
 

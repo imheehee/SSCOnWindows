@@ -195,3 +195,17 @@ Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 �
 | 역할 및 거부 비교 | 일반 VVT-1 경로는 암호화 후 peer-first로 열린 채널을 채택한다. 명시적 재탐색은 local-first를 요청하되 실제 AVDTP 연결 방향을 기록한다. 동일한 SEP에서 GetCapabilities, SDP가 허용할 때 GetAllCapabilities의 Media Codec과 응답을 비교한다. SetConfiguration 거부에서 BTstack 고수준 이벤트에 없던 AVDTP category/error를 기록한다. | VVT-1 일반 연결과 재탐색 두 로그를 비교한다. 모두 Adaptive ID가 없다면, VVT-1에서 Adaptive 재생이 확인된 송신기의 Discover 및 Capability 캡처가 다음 증거다. 해당 ID를 보내지 않은 SEP에 Adaptive로 송신하지 않는다. 제조사 사양은 UI의 별도 정보로 표시한다. |
 
 참고 자료는 [CVJ VVT-1 공식 상품 사양](https://www.cvj-audio.com/store/categories/AMPs%20%26%20DACs), [BTstack AVDTP 명령 처리](https://github.com/bluekitchen/btstack/blob/master/src/classic/avdtp.c), [aptx-adaptive-linux Capability 구현](https://github.com/AKS-Logic/aptx-adaptive-linux/blob/main/crates/spa-codec-aptx-adaptive/src/caps.rs)이다.
+
+### 수신 세션 수명과 네이티브 Adaptive R1 / LHDC V5
+
+기준은 `87ca1ab`이다. 최신 사용자 로그 요약에서 ACL 본드·암호화 성공 후 약 156ms에 수신 AVDTP가 종료됐다. 기존 수신 경로에는 Discover 지연이 있었고, release 처리에서 CID를 지우면서도 Discover/Open/Start 대기자를 깨우지 않았다. 기존 로그만으로 상대 기기가 끊은 이유를 확정할 수 없다.
+
+- 등록 장치의 Page Scan은 유지한다. 자동 발신은 완료된 Inquiry에서 확인한 기기에만 허용한다. 같은 기기가 계속 보이면 한 번만 시도하고, 완전한 새 조사에서 사라졌다가 다시 보이면 재시도할 수 있다. 조사에서 보이지 않고 먼저 연락도 하지 않는 기기는 수동 연결이 필요할 수 있다. 수동 연결 요청은 검색 취소 및 완료를 기다린 뒤 우선 실행한다.
+- 수신 세션의 Discover를 바로 시작한다. 이미 검증한 VVT-1 지연 예외는 기존 경로를 사용한다. 현재 CID 또는 ACL의 종료가 Discover/Open/Start 대기를 해제한다. 이전 CID의 정리는 이후에 열린 채널을 닫지 않는다. AirPods 케이스, VVT-1 전원 전환, Galaxy Buds, QCY, Tinbuds, 트레이 장시간 대기는 실물에서 확인한다.
+- Adaptive R1은 같은 Qualcomm Vendor/Codec ID를 사용하지만 별도 비트스트림이다. 기존 R2 인코더와 분리한 R1 호스트 소스 타입 2를 구현했다. 네이티브 DLL은 48kHz 스테레오의 R1 672샘플/656바이트와 R2 1200샘플/656바이트를 시험한다. Source Type 0과 무손실은 범위 밖이다.
+- LHDC V5는 Savitech `0x053A:0x4C35` V5 ver.1에 대해 44.1/48kHz 스테레오 16/24비트, 네이티브 AOSP C 인코더, RTP와 2바이트 LHDC 미디어 헤더를 구현했다. 수신기 P7 비트레이트 제한과 MTU를 적용한다. V2 및 V3/V4·저지연 계열은 식별/기록한다. 해당 세대의 인코딩과 실제 VVT-1 LHDC 세대는 미확인이다. V5 구현과 세대별 호환성은 별도 검증이다.
+- LDAC/aptX 전송 회귀는 기존 재생 시계·패킷화·MTU·흐름 제어 시험을 실행한다. 이번 변경에서는 벤더 configuration 길이 검사와 신규 코덱 헤더를 MTU 송신 한도에 포함한다. LDAC 990kbps 고정 모드의 RF 손실과 aptX LL 잡음은 A760 실물로 확인해야 한다.
+
+VVT-1에 실제 Adaptive 또는 LHDC가 적용된 것으로 확인되는 Android 송신기에서 개발자 옵션의 Bluetooth HCI 스누프 로그를 켠다. VVT-1을 다시 연결하고 기기 상세/개발자 옵션에서 실제 적용 코덱을 확인한 뒤 10초 재생한다. 코덱이 바뀌는지 확인하고 bugreport의 btsnoop 로그를 확보한다. 비교할 항목은 SDP 서비스 UUID·AVDTP 버전, Discover/Capability의 SEID·Vendor/Codec·전체 바이트, SetConfiguration의 전체 바이트 및 수락, Open/Start, 최초 미디어 헤더와 타임스탬프다. 로그를 공유할 때는 키·다른 기기 트래픽을 제외한다.
+
+참고 자료는 [고정된 Adaptive R1/R2 송신 구현](https://github.com/AKS-Logic/aptx-adaptive-linux/tree/f21ecec771c5b415b959c67e93aa5ed9f91ab7c7), [LHDC V5 C 포트](https://github.com/WillyBilly06/LHDC-V5-Encoder/tree/3f9d1980fa9c57cdfb78792f9455a7dbac50edda), [Android LHDC V5 식별자](https://developer.android.com/reference/android/bluetooth/BluetoothCodecType)이다.

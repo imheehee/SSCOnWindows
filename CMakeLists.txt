@@ -61,7 +61,11 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
         endif()
     endforeach()
     string(REPLACE "${timer_start}" [=[
-static uint16_t ssc_delayed_source_cid;
+static uint16_t ssc_delayed_source_cid, ssc_immediate_source_cid;
+
+void ssc_a2dp_discover_incoming_now(uint16_t cid){
+    ssc_immediate_source_cid = cid;
+}
 static uint32_t ssc_discovery_timer_delay_ms;
 
 void ssc_a2dp_defer_source_discovery(uint16_t cid){
@@ -76,7 +80,9 @@ static void a2dp_config_process_timer_start(uint16_t avdtp_cid, uint32_t delay_m
     string(REPLACE "${discover_now}" [=[
     const bool peer_needs_time = role == AVDTP_ROLE_SOURCE && ssc_delayed_source_cid == connection->avdtp_cid;
     if (peer_needs_time) ssc_delayed_source_cid = 0;
-    if (config_process->outgoing_active && !peer_needs_time){
+    const bool incoming_ready = role == AVDTP_ROLE_SOURCE && ssc_immediate_source_cid == connection->avdtp_cid;
+    if (incoming_ready) ssc_immediate_source_cid = 0;
+    if ((config_process->outgoing_active || incoming_ready) && !peer_needs_time){
         log_info("discover seps");]=] a2dp_source "${a2dp_source}")
     string(REPLACE "${discover_later}"
                    "a2dp_config_process_timer_start(connection->avdtp_cid, peer_needs_time ? 500 : A2DP_SET_CONFIG_DELAY_MS);"
@@ -259,6 +265,12 @@ if(MSVC)
     target_include_directories(ldac_objects PRIVATE extern/libldac/msvc)
     target_compile_options(ldac_objects PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/extern/libldac/msvc/compat.h")
 endif()
+
+file(GLOB LHDCV5_ENCODER_SOURCES CONFIGURE_DEPENDS extern/liblhdcv5/src/*.c)
+add_library(lhdcv5_objects OBJECT ${LHDCV5_ENCODER_SOURCES})
+target_include_directories(lhdcv5_objects PRIVATE extern/liblhdcv5/include)
+target_compile_definitions(lhdcv5_objects PRIVATE LHDCV5_MAX_SAMPLE_RATE=48000)
+set_property(TARGET lhdcv5_objects PROPERTY C_STANDARD 99)
 
 # Replaceable LGPL aptX engine. Keep it separate from the application archive.
 add_library(freeaptx SHARED extern/libfreeaptx/freeaptx.c)

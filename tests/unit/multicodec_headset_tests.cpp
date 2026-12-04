@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "lhdc_encoder.h"
 #include "adaptive_wire.h"
 #include "connection_session.h"
 #include "doctest/doctest.h"
@@ -110,6 +111,13 @@ TEST_CASE("Adaptive requires an R2 48 kHz stereo capability and emits its RTP he
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 8);
     config[15] = 0;
     CHECK(adaptive::stereo_mode(config.data(), config.size()) == 0);
+    const auto &legacy = adaptive::source_capabilities;
+    auto r1 = adaptive::endpoint(3, legacy.data(), legacy.size());
+    CHECK(r1.r1);
+    CHECK(adaptive::configuration(r1, negotiated) == 40);
+    CHECK(negotiated[6] == 0x12);
+    CHECK(negotiated[15] == 0);
+    CHECK(negotiated[16] == 0xaa);
     std::array<uint8_t, 12> bytes{};
     audio_timing::media_rtp_header(bytes.data(), 0x1234, 2400, false, 0xa3);
     const std::array<uint8_t, 12> expected{0x80, 0x60, 0x12, 0x34, 0, 0, 9, 0x60, 0, 0, 0, 0xa3};
@@ -343,4 +351,40 @@ TEST_CASE("Retry sends the same RTP sequence; the AAC marker stays on the last f
     CHECK(initial[1] == 0x60);
     CHECK(final[1] == 0xe0);
     CHECK(std::equal(initial.begin() + 4, initial.end(), final.begin() + 4));
+}
+
+TEST_CASE("LHDC V5 produces bounded native media for advertised PCM modes") {
+    CHECK(lhdc::version_bit(0x53a, 0x4c32) == 1);
+    CHECK(lhdc::version_bit(0x53a, 0x4c33) == 2);
+    CHECK(lhdc::version_bit(0x53a, 0x4c35) == 4);
+    CHECK(lhdc::version_bit(0xd7, 0x4c35) == 0);
+    for (uint32_t rate : {44100u, 48000u}) for (const auto bits : {uint8_t{2}, uint8_t{4}}) {
+        auto peer = lhdc::capabilities;
+        peer[7] = 0x10 | bits;
+        lhdc::Endpoint endpoint{};
+        REQUIRE(lhdc::parse_v5(3, peer.data(), peer.size(), endpoint));
+        CHECK_FALSE(lhdc::parse_v5(3, peer.data(), peer.size() - 1, endpoint));
+        const auto config = lhdc::configuration(endpoint, rate);
+        CHECK(config[6] == lhdc::rate_bit(rate));
+        CHECK(config[7] == (0x10 | bits));
+        LhdcEncoder encoder(config[7]);
+        CHECK_FALSE(encoder.init(301, EncoderQuality::High, rate, 2));
+        REQUIRE(encoder.init(679, EncoderQuality::High, rate, 2));
+        const auto samples = encoder.get_pcm_frames_per_encode();
+        REQUIRE(samples > 0);
+        std::vector<uint8_t> pcm(samples * (bits == 2 ? 8 : 4));
+        std::array<uint8_t, 679> payload{};
+        unsigned sent = 0;
+        for (unsigned i = 0; i < 100; ++i) {
+            uint32_t size = payload.size(), frames = 0;
+            REQUIRE(encoder.encode(pcm.data(), pcm.size(), payload.data(), &size, &frames));
+            CHECK(size + lhdc::payload_header <= 679);
+            if (size) {
+                CHECK(frames > 0);
+                CHECK(lhdc::packet_flags(frames) == frames * 4);
+                sent += frames;
+            }
+        }
+        CHECK(sent > 80);
+    }
 }

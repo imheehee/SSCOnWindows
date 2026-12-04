@@ -32,6 +32,7 @@ enum class AudioCodec {
     AptxLl,
     AptxAdaptive,
     SbcXq,
+    LhdcV5,
 };
 
 /* Quality mode (codec-specific interpretation) */

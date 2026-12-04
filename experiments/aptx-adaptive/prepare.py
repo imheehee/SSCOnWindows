@@ -16,6 +16,14 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(["git", "-C", directory, "checkout", "-q", "--detach", PIN], check=True)
     root = Path(directory)
     shutil.copytree(root / "crates/aptx-native", target)
+    legacy = target / "r1"
+    shutil.copytree(root / "crates/aptx-adaptive", legacy)
+    manifest = legacy / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        .replace("edition.workspace = true", 'edition = "2024"')
+                        .replace("license.workspace = true", 'license = "MIT"')
+                        .replace("rust-version.workspace = true\n", "")
+                        .replace("[lints]\nworkspace = true\n", ""), encoding="utf-8")
     for notice in ("LICENSE", "LEGAL.md"):
         shutil.copy2(root / notice, target)
 

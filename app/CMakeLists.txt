@@ -56,6 +56,8 @@ add_library(a2dpwb_core STATIC
     src/ssc_encoder.cpp
     src/ldac_encoder.cpp
     src/aptx_encoder.cpp
+    src/lhdc_encoder.cpp
+    $<TARGET_OBJECTS:lhdcv5_objects>
     $<TARGET_OBJECTS:ldac_objects>
     src/ssc_daemon_backend.cpp
     src/ssc_runtime.cpp
@@ -75,7 +77,7 @@ add_library(a2dpwb_core STATIC
     src/localization.cpp
 )
 
-target_include_directories(a2dpwb_core PRIVATE ${CMAKE_SOURCE_DIR}/extern/libldac/inc)
+target_include_directories(a2dpwb_core PRIVATE ${CMAKE_SOURCE_DIR}/extern/libldac/inc ${CMAKE_SOURCE_DIR}/extern/liblhdcv5/include)
 target_include_directories(a2dpwb_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/extern/json/include

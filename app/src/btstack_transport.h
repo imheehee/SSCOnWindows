@@ -13,6 +13,7 @@
 
 #include "audio_encoder.h"
 #include "ldac_encoder.h"
+#include "lhdc_encoder.h"
 #include "aptx_encoder.h"
 #include "adaptive_wire.h"
 #include "auto_connect.h"
@@ -27,6 +28,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <optional>
 #include <atomic>
 #include <mutex>
 #include <functional>
@@ -121,7 +123,7 @@ public:
                       bool automatic = false, bool adaptive_reprobe = false);
     void set_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
     std::string pending_incoming_peer();
-    std::vector<std::string> take_standby_observations();
+    std::optional<std::vector<std::string>> take_standby_observations();
     void reserve_radio(bool reserved) {
         radio_reserved_.store(reserved);
     }
@@ -152,7 +154,10 @@ public:
 
     /*
      * Disconnect from the remote device */
-    bool disconnect();
+    bool disconnect(uint16_t expected_cid = 0);
+    void request_scan_cancel(bool cancel = true) {
+        scan_cancel_requested_.store(cancel);
+    }
 
     /* Cancel any blocking wait_for_event() calls (thread-safe) */
     void cancel_pending_waits();
@@ -321,6 +326,8 @@ public:
         bool adaptive_advertised = false, adaptive_busy = false, discovery_incomplete = false;
         std::vector<adaptive::Endpoint> adaptive_seps;
         uint64_t media_codec_seps = 0;
+        uint8_t lhdc_versions = 0;
+        std::vector<lhdc::Endpoint> lhdc_v5_seps;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
@@ -414,7 +421,8 @@ private:
     bool standby_inquiry_started_ = false;
     uint64_t next_standby_inquiry_ = 0;
     uint64_t standby_inquiry_start_ = 0;
-    std::vector<std::string> standby_observations_; // guarded by peer_mutex_
+    std::optional<std::vector<std::string>> completed_observations_; // guarded by peer_mutex_
+    std::vector<std::string> standby_observations_;                  // guarded by peer_mutex_
     std::function<void()> standby_cb_;
     bool requested_vvt_profile_ = false;
     uint64_t peer_profile_wait_started_ = 0; // BTstack thread only
@@ -451,6 +459,19 @@ private:
     uint8_t aac_local_seid_ = 0;
     uint8_t ssc_local_seid_ = 0;
     uint8_t ldac_local_seid_ = 0;
+    uint8_t lhdc_local_seid_ = 0;
+    uint8_t lhdc_sequence_ = 0;
+    std::array<uint8_t, lhdc::capabilities.size()> lhdc_config_{};
+
+public:
+    bool adaptive_r1() const {
+        return adaptive_configuration_[15] == 0;
+    }
+    uint8_t lhdc_pcm_config() const {
+        return lhdc_config_[7];
+    }
+
+private:
     uint8_t aptx_seids_[3]{};
     uint8_t adaptive_seid_ = 0;
     std::array<uint8_t, adaptive::max_capability_size> adaptive_configuration_{};
@@ -548,6 +569,9 @@ private:
 
     /* Inquiry state */
     std::atomic<bool> inquiry_active_{false};
+    std::atomic<bool> scan_cancel_requested_{false};
+    bool scan_cancel_sent_ = false;       // BTstack run loop
+    bool manual_inquiry_started_ = false; // BTstack run loop
     std::atomic<uint32_t> inquiry_found_count_{0};
     std::vector<DiscoveredDevice> discovered_devices_;
 

@@ -19,3 +19,18 @@ try:
     assert dll.ssc_adaptive_encode(handle, pcm, 1200, packet, len(packet)) == 656
 finally:
     dll.ssc_adaptive_destroy(handle)
+
+
+dll.ssc_adaptive_create_r1.argtypes = [c.c_size_t]
+dll.ssc_adaptive_create_r1.restype = c.c_void_p
+dll.ssc_adaptive_samples.argtypes = [c.c_void_p]
+dll.ssc_adaptive_samples.restype = c.c_size_t
+handle = dll.ssc_adaptive_create_r1(656)
+assert handle
+try:
+    samples = dll.ssc_adaptive_samples(handle)
+    assert samples == 672
+    pcm = (c.c_int32 * (samples * 2))()
+    assert dll.ssc_adaptive_encode(handle, pcm, samples, packet, 656) == 656
+finally:
+    dll.ssc_adaptive_destroy(handle)

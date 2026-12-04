@@ -755,9 +755,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                         }
                     }
 
-                    g_ctx.timestamp += g_ctx.active_codec == AudioCodec::LDAC && ok
-                                           ? out_frames * ldac::frame_samples(encode_sr)
-                                           : pcm_frames_per_encode;
+                    if (ok && g_ctx.active_codec == AudioCodec::LDAC)
+                        g_ctx.timestamp += out_frames * ldac::frame_samples(encode_sr);
+                    else if (ok && g_ctx.active_codec == AudioCodec::LhdcV5)
+                        g_ctx.timestamp += out_frames * pcm_frames_per_encode;
+                    else
+                        g_ctx.timestamp += pcm_frames_per_encode;
                     offset += bytes_per_encode;
                 }
 
@@ -819,6 +822,8 @@ static const char *codec_name_for(AudioCodec c) {
         return "SBC XQ";
     case AudioCodec::SSC:
         return "SSC";
+    case AudioCodec::LhdcV5:
+        return "LHDC V5";
     case AudioCodec::LDAC:
         return "LDAC";
     case AudioCodec::AAC:
@@ -846,8 +851,9 @@ A2dpService::~A2dpService() {
 }
 
 void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
-                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs, uint32_t rate_bits, bool adaptive_advertised, bool adaptive_busy, bool discovery_incomplete) {
+                                  uint8_t ssc_cap, uint8_t supported_modes, uint8_t ldac_rates, uint8_t extra_codecs, uint32_t rate_bits, bool adaptive_advertised, bool adaptive_busy, bool discovery_incomplete, uint8_t lhdc_versions) {
     device_rate_bits_.store(rate_bits, std::memory_order_relaxed);
+    device_lhdc_versions_.store(lhdc_versions, std::memory_order_relaxed);
     device_ssc_cap_.store(ssc_cap, std::memory_order_relaxed);
     uint32_t bits = 1u;
     if (sbc) bits |= (1u << 1);
@@ -872,6 +878,7 @@ A2dpService::DeviceCaps A2dpService::get_device_caps() const {
     c.adaptive_busy = (bits & (1u << 6)) != 0;
     c.discovery_incomplete = (bits & (1u << 7)) != 0;
     c.rate_bits = device_rate_bits_.load(std::memory_order_relaxed);
+    c.lhdc_versions = device_lhdc_versions_.load(std::memory_order_relaxed);
     c.sbc = (bits & (1u << 1)) != 0;
     c.aac = (bits & (1u << 2)) != 0;
     c.ssc = (bits & (1u << 3)) != 0;
@@ -1190,9 +1197,9 @@ std::string A2dpService::pending_incoming_peer() {
     return lock && transport_ ? transport_->pending_incoming_peer() : std::string{};
 }
 
-std::vector<std::string> A2dpService::take_standby_observations() {
+std::optional<std::vector<std::string>> A2dpService::take_standby_observations() {
     std::unique_lock<std::mutex> lock(transport_mutex_, std::try_to_lock);
-    return lock && transport_ ? transport_->take_standby_observations() : std::vector<std::string>{};
+    return lock && transport_ ? transport_->take_standby_observations() : std::nullopt;
 }
 
 bool A2dpService::standby_outbound_blocked() {
@@ -1299,10 +1306,14 @@ void A2dpService::start_scan() {
     std::lock_guard<std::mutex> lifecycle(streaming_lifecycle_mutex_);
     if (bluetooth_busy()) return;
     if (scan_thread_.joinable()) scan_thread_.join();
+    scan_cancelled_.store(false);
     scanning_.store(true);
     {
         std::lock_guard<std::mutex> lock(transport_mutex_);
-        if (transport_) transport_->reserve_radio(true);
+        if (transport_) {
+            transport_->request_scan_cancel(false);
+            transport_->reserve_radio(true);
+        }
     }
     notify_state(state_.load(), L("status.initializing_scan"));
     try {
@@ -1317,6 +1328,12 @@ void A2dpService::start_scan() {
         std::lock_guard<std::mutex> lock(cb_mutex_);
         if (scan_complete_cb_) scan_complete_cb_();
     }
+}
+
+void A2dpService::cancel_scan() {
+    scan_cancelled_.store(true);
+    std::lock_guard<std::mutex> lock(transport_mutex_);
+    if (scanning_.load() && transport_) transport_->request_scan_cancel();
 }
 
 /* SEH wrapper — must be a free function without C++ objects to satisfy MSVC */
@@ -1361,6 +1378,7 @@ void A2dpService::scan_thread_func_inner() {
         notify_state(State::Error, "Bluetooth inquiry still in progress");
         return;
     }
+    if (scan_cancelled_.load()) return;
     transport_->scan_devices(8);
 
     const auto &results = transport_->get_discovered_devices();
@@ -1582,9 +1600,10 @@ void A2dpService::streaming_thread_func_inner() {
     const auto codec_index = ProfileManager::codec_to_index(p.codec);
     constexpr AudioCodec codecs[]{AudioCodec::SSC, AudioCodec::AAC, AudioCodec::SBC, AudioCodec::LDAC,
                                   AudioCodec::SSC, AudioCodec::SbcXq, AudioCodec::Aptx, AudioCodec::AptxHd, AudioCodec::AptxLl};
-    const auto requested_codec = codec_index == 11 ? AudioCodec::AptxAdaptive : codec_index < 9 ? codecs[codec_index]
-                                                                                                : AudioCodec::SSC;
-    const bool direct_extra_codec = (codec_index >= 5 && codec_index <= 8) || codec_index == 11;
+    const auto requested_codec = codec_index == 13 ? AudioCodec::LhdcV5 : codec_index == 11 ? AudioCodec::AptxAdaptive
+                                                                      : codec_index < 9     ? codecs[codec_index]
+                                                                                            : AudioCodec::SSC;
+    const bool direct_extra_codec = (codec_index >= 5 && codec_index <= 8) || codec_index == 11 || codec_index == 13;
     if (codec_index == 9) {
         p.sample_rate = 48000;
         p.ssc_48_mode = Ssc48Mode::HiFi;
@@ -1680,6 +1699,7 @@ void A2dpService::streaming_thread_func_inner() {
     for (unsigned i = 0; i < 3; ++i)
         if (transport->compatible_capture_rate(aptx::codecs[i].kind, 0)) extra_codecs |= 2u << i;
     if (transport->compatible_capture_rate(AudioCodec::AptxAdaptive, 0)) extra_codecs |= 0x10;
+    if (transport->compatible_capture_rate(AudioCodec::LhdcV5, 0)) extra_codecs |= 0x20;
     uint32_t rate_bits = 0;
     const auto record_rates = [&](int index, AudioCodec codec) {
         if (transport->compatible_capture_rate(codec, 44100)) rate_bits |= 1u << (2 * index);
@@ -1690,13 +1710,14 @@ void A2dpService::streaming_thread_func_inner() {
     record_rates(5, AudioCodec::SbcXq);
     for (unsigned i = 0; i < 3; ++i) record_rates(6 + i, aptx::codecs[i].kind);
     record_rates(11, AudioCodec::AptxAdaptive);
+    record_rates(13, AudioCodec::LhdcV5);
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                     (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs,
-                    rate_bits, raw_caps.adaptive_advertised, raw_caps.adaptive_busy, raw_caps.discovery_incomplete);
+                    rate_bits, raw_caps.adaptive_advertised, raw_caps.adaptive_busy, raw_caps.discovery_incomplete, raw_caps.lhdc_versions);
     if (p.adaptive_reprobe) {
         transport->log_audio_diagnostic("Adaptive fresh probe: advertised=" + std::to_string(raw_caps.adaptive_advertised) +
-                                        " free_R2=" + std::to_string(raw_caps.adaptive_seps.size()) +
-                                        " busy_R2=" + std::to_string(raw_caps.adaptive_busy) +
+                                        " free_Adaptive=" + std::to_string(raw_caps.adaptive_seps.size()) +
+                                        " busy_Adaptive=" + std::to_string(raw_caps.adaptive_busy) +
                                         " incomplete=" + std::to_string(raw_caps.discovery_incomplete));
         if (!transport->compatible_capture_rate(AudioCodec::AptxAdaptive, 48000)) {
             notify_state(State::Error, raw_caps.adaptive_busy ? "error.adaptive_busy" : raw_caps.adaptive_advertised ? "error.adaptive_incompatible"
@@ -1849,8 +1870,8 @@ void A2dpService::streaming_thread_func_inner() {
 
     uint32_t sr = wasapi_capture.get_sample_rate();
     uint32_t ch = wasapi_capture.get_channels();
-    uint32_t use_ch = (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxAdaptive || aptx::supported(selected_codec) || selected_codec == AudioCodec::SbcXq) ? 2 : auto_rate ? automatic_channels
-                                                                                                                                                                                                   : std::min(ch, 2u);
+    uint32_t use_ch = (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxAdaptive || selected_codec == AudioCodec::LhdcV5 || aptx::supported(selected_codec) || selected_codec == AudioCodec::SbcXq) ? 2 : auto_rate ? automatic_channels
+                                                                                                                                                                                                                                           : std::min(ch, 2u);
     g_ctx.active_channels = use_ch;
     LOG_INFO("A2dpService: WASAPI capture init OK (sr=%u ch=%u use_ch=%u)", sr, ch, use_ch);
 
@@ -1912,7 +1933,10 @@ void A2dpService::streaming_thread_func_inner() {
         encoder = std::make_unique<AptxEncoder>(selected_codec);
         break;
     case AudioCodec::AptxAdaptive:
-        encoder = std::make_unique<AdaptiveEncoder>();
+        encoder = std::make_unique<AdaptiveEncoder>(transport->adaptive_r1());
+        break;
+    case AudioCodec::LhdcV5:
+        encoder = std::make_unique<LhdcEncoder>(transport->lhdc_pcm_config());
         break;
     case AudioCodec::LDAC:
         encoder = std::make_unique<LdacEncoder>(p.bit_depth == 24);
@@ -1960,7 +1984,10 @@ void A2dpService::streaming_thread_func_inner() {
      *   SSC     : int32 fixed (daemon wire protocol, AGENTS.md landmine #3)
      *   SBC/AAC : int16 fixed */
     int bit_depth_index = ProfileManager::bit_depth_to_index(p.bit_depth);
-    uint32_t sample_bytes = (selected_codec == AudioCodec::SSC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive || (selected_codec == AudioCodec::LDAC && p.bit_depth == 24)) ? 4 : 2;
+    uint32_t sample_bytes = (selected_codec == AudioCodec::SSC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive || (selected_codec == AudioCodec::LDAC && p.bit_depth == 24) ||
+                             (selected_codec == AudioCodec::LhdcV5 && (transport->lhdc_pcm_config() & 2)))
+                                ? 4
+                                : 2;
     LOG_INFO("A2dpService: encoder config: bit_depth_index=%d codec=%s sample_bytes=%u mtu=%u",
              bit_depth_index, codec_name_for(selected_codec), sample_bytes, media_mtu);
 
@@ -2029,7 +2056,7 @@ void A2dpService::streaming_thread_func_inner() {
                                  wasapi_capture.get_mix_valid_bits(),
                                  wasapi_capture.mix_is_integer_pcm(),
                                  encoder->get_pcm_frames_per_encode(),
-                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive) && sample_bytes == 4 ? 24u : sample_bytes * 8,
+                                 transport->playout_buffer(), (selected_codec == AudioCodec::LDAC || selected_codec == AudioCodec::AptxHd || selected_codec == AudioCodec::AptxAdaptive || selected_codec == AudioCodec::LhdcV5) && sample_bytes == 4 ? 24u : sample_bytes * 8,
                                  sample_bytes * 8, static_cast<uint32_t>(g_ctx.bytes_per_sample * 8)};
 
     /* Save device for future use */

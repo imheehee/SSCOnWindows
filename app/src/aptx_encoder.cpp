@@ -62,6 +62,8 @@ namespace {
 struct AdaptiveApi {
     HMODULE module = nullptr;
     void *(*create)() = nullptr;
+    void *(*create_r1)(size_t) = nullptr;
+    size_t (*samples)(const void *) = nullptr;
     void (*destroy)(void *) = nullptr;
     size_t (*encode)(void *, const int32_t *, size_t, uint8_t *, size_t) = nullptr;
 
@@ -75,6 +77,8 @@ struct AdaptiveApi {
         module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module) return;
         create = reinterpret_cast<decltype(create)>(GetProcAddress(module, "ssc_adaptive_create"));
+        create_r1 = reinterpret_cast<decltype(create_r1)>(GetProcAddress(module, "ssc_adaptive_create_r1"));
+        samples = reinterpret_cast<decltype(samples)>(GetProcAddress(module, "ssc_adaptive_samples"));
         destroy = reinterpret_cast<decltype(destroy)>(GetProcAddress(module, "ssc_adaptive_destroy"));
         encode = reinterpret_cast<decltype(encode)>(GetProcAddress(module, "ssc_adaptive_encode"));
     }
@@ -101,20 +105,46 @@ bool AdaptiveEncoder::available() {
     return ready;
 }
 
+bool AdaptiveEncoder::r1_available() {
+    static const bool ready = [] {
+        const auto &api = adaptive_api();
+        if (!api.create_r1 || !api.samples || !api.destroy || !api.encode) return false;
+        auto *context = api.create_r1(adaptive::payload);
+        if (!context) return false;
+        const auto samples = api.samples(context);
+        std::array<int32_t, adaptive::samples * 2> pcm{};
+        std::array<uint8_t, adaptive::payload> output{};
+        const bool valid = samples && samples <= adaptive::samples &&
+                           api.encode(context, pcm.data(), samples, output.data(), output.size()) == output.size();
+        api.destroy(context);
+        return valid;
+    }();
+    return ready;
+}
+
 bool AdaptiveEncoder::init(uint16_t mtu, EncoderQuality, uint32_t rate, uint32_t channels) {
     shutdown();
-    if (mtu < adaptive::payload || rate != adaptive::rate || channels != 2 || !available()) return false;
-    context_ = adaptive_api().create();
-    return context_ != nullptr;
+    if (mtu < adaptive::payload || rate != adaptive::rate || channels != 2 ||
+        !(r1_ ? r1_available() : available())) return false;
+    const auto &api = adaptive_api();
+    context_ = r1_ ? api.create_r1(adaptive::payload) : api.create();
+    if (!context_) return false;
+    samples_ = r1_ ? static_cast<uint32_t>(api.samples(context_)) : adaptive::samples;
+    if (!samples_ || samples_ > adaptive::samples) {
+        shutdown();
+        return false;
+    }
+    bitrate_ = adaptive::payload * 8 * rate / samples_ / 1000;
+    return true;
 }
 
 bool AdaptiveEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint32_t *size, uint32_t *frames) {
     const auto capacity = *size;
     *size = *frames = 0;
     std::array<int32_t, adaptive::samples * 2> input;
-    if (!context_ || bytes != sizeof(input)) return false;
+    if (!context_ || bytes != samples_ * 2 * sizeof(int32_t)) return false;
     std::memcpy(input.data(), pcm, bytes);
-    if (adaptive_api().encode(context_, input.data(), adaptive::samples, out, capacity) != adaptive::payload) return false;
+    if (adaptive_api().encode(context_, input.data(), samples_, out, capacity) != adaptive::payload) return false;
     *size = adaptive::payload;
     *frames = 1;
     return true;

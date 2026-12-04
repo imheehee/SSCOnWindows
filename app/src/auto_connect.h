@@ -58,14 +58,19 @@ public:
         observed_.erase(address);
     }
 
-    void reset_attempts(uint64_t now) {
-        idle_since_ = now;
-        blind_used_ = false;
+    void reset_attempts(uint64_t) {
         observed_.clear();
     }
 
-    void seen(const std::string &address, uint64_t now) {
-        observed_[address] = now;
+    void observe(const std::vector<std::string> &addresses, uint64_t now) {
+        for (auto it = paged_.begin(); it != paged_.end();) {
+            if (std::find(addresses.begin(), addresses.end(), *it) == addresses.end())
+                it = paged_.erase(it);
+            else
+                ++it;
+        }
+        observed_.clear();
+        for (const auto &address : addresses) observed_.emplace(address, now);
     }
 
     const Device *next(const std::vector<Device> &devices, Mode mode,
@@ -79,26 +84,20 @@ public:
             }
         }
         const Device *best = nullptr;
-        bool best_seen = false;
         for (const auto &candidate : devices) {
             if (!allowed(mode, candidate.address, last)) continue;
             const auto state = attempts_.find(candidate.address);
             if (state != attempts_.end() && state->second.after > now) continue;
-            const bool recent = recently_seen(candidate.address, now);
-            // Allow one blind page after an incoming-only observation window.
-            if (!recent && (blind_used_ || now - idle_since_ < 8000)) continue;
-            if (!best || (recent && !best_seen) ||
-                (recent == best_seen && (candidate.priority > best->priority ||
-                                         (candidate.priority == best->priority && candidate.address == last)))) {
+            if (!recently_seen(candidate.address, now) || paged_.count(candidate.address)) continue;
+            if (!best || candidate.priority > best->priority ||
+                (candidate.priority == best->priority && candidate.address == last))
                 best = &candidate;
-                best_seen = recent;
-            }
         }
         return best;
     }
 
     void attempted(const std::string &address, uint64_t now, bool incoming = false) {
-        if (!incoming && !recently_seen(address, now)) blind_used_ = true;
+        paged_.insert(address);
         observed_.erase(address);
         auto &attempt = attempts_[address];
         attempt.after = now + (10000ULL << std::min(attempt.failures, 3u));
@@ -122,8 +121,7 @@ private:
         uint64_t after = 0;
         uint64_t incoming_after = 0;
     };
-    uint64_t idle_since_ = 0;
-    bool blind_used_ = false;
+    std::set<std::string> paged_;
     std::map<std::string, uint64_t> observed_;
     std::map<std::string, Attempt> attempts_;
     std::set<std::string> disabled_, disconnected_;
