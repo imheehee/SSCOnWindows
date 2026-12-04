@@ -47,7 +47,8 @@ public:
     bool start_with_windows = false;
     bool start_minimized = false;
     bool minimize_to_tray = true;
-    bool auto_connect_on_start = false;
+    int auto_connect_mode = 0;                       // Smart, last only, off
+    std::map<std::string, int> auto_connect_devices; // -1 blocked, 0 normal, 1 preferred
 
     /* Appearance (PLAN_UX_DESIGN Faz 3)
      * mica_enabled: translucent Mica backdrop. When false the window keeps the

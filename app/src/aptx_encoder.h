@@ -25,7 +25,8 @@ inline constexpr unsigned bits_per_stereo_sample(AudioCodec codec) {
     return codec == AudioCodec::AptxHd ? 12 : 8;
 }
 inline constexpr unsigned packet_samples(AudioCodec codec, unsigned rate, unsigned payload_mtu) {
-    const auto limit = codec == AudioCodec::AptxLl ? rate * 75 / 10000 : 256u;
+    const auto limit = codec == AudioCodec::AptxLl ? rate * 75 / 10000 : codec == AudioCodec::AptxHd ? rate / 125
+                                                                                                     : 256u;
     const auto frame_bytes = bits_per_stereo_sample(codec) / 2;
     return std::min(limit / 4, payload_mtu / frame_bytes) * 4;
 }

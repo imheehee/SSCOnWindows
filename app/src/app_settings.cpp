@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 
@@ -41,7 +42,15 @@ void AppSettings::load() {
     start_with_windows = j.value("start_with_windows", start_with_windows);
     start_minimized = j.value("start_minimized", start_minimized);
     minimize_to_tray = j.value("minimize_to_tray", minimize_to_tray);
-    auto_connect_on_start = j.value("auto_connect_on_start", auto_connect_on_start);
+    // Preserve the previous explicit opt-out. A legacy opt-in now uses Smart.
+    auto_connect_mode = std::clamp(j.value("auto_connect_mode",
+                                           j.value("auto_connect_on_start", true) ? 0 : 2),
+                                   0, 2);
+    try {
+        auto_connect_devices = j.value("auto_connect_devices", auto_connect_devices);
+    } catch (const json::exception &) {
+        auto_connect_devices.clear();
+    }
 
     /* Appearance */
     mica_enabled = j.value("mica_enabled", mica_enabled);
@@ -104,7 +113,9 @@ void AppSettings::save() const {
     j["start_with_windows"] = start_with_windows;
     j["start_minimized"] = start_minimized;
     j["minimize_to_tray"] = minimize_to_tray;
-    j["auto_connect_on_start"] = auto_connect_on_start;
+    j["auto_connect_mode"] = auto_connect_mode;
+    j["auto_connect_devices"] = auto_connect_devices;
+    j["auto_connect_on_start"] = auto_connect_mode != 2; // readable by older releases
 
     /* Appearance */
     j["mica_enabled"] = mica_enabled;

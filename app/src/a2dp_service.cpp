@@ -576,15 +576,18 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     if (request == 3) {
                         desired = ldac_quality < 0 ? 1 : ldac_quality;
                         if (now >= ldac_next_check) {
-                            ldac_next_check = now + 1000;
+                            ldac_next_check = now + 500;
                             if (!ldac_quiet_since) ldac_quiet_since = now;
-                            const auto failures = g_ctx.stats_send_fails.load(std::memory_order_relaxed) + transport->playout_stalls() + transport->link_send_errors();
+                            const auto media = transport->media_stats();
+                            const auto failures = g_ctx.stats_send_fails.load(std::memory_order_relaxed) + media.expired_packets +
+                                                  transport->playout_stalls() + transport->link_send_errors();
                             const auto acl_waits = transport->acl_credit_waits();
-                            if (failures > ldac_previous_failures || transport->media_stats().queue_ms > transport->playout_buffer() + 25 ||
-                                (transport->media_stats().queue_ms > transport->playout_buffer() + 10 && acl_waits > ldac_last_acl_waits)) {
+                            const auto target_ms = transport->playout_buffer();
+                            if (failures > ldac_previous_failures || media.queue_ms > target_ms + 25 ||
+                                (media.queue_ms > target_ms + 10 && acl_waits > ldac_last_acl_waits)) {
                                 desired = std::min(2, desired + 1);
                                 ldac_quiet_since = now;
-                            } else if (transport->get_queue_depth() < 5 && now - ldac_quiet_since >= 10000) {
+                            } else if (media.queue_ms <= target_ms && now - ldac_quiet_since >= 10000) {
                                 desired = std::max(0, desired - 1);
                                 ldac_quiet_since = now;
                             }
@@ -1174,16 +1177,15 @@ std::string A2dpService::negotiation_log() {
     return transport_ ? transport_->negotiation_log() : std::string{};
 }
 
-void A2dpService::allow_incoming_peer(const std::string &address, bool vvt_profile) {
+void A2dpService::allow_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers) {
     std::lock_guard<std::mutex> lock(transport_mutex_);
-    incoming_peer_ = address;
-    incoming_vvt_profile_ = vvt_profile;
-    if (transport_) transport_->set_incoming_peer(address, vvt_profile);
+    incoming_peers_ = peers;
+    if (transport_) transport_->set_incoming_peers(peers);
 }
 
-bool A2dpService::pending_incoming_peer() {
+std::string A2dpService::pending_incoming_peer() {
     std::unique_lock<std::mutex> lock(transport_mutex_, std::try_to_lock);
-    return lock && transport_ && transport_->has_incoming_peer();
+    return lock && transport_ ? transport_->pending_incoming_peer() : std::string{};
 }
 
 bool A2dpService::ensure_btstack_init() {
@@ -1229,7 +1231,7 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
     }
     transport_->set_firmware_dir(get_config_dir());
     transport_->set_link_key_dir(get_config_dir());
-    transport_->set_incoming_peer(incoming_peer_, incoming_vvt_profile_);
+    transport_->set_incoming_peers(incoming_peers_);
 
     if (firmware) {
         transport_->set_a760_experiment(std::move(*firmware));
@@ -1579,7 +1581,7 @@ void A2dpService::streaming_thread_func_inner() {
     /* HCI restores saved bonds using the active controller address. */
     notify_state(State::Connecting, L("status.connecting_device"));
     const bool authenticate_first = connection_session::authenticate_before_profile(p.device_name);
-    const bool connected = transport->connect_a2dp(target_addr, authenticate_first);
+    const bool connected = transport->connect_a2dp(target_addr, authenticate_first, p.automatic_connection, p.adaptive_reprobe);
     if (!connected) {
         if (stop_requested_.load()) {
             return;
@@ -1645,6 +1647,19 @@ void A2dpService::streaming_thread_func_inner() {
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                     (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs,
                     rate_bits, raw_caps.adaptive_advertised, raw_caps.adaptive_busy, raw_caps.discovery_incomplete);
+    if (p.adaptive_reprobe) {
+        transport->log_audio_diagnostic("Adaptive fresh probe: advertised=" + std::to_string(raw_caps.adaptive_advertised) +
+                                        " free_R2=" + std::to_string(raw_caps.adaptive_seps.size()) +
+                                        " busy_R2=" + std::to_string(raw_caps.adaptive_busy) +
+                                        " incomplete=" + std::to_string(raw_caps.discovery_incomplete));
+        if (!transport->compatible_capture_rate(AudioCodec::AptxAdaptive, 48000)) {
+            notify_state(State::Error, raw_caps.adaptive_busy ? "error.adaptive_busy" : raw_caps.adaptive_advertised ? "error.adaptive_incompatible"
+                                                                                    : raw_caps.discovery_incomplete  ? "error.adaptive_incomplete"
+                                                                                                                     : "error.adaptive_unadvertised");
+            transport->disconnect();
+            return;
+        }
+    }
     AudioCodec selected_codec = requested_codec;
 #ifndef AAC_ENCODER_AVAILABLE
     caps.aac = false;
@@ -2094,7 +2109,7 @@ void A2dpService::streaming_thread_func_inner() {
             const bool link_lost = transport->check_disconnected();
             if (link_lost) {
                 const auto reason = transport->disconnect_reason();
-                if (connection_session::wait_after_disconnect(reason)) {
+                if (auto_connect_mode_.load() != auto_connect::Mode::Last || connection_session::wait_after_disconnect(reason)) {
                     transport->log_audio_diagnostic("Peer disconnected: skipping fast reconnect, reason=" + std::to_string(reason));
                     connection_generation_.fetch_add(1);
                     wait_for_saved_device = true;

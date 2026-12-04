@@ -16,6 +16,7 @@ if(BUILD_TESTING)
         unit/ldac_tests.cpp
         unit/speaker_mute_tests.cpp
         unit/multicodec_headset_tests.cpp
+        unit/smart_connect_tests.cpp
         ${CMAKE_SOURCE_DIR}/app/src/aptx_encoder.cpp
         ${CMAKE_SOURCE_DIR}/app/src/ldac_encoder.cpp
         $<TARGET_OBJECTS:ldac_objects>

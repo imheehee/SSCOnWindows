@@ -29,7 +29,7 @@ bool AptxEncoder::encode(const uint8_t *pcm, uint32_t bytes, uint8_t *out, uint3
     const auto capacity = *size;
     *size = *frames = 0;
     if (!context_ || bytes != samples_ * 2 * pcm_width || capacity < required) return false;
-    std::array<uint8_t, 360 * 2 * 3> pcm24{};
+    std::array<uint8_t, 384 * 2 * 3> pcm24{};
     for (unsigned i = 0; i < samples_ * 2; ++i) {
         if (hd) {
             for (unsigned b = 0; b < 3; ++b) pcm24[i * 3 + b] = pcm[i * 4 + b + 1];

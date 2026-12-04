@@ -170,3 +170,15 @@ Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 �
 96kHz LDAC의 인코더 호출은 채널당 128샘플(1.33ms)이다. 96kHz LDAC 프레임은 256샘플(2.67ms)이며, 990kbps에서 두 프레임을 보내면 미디어 한 패킷이 512샘플(5.33ms)을 담는다. 44.1/48kHz는 프레임당 128샘플, 88.2/96kHz는 256샘플이며, 자동 품질은 기존 요청에서만 변한다. 이제 목표, 생성, 호스트가 전송한 페이로드, RTP/raw 속도를 구분하고 폐기한 오디오 시간도 표시한다. HCI 완료는 같은 핸들의 ACL 조각 수를 뜻하며 원격 디코딩 성공을 의미하지 않는다.
 
 최소 실물 재시험은 같은 위치와 같은 곡으로 수동 LDAC 96kHz/24비트/990kbps, aptX LL 48kHz를 60초씩 재생한 뒤 문제 조합만 10분 재생하고 진단 로그를 저장한다. LDAC 로그의 `ACL pressure`를 확인하면 WinUSB 정상 완료와 크레딧 반환 지연을 구분할 수 있다. Adaptive 확인은 VVT-1을 한 번 재연결한 뒤 `AVDTP Discover`, `AVDTP capabilities complete`, `aptX Adaptive discovery`에 남은 SEID와 결과를 비교한다. 장치에서 선택 가능한 Adaptive 모드가 있는 경우에만 전환 전후를 비교한다. 원본 PCAP이나 인증 키는 배포하지 않는다.
+
+### 등록 장치 스마트 자동 연결 및 Adaptive 호환성 재탐색
+
+기준 커밋은 `739da01`이다. Windows 패키지는 PR #1의 최신 CI 결과에서 확인한다.
+
+| 항목 | 구현 및 자동 검증 | 실물 검증 |
+|---|---|---|
+| 스마트 자동 연결 | `auto_connect.h`, `a2dp_service.cpp`, `btstack_transport.cpp`, `MainWindow.xaml.cpp`. 기존 저장 장치와 컨트롤러의 본드를 사용한다. 신규 기본 모드는 스마트이며, 마지막 장치만과 사용 안 함도 제공한다. 구버전에서 꺼 둔 설정은 유지한다. 장치별 차단·허용·우선순위와 직접 연결을 지원한다. 자동 발신은 장치당 최대 2회이며 시도 간격은 30초다. 발신 대상이 없으면 등록 장치의 수신 연결을 대기한다. 직접 끊은 장치는 수동 연결이나 앱 재실행 전까지 자동 후보에서 제외한다. | 케이스·DAC 전원 주기, 등록 장치 간 교체, 절전 복귀. 수신 기기가 먼저 연결하지 않고 초기 발신 시도도 끝났다면 장치에서 연결을 시작하거나 앱에서 직접 연결해야 한다. |
+| Adaptive 탐색 및 재생 | `btstack_discovery.cmake`, `btstack_transport.cpp`, `a2dp_service.cpp`. 일반 연결은 Get All Capabilities 우선, 수동 재탐색은 새 Discover 세션에서 Get Capabilities 우선으로 모든 Sink SEP를 조회한다. 거절 시 대체 요청을 SEP마다 최대 한 번 사용한다. 재탐색에서 호환 R2 SEP가 확인되면 네이티브 48kHz/24비트 Adaptive 인코더, AVDTP 설정과 미디어 전송을 진행한다. 조회 실패·사용 중·비호환·광고 없음은 각각 기록한다. | VVT-1의 기존 7개 SEP 캡처에는 `0xD7:0x00AD`가 없었다. 공식 사양에는 Adaptive가 명시되지만 노출 모드나 펌웨어의 차이는 확인되지 않았다. 실제 R2 협상과 청취, 초기 연결과 재탐색의 Capability 비교가 필요하다. |
+| LDAC·aptX 전송 | LDAC 자동 품질은 500ms마다 시간 단위 큐, 만료 손실, ACL 대기와 송신 오류를 확인한다. 수동 990kbps에는 품질 변경을 적용하지 않는다. aptX HD는 MTU가 허용할 때 약 8ms의 오디오를 패킷 하나에 담아 48kHz에서 패킷 빈도를 초당 약 188개에서 125개로 줄인다. Low Latency는 별도의 기존 raw 패킷과 짧은 버퍼 정책을 사용한다. | VVT-1의 고정 990kbps 패킷 손실과 LL 잡음 해소는 미확인이다. Alternative A2DP와 비교할 때 송신 컨트롤러, 실제 전송률, 품질 자동 조절 및 RF 조건을 동일하게 기록해야 한다. |
+
+재탐색은 등록 목록에서 VVT-1을 선택한 뒤 **aptX Adaptive 호환성 재탐색**을 누르면 된다. 재생 중에는 현재 재생 장치를 대상으로 한다. 스트리밍 도중 탐색에 실패하면 이전 재생 설정으로 한 번 복구한다. `AVDTP Discover`, `capabilities complete`, `Adaptive fresh probe`와 최초 미디어 로그를 저장하면 정상 연결과 비교할 수 있다. [CVJ 공식 제품 목록](https://www.cvj-audio.com/store/categories/AMPs%20%26%20DACs)

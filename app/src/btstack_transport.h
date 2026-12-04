@@ -15,6 +15,7 @@
 #include "ldac_encoder.h"
 #include "aptx_encoder.h"
 #include "adaptive_wire.h"
+#include "auto_connect.h"
 #include "headset_identity.h"
 #include "connection_session.h"
 #include "a2dp_source_sdp.h"
@@ -116,9 +117,10 @@ public:
      * Performs: signaling connection, SEP discovery, capability check.
      * Blocks until connection + stream establishment completes or fails.
      */
-    bool connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first = false);
-    void set_incoming_peer(const std::string &address, bool vvt_profile);
-    bool has_incoming_peer();
+    bool connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first = false,
+                      bool automatic = false, bool adaptive_reprobe = false);
+    void set_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
+    std::string pending_incoming_peer();
     const char *preflight_failure() const {
         return preflight_failure_.load();
     }
@@ -380,9 +382,14 @@ private:
     uint16_t security_handle_ = 0xffff; // BTstack thread only
     void drive_profile_connection();
     void fail_profile_connection(const char *stage, uint8_t status);
-    std::array<uint8_t, 6> standby_peer_{};
-    bool standby_enabled_ = false;
-    bool standby_vvt_profile_ = false;
+    struct StandbyPeer {
+        std::array<uint8_t, 6> address;
+        bool vvt_profile;
+    };
+    std::vector<StandbyPeer> standby_peers_;
+    const StandbyPeer *standby_peer(const uint8_t *address) const;
+    std::array<uint8_t, 6> standby_acl_peer_{};
+    bool adaptive_reprobe_ = false;
     bool requested_vvt_profile_ = false;
     uint64_t peer_profile_wait_started_ = 0; // BTstack thread only
     bool standby_applied_ = false;

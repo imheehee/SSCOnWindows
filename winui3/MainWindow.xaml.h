@@ -40,7 +40,9 @@ namespace winrt::A2DPWBWinUI::implementation
         void OnBitrateChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnVolumeChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnAutoMuteChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnAutoConnectChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnDeviceAutoConnectChanged(IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        winrt::fire_and_forget OnAdaptiveReprobeClick(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAutoConnectChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnAppearanceChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ApplyBackdrop();
         void OnReconnectLastClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -95,7 +97,7 @@ namespace winrt::A2DPWBWinUI::implementation
         bool applyingBufferPreset_ = false;
         bool applyingAudioSettings_ = false;
         bool StartStream(const std::string& mac, const std::string& name,
-                         const std::string& logText);
+                         const std::string& logText, bool automatic = false, bool reprobe = false);
         void StopStream();
         void SetStreamingUi(bool streaming);
         void RememberLastDevice(const std::string& mac, const std::string& name);
@@ -141,8 +143,10 @@ namespace winrt::A2DPWBWinUI::implementation
         void RestoreFromTray();
         void ShowTrayMenu();
         void ApplyPlaybackVolume(uint32_t percent);
-        bool ScheduleStartupRetry(bool waitingForWake = false);
-        void StartLastAtLaunch();
+        std::vector<auto_connect::Device> AutoConnectDevices() const;
+        void TryAutoConnect();
+        void RefreshDeviceAutoConnect();
+        void PrepareDevicePlayback(const std::string& address);
         void UpdateDeviceCompatibility();
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
         std::wstring equalizerCapturePath_;
@@ -153,17 +157,16 @@ namespace winrt::A2DPWBWinUI::implementation
         bool trayHidden_ = false;
         bool trayExit_ = false;
         uint32_t muteRestore_ = 100;
-        unsigned startupRetries_ = 0;
-        bool startupConnecting_ = false;
-        bool startupWaitingForWake_ = false;
-        bool userDisconnected_ = false;
+        auto_connect::Policy autoConnect_;
+        bool autoAdapterReady_ = false;
+        bool updatingAutoConnect_ = false;
+        bool adaptiveReprobeActive_ = false;
         bool releasingSession_ = false;
         std::string queuedReconnectAddress_, queuedReconnectName_;
         uint64_t adapterProbeAt_ = 0;
         bool a760ReplugPending_ = false;
         std::string trayFormat_;
         A2dpService::State trayState_ = A2dpService::State::Idle;
-        Microsoft::UI::Dispatching::DispatcherQueueTimer startupTimer_{nullptr};
         void UpdateFreshness();
         void UpdateDeviceCaps();
         void UpdateQualityLabels();
@@ -174,7 +177,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ConnectionProfile startingProfile_;
         std::string audioApplyFailure_;
         ConnectionProfile workingProfile_;
-        void LoadDeviceAudio(const std::string& address);
+        void LoadDeviceAudio(const std::string& address, bool useDefaults = false);
         void SaveDeviceAudio();
         bool loadingDeviceAudio_ = false;
         uint64_t audioApplyTick_ = 0;

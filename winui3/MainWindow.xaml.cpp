@@ -561,7 +561,7 @@ namespace winrt::A2DPWBWinUI::implementation
             VolumeBoostText().Text(db ? std::wstring(UiText(L"Volume Boost · +", L"추가 음량 증폭 · +")) + std::to_wstring(db) + L"dB"
                                       : UiText(L"Volume Boost · 0 dB (off)", L"추가 음량 증폭 · 0dB (꺼짐)"));
             service_->set_volume_boost(db);
-            if (uiReady_ && !settings_.last_device_mac.empty()) {
+            if (uiReady_ && !loadingDeviceAudio_ && !settings_.last_device_mac.empty()) {
                 settings_.device_volume_boost[settings_.last_device_mac] = db;
                 settings_.save();
             }
@@ -751,7 +751,19 @@ namespace winrt::A2DPWBWinUI::implementation
         }() + ", FW stem: " + (settings_.bt_chip_fw_stem.empty() ? "(none)" : settings_.bt_chip_fw_stem) + ". Ready.");
 
         // Last-device / auto-connect UI state (persisted in settings.json)
-        AutoConnectCheck().IsChecked(settings_.auto_connect_on_start);
+        autoAdapterReady_ = adapter_ready;
+        for (const auto label : {UiText(L"Smart auto-connect", L"스마트 자동 연결"),
+                                 UiText(L"Last device only", L"마지막 장치만 자동 연결"),
+                                 UiText(L"Auto-connect off", L"자동 연결 사용 안 함")})
+            AutoConnectModeCombo().Items().Append(box_value(label));
+        AutoConnectModeCombo().Header(box_value(UiText(L"Automatic Bluetooth connection", L"Bluetooth 자동 연결")));
+        AutoConnectModeCombo().SelectedIndex(settings_.auto_connect_mode);
+        DeviceAutoConnectCombo().Header(box_value(UiText(L"Selected device auto-connect", L"선택 장치 자동 연결")));
+        for (const auto label : {UiText(L"Blocked", L"차단"), UiText(L"Allowed", L"허용"), UiText(L"Preferred", L"우선 연결")})
+            DeviceAutoConnectCombo().Items().Append(box_value(label));
+        AdaptiveReprobeButton().Content(box_value(UiText(L"Retry aptX Adaptive discovery", L"aptX Adaptive 호환성 재탐색")));
+        for (const auto& [address, priority] : settings_.auto_connect_devices)
+            autoConnect_.set_allowed(address, priority >= 0);
         ReconnectLastButton().IsEnabled(!settings_.last_device_mac.empty());
         UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
 
@@ -783,15 +795,14 @@ namespace winrt::A2DPWBWinUI::implementation
             freshness_timer_.Tick([this](Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
                                          IInspectable const&) {
                 if (!trayHidden_) UpdateFreshness();
-                if (trayExit_ || !settings_.auto_connect_on_start || userDisconnected_ || a760Busy_ ||
-                    sscBusy_ || applyingAudioSettings_ || settings_.last_device_mac.empty()) return;
+                if (trayExit_ || a760Busy_ || sscBusy_ || applyingAudioSettings_) return;
                 const bool busy = service_->bluetooth_busy();
                 if ((a760Active_ || is_portable() || a760ReplugPending_) && GetTickCount64() >= adapterProbeAt_) {
                     adapterProbeAt_ = GetTickCount64() + 4000;
                     const bool present = detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream;
                     if (!present && !a760ReplugPending_) {
                         a760ReplugPending_ = true;
-                        if (startupTimer_) startupTimer_.Stop();
+                        autoAdapterReady_ = false;
                         if (busy && a760Active_ && !service_->is_scanning()) {
                             AppendLog(LogTag::Warn, UiText("A760 detached. Waiting for it to return.", "A760 연결이 끊겼습니다. 다시 연결될 때까지 기다립니다."));
                             service_->stop_streaming();
@@ -799,23 +810,20 @@ namespace winrt::A2DPWBWinUI::implementation
                     }
                     if (present && !busy && a760ReplugPending_) {
                         a760ReplugPending_ = false;
-                        startupRetries_ = 0;
+                        autoConnect_.reset_attempts();
                         InitializeA760(true);
                         return;
                     }
                 }
-                if (!busy && !a760ReplugPending_ && service_->pending_incoming_peer()) {
-                    if (startupTimer_) startupTimer_.Stop();
-                    StartLastAtLaunch();
-                }
+                TryAutoConnect();
             });
             freshness_timer_.Start();
         }
         UpdateFreshness();
 
         UpdateIncomingPermission();
-        // Resume the last device at launch.
         if (detect_dongle_driver(A760_VID, A760_PID).mode == DongleDriverMode::WinUsbStream) {
+            autoAdapterReady_ = false;
             dispatcher_.TryEnqueue([weak = get_weak()] {
                 if (auto self = weak.get()) self->InitializeA760(true);
             });
@@ -828,22 +836,14 @@ namespace winrt::A2DPWBWinUI::implementation
                          ". 문제 해결의 WinUSB 안내를 열고 Zadig에서 USB\\VID_0BDA&PID_A760&REV_0200 장치만 선택하세요.");
             ShowA760Result(message);
             a760ReplugPending_ = driver.mode == DongleDriverMode::NotPresent;
-        } else if (settings_.auto_connect_on_start && !settings_.last_device_mac.empty()) {
-            if (!adapter_ready) {
-                AppendLog(LogTag::Warn, "Auto-connect skipped: dongle is not in WinUSB (Streaming) mode. "
-                          "See the WinUSB setup instructions in Troubleshooting.");
-            } else {
-                AppendLog("Auto-connecting to last device " + settings_.last_device_name +
-                          " [" + settings_.last_device_mac + "]...");
-                StartLastAtLaunch();
-            }
+        } else if (autoAdapterReady_) {
+            TryAutoConnect();
         }
     }
 
     MainWindow::~MainWindow()
     {
         if (freshness_timer_) freshness_timer_.Stop();
-        if (startupTimer_) startupTimer_.Stop();
         if (trayHwnd_) {
             NOTIFYICONDATAW icon{sizeof(icon)};
             icon.hWnd = trayHwnd_;
@@ -970,7 +970,6 @@ namespace winrt::A2DPWBWinUI::implementation
             if (!self.trayExit_ && self.settings_.minimize_to_tray && self.HideToTray()) return 0;
             if (self.equalizerWindow_) self.equalizerWindow_.Close();
             self.trayExit_ = true;
-            if (self.startupTimer_) self.startupTimer_.Stop();
             if (self.service_) self.service_->stop_streaming_and_wait();
         }
         if (message == RestoreMessage()) {
@@ -989,10 +988,7 @@ namespace winrt::A2DPWBWinUI::implementation
             return 0;
         }
         if (message == WM_POWERBROADCAST && (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)) {
-            if (!self.userDisconnected_) {
-                self.startupRetries_ = 0;
-                self.ScheduleStartupRetry();
-            }
+            self.autoConnect_.reset_attempts();
         }
         if (message == WM_ENDSESSION && wp) {
             self.trayExit_ = true;
@@ -1053,39 +1049,74 @@ namespace winrt::A2DPWBWinUI::implementation
         DeviceRecognitionText().Text(UiText(L"Device model recognition is automatic during connection.", L"연결할 때 기기 모델을 자동으로 확인합니다."));
     }
 
+    std::vector<auto_connect::Device> MainWindow::AutoConnectDevices() const
+    {
+        std::vector<auto_connect::Device> result;
+        if (!service_) return result;
+        for (const auto& device : service_->get_devices()) {
+            if (!device.saved) continue;
+            const auto priority = settings_.auto_connect_devices.find(device.addr_str);
+            result.push_back({device.addr_str, device.name,
+                              priority == settings_.auto_connect_devices.end() ? 0 : priority->second});
+        }
+        return result;
+    }
+
     void MainWindow::UpdateIncomingPermission()
     {
-        if (service_) service_->allow_incoming_peer(settings_.auto_connect_on_start && !userDisconnected_
-                                                       ? settings_.last_device_mac : std::string{},
-                                                   connection_session::authenticate_before_profile(settings_.last_device_name));
+        if (!service_) return;
+        const auto mode = static_cast<auto_connect::Mode>(settings_.auto_connect_mode);
+        std::vector<auto_connect::IncomingPeer> peers;
+        for (const auto& device : AutoConnectDevices()) {
+            if (autoConnect_.allowed(mode, device.address, settings_.last_device_mac))
+                peers.push_back({device.address, connection_session::authenticate_before_profile(device.name)});
+        }
+        service_->set_auto_connect_mode(mode);
+        service_->allow_incoming_peers(peers);
     }
 
-    void MainWindow::StartLastAtLaunch()
+    void MainWindow::TryAutoConnect()
     {
-        if (userDisconnected_ || !settings_.auto_connect_on_start || settings_.last_device_mac.empty() ||
-            !service_ || service_->bluetooth_busy()) return;
-        startupConnecting_ = true;
-        StartStream(settings_.last_device_mac, settings_.last_device_name, UiText("Auto-connect", "자동 연결"));
-        if (!service_->bluetooth_busy()) startupConnecting_ = false;
+        if (!service_ || !autoAdapterReady_ || a760ReplugPending_ || service_->bluetooth_busy() ||
+            isStreaming_ || releasingSession_ || trayExit_ || a760Busy_ || sscBusy_ ||
+            applyingAudioSettings_ || pendingAudioSettings_ || restoringAudioSettings_ || firstRunShowing_) return;
+        const auto mode = static_cast<auto_connect::Mode>(settings_.auto_connect_mode);
+        if (mode == auto_connect::Mode::Off) return;
+        const auto devices = AutoConnectDevices();
+        auto incoming = service_->pending_incoming_peer();
+        std::transform(incoming.begin(), incoming.end(), incoming.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        const auto now = GetTickCount64();
+        const auto* next = autoConnect_.next(devices, mode, settings_.last_device_mac, incoming, now);
+        if (!next) return;
+        autoConnect_.attempted(next->address, now, next->address == incoming);
+        LoadDeviceAudio(next->address, true);
+        StartStream(next->address, next->name, next->address == incoming
+            ? UiText("Registered device requested connection", "등록 장치의 연결 요청")
+            : UiText("Auto-connect candidate", "자동 연결 후보"), true);
     }
 
-    bool MainWindow::ScheduleStartupRetry(bool waitingForWake)
+    void MainWindow::RefreshDeviceAutoConnect()
     {
-        if (startupRetries_ >= 3 || !settings_.auto_connect_on_start || userDisconnected_ || trayExit_) return false;
-        constexpr int retry_seconds[]{5, 15, 30};
-        constexpr int wake_retry_seconds[]{10, 30, 90};
-        const auto delay = (waitingForWake ? wake_retry_seconds : retry_seconds)[startupRetries_++];
-        startupWaitingForWake_ = waitingForWake;
-        if (startupTimer_) startupTimer_.Stop();
-        startupTimer_ = dispatcher_.CreateTimer();
-        startupTimer_.IsRepeating(false);
-        startupTimer_.Interval(std::chrono::seconds(delay));
-        startupTimer_.Tick([weak = get_weak()](auto const&, auto const&) {
-            if (auto self = weak.get(); self && !self->isStreaming_ && !self->trayExit_)
-                self->StartLastAtLaunch();
-        });
-        startupTimer_.Start();
-        return true;
+        if (!DeviceAutoConnectCombo()) return;
+        updatingAutoConnect_ = true;
+        const bool saved = hasSelectedDevice_ && selectedDevice_.saved;
+        DeviceAutoConnectCombo().IsEnabled(saved);
+        const auto priority = settings_.auto_connect_devices.find(selectedDevice_.addr_str);
+        DeviceAutoConnectCombo().SelectedIndex(saved
+            ? (priority == settings_.auto_connect_devices.end() ? 1 : std::clamp(priority->second + 1, 0, 2)) : -1);
+        AdaptiveReprobeButton().IsEnabled((saved || isStreaming_) && AdaptiveEncoder::available());
+        updatingAutoConnect_ = false;
+    }
+
+    void MainWindow::OnDeviceAutoConnectChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (!uiReady_ || updatingAutoConnect_ || !hasSelectedDevice_ || !selectedDevice_.saved) return;
+        const int choice = DeviceAutoConnectCombo().SelectedIndex();
+        if (choice < 0) return;
+        settings_.auto_connect_devices[selectedDevice_.addr_str] = choice - 1;
+        autoConnect_.set_allowed(selectedDevice_.addr_str, choice != 0);
+        UpdateIncomingPermission();
+        settings_.save();
     }
 
     void MainWindow::OnScanClick(IInspectable const&, RoutedEventArgs const&)
@@ -1110,63 +1141,26 @@ namespace winrt::A2DPWBWinUI::implementation
             ConnectButton().IsEnabled(false);
             return;
         }
-        if (service_->state() == A2dpService::State::Connecting || service_->state() == A2dpService::State::Reconnecting) {
-            ConnectButton().IsEnabled(false);
-            StopStream();
-            return;
-        }
         if (applyingAudioSettings_) return;
-
-        if (isStreaming_) {
+        if (service_->bluetooth_busy() && !service_->is_scanning()) {
+            const bool switching = hasSelectedDevice_ && selectedDevice_.addr_str != startingProfile_.device_address;
             StopStream();
+            if (switching) {
+                queuedReconnectAddress_ = selectedDevice_.addr_str;
+                queuedReconnectName_ = selectedDevice_.name;
+            }
             return;
         }
-
         if (!hasSelectedDevice_) {
-            AppendLog(LogTag::Warn, "No device selected. Use 'Scan Devices' or 'Direct Connect'.");
+            AppendLog(LogTag::Warn, UiText("Select a device first.", "먼저 연결할 장치를 선택하세요."));
             return;
         }
-
-        ConnectionProfile profile{};
-        profile.device_address = selectedDevice_.addr_str;
-        profile.device_name = selectedDevice_.name;
-        profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
-        profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
-        profile.bitrate_kbps = selectedCodecIndex_ == 0 ? static_cast<uint32_t>(selectedBitrateKbps_) : 0;
-        profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
-        profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
-        profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
-        profile.capture_mode = "loopback";
-        profile.sample_rate = SelectedSampleRate();
-        profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
-                              selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
-        profile.confirmed_sm_r190 = std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(),
-                                               profile.device_address) != settings_.sm_r190_addresses.end();
-        profile.capture_ssc_probe = settings_.capture_ssc_probe;
-        profile.ssc_native = settings_.ssc_native;
-        profile.ssc_experimental_native = settings_.ssc_experimental_native;
-        profile.audio_buffer_ms = settings_.audio_buffer_ms;
-
-        userDisconnected_ = false;
-        startupRetries_ = 0;
-        AppendLog("Connecting to " + selectedDevice_.name + " [" + profile.codec + "]...");
-        RememberLastDevice(profile.device_address, profile.device_name);
-        startingProfile_ = profile;
-
-        if (!service_->start_streaming(profile)) {
-            AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
-                                          "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
-        }
+        StartStream(selectedDevice_.addr_str, selectedDevice_.name, UiText("Connect", "연결"));
     }
 
     void MainWindow::OnDirectConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
         if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_) return;
-
-        if (isStreaming_) {
-            StopStream();
-            return;
-        }
 
         // Read MAC from text box
         auto macHstring = MacAddressBox().Text();
@@ -1187,42 +1181,20 @@ namespace winrt::A2DPWBWinUI::implementation
         // Convert to uppercase
         for (auto& c : mac) c = (char)toupper((unsigned char)c);
 
-        ConnectionProfile profile{};
-        profile.device_address = mac;
-        profile.device_name = mac;
+        std::string name = mac;
         for (const auto& device : service_->get_devices()) {
             if (device.addr_str == mac && !device.name.empty()) {
-                profile.device_name = device.name;
+                name = device.name;
                 break;
             }
         }
-        profile.codec = ProfileManager::index_to_codec(selectedCodecIndex_);
-        profile.quality = ProfileManager::index_to_quality(selectedQualityIndex_);
-        profile.bitrate_kbps = selectedCodecIndex_ == 0 ? static_cast<uint32_t>(selectedBitrateKbps_) : 0;
-        profile.ssc_bitrate_mode = static_cast<SscBitrateMode>(settings_.ssc_bitrate_mode);
-        profile.ssc_experimental_bitrate = settings_.ssc_experimental_bitrate;
-        profile.bit_depth = ProfileManager::index_to_bit_depth(selectedBitDepthIndex_);
-        profile.capture_mode = "loopback";
-        profile.sample_rate = SelectedSampleRate();
-        profile.ssc_48_mode = selectedRateIndex_ == 3 ? Ssc48Mode::Standard :
-                              selectedRateIndex_ == 4 ? Ssc48Mode::HiFi : Ssc48Mode::Automatic;
-        profile.confirmed_sm_r190 = std::find(settings_.sm_r190_addresses.begin(), settings_.sm_r190_addresses.end(),
-                                               profile.device_address) != settings_.sm_r190_addresses.end();
-        profile.capture_ssc_probe = settings_.capture_ssc_probe;
-        profile.ssc_native = settings_.ssc_native;
-        profile.ssc_experimental_native = settings_.ssc_experimental_native;
-        profile.audio_buffer_ms = settings_.audio_buffer_ms;
-
-        userDisconnected_ = false;
-        startupRetries_ = 0;
-        AppendLog(std::string(UiText("Direct connect to ", "직접 연결 ")) + mac + " [" + profile.codec + "]");
-        RememberLastDevice(profile.device_address, profile.device_name);
-        startingProfile_ = profile;
-
-        if (!service_->start_streaming(profile)) {
-            AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
-                                          "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
+        if (service_->bluetooth_busy() && !service_->is_scanning()) {
+            StopStream();
+            queuedReconnectAddress_ = mac;
+            queuedReconnectName_ = name;
+            return;
         }
+        StartStream(mac, name, UiText("Direct connect", "주소로 연결"));
     }
 
     void MainWindow::OnClearLogClick(IInspectable const&, RoutedEventArgs const&)
@@ -1239,10 +1211,14 @@ namespace winrt::A2DPWBWinUI::implementation
         if (idx >= 0 && idx < (int)devices.size()) {
             selectedDevice_ = devices[idx];
             hasSelectedDevice_ = true;
-            if (!isStreaming_) LoadDeviceAudio(selectedDevice_.addr_str);
+            if (!isStreaming_ && !service_->bluetooth_busy()) LoadDeviceAudio(selectedDevice_.addr_str);
             UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(true);
-            UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
+            if (isStreaming_ && selectedDevice_.addr_str != startingProfile_.device_address)
+                ConnectButton().Content(box_value(UiText(L"Switch device", L"선택 장치로 전환")));
+            else if (isStreaming_)
+                ConnectButton().Content(box_value(UiText(L"Disconnect", L"연결 끊기")));
+            if (!isStreaming_) UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
             AppendLog(LogTag::Data, "Selected: " + selectedDevice_.name);
         } else {
             hasSelectedDevice_ = false;
@@ -1250,6 +1226,7 @@ namespace winrt::A2DPWBWinUI::implementation
             ConnectButton().IsEnabled(false);
             UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
         }
+        RefreshDeviceAutoConnect();
     }
 
     namespace {
@@ -1541,17 +1518,13 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    void MainWindow::OnAutoConnectChanged(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&)
+    void MainWindow::OnAutoConnectChanged(IInspectable const&, SelectionChangedEventArgs const&)
     {
-        settings_.auto_connect_on_start = AutoConnectCheck().IsChecked().Value();
-        if (settings_.auto_connect_on_start) {
-            userDisconnected_ = false;
-            startupRetries_ = 0;
-        } else if (startupTimer_) startupTimer_.Stop();
+        if (!uiReady_ || AutoConnectModeCombo().SelectedIndex() < 0) return;
+        settings_.auto_connect_mode = AutoConnectModeCombo().SelectedIndex();
+        autoConnect_.reset_attempts();
         UpdateIncomingPermission();
         settings_.save();
-        AppendLog(LogTag::Data, settings_.auto_connect_on_start ? "Auto-connect on start: ON"
-                                                              : "Auto-connect on start: OFF");
     }
 
     void MainWindow::ApplyBackdrop()
@@ -1607,16 +1580,23 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::RememberLastDevice(const std::string& mac, const std::string& name)
     {
+        const bool changed = settings_.last_device_mac != mac || settings_.last_device_name != name;
         settings_.last_device_mac = mac;
         settings_.last_device_name = name;
         UpdateIncomingPermission();
-        const auto boost = settings_.device_volume_boost.find(mac);
-        VolumeBoostSlider().Value(boost == settings_.device_volume_boost.end() ? 0 : std::clamp(boost->second, 0, 6));
-        ApplyDeviceEqualizer(mac);
-        UpdateDeviceCompatibility();
-        settings_.save();
+        if (changed) settings_.save();
         ReconnectLastButton().IsEnabled(true);
         UpdateStatusDevice(name, mac);
+    }
+
+    void MainWindow::PrepareDevicePlayback(const std::string& address)
+    {
+        const auto boost = settings_.device_volume_boost.find(address);
+        loadingDeviceAudio_ = true;
+        VolumeBoostSlider().Value(boost == settings_.device_volume_boost.end() ? 0 : std::clamp(boost->second, 0, 6));
+        loadingDeviceAudio_ = false;
+        ApplyDeviceEqualizer(address);
+        UpdateDeviceCompatibility();
     }
 
     void MainWindow::MarkAudioSettingsChanged()
@@ -1673,8 +1653,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::StopStream()
     {
         if (!service_ || applyingAudioSettings_) return;
-        startupConnecting_ = false;
-        userDisconnected_ = true;
+        autoConnect_.manual_disconnect(startingProfile_.device_address);
         releasingSession_ = true;
         queuedReconnectAddress_.clear();
         queuedReconnectName_.clear();
@@ -1682,13 +1661,13 @@ namespace winrt::A2DPWBWinUI::implementation
         if (audioSettingsTimer_) audioSettingsTimer_.Stop();
         pendingAudioSettings_ = false;
         restoringAudioSettings_ = false;
+        adaptiveReprobeActive_ = false;
         audioApplyTick_ = 0;
         audioSettingsChangedDuringApply_ = false;
-        if (startupTimer_) startupTimer_.Stop();
         service_->stop_streaming();
     }
 
-    bool MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText)
+    bool MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText, bool automatic, bool reprobe)
     {
         if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || isStreaming_) {
             if (isStreaming_) AppendLog(LogTag::Warn, "Disconnect first.");
@@ -1715,9 +1694,21 @@ namespace winrt::A2DPWBWinUI::implementation
         profile.ssc_experimental_native = settings_.ssc_experimental_native;
         profile.audio_buffer_ms = settings_.audio_buffer_ms;
 
+        profile.automatic_connection = automatic;
+        profile.adaptive_reprobe = reprobe;
+        if (reprobe) {
+            profile.codec = "aptx_adaptive";
+            profile.sample_rate = 48000;
+            profile.bit_depth = 24;
+            profile.bitrate_kbps = 0;
+        }
+        if (!automatic) {
+            autoConnect_.manual_connect(mac);
+            UpdateIncomingPermission();
+        }
         AppendLog(logText + " -> " + name + " [" + profile.codec + "]...");
-        RememberLastDevice(mac, name);
-
+        PrepareDevicePlayback(mac);
+        UpdateStatusDevice(name, mac);
         startingProfile_ = profile;
         if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
@@ -1740,8 +1731,7 @@ namespace winrt::A2DPWBWinUI::implementation
             ConnectButton().IsEnabled(false);
             return;
         }
-        userDisconnected_ = false;
-        startupRetries_ = 0;
+        LoadDeviceAudio(settings_.last_device_mac);
         StartStream(settings_.last_device_mac, settings_.last_device_name, "Reconnecting");
     }
 
@@ -2661,8 +2651,8 @@ namespace winrt::A2DPWBWinUI::implementation
             actions.SelectedIndex(0);
             body.Children().Append(actions);
             CheckBox reconnect;
-            reconnect.Content(box_value(UiText(L"Automatically connect to the last headset", L"마지막 이어폰 자동 연결")));
-            reconnect.IsChecked(settings_.auto_connect_on_start);
+            reconnect.Content(box_value(UiText(L"Automatically connect to registered devices", L"등록 장치 자동 연결")));
+            reconnect.IsChecked(settings_.auto_connect_mode != 2);
             body.Children().Append(reconnect);
             dialog.Content(body);
             dialog.PrimaryButtonText(UiText(L"Run selected step", L"선택 단계 실행"));
@@ -2672,9 +2662,8 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto choice = co_await dialog.ShowAsync();
             if (choice == ContentDialogResult::Secondary) { ShowSetupGuide(); co_return; }
             if (choice != ContentDialogResult::Primary) co_return;
-            settings_.auto_connect_on_start = reconnect.IsChecked().Value();
-            AutoConnectCheck().IsChecked(settings_.auto_connect_on_start);
-            settings_.save();
+            if (!reconnect.IsChecked().Value()) AutoConnectModeCombo().SelectedIndex(2);
+            else if (settings_.auto_connect_mode == 2) AutoConnectModeCombo().SelectedIndex(0);
             switch (actions.SelectedIndex()) {
             case 0: RefreshDriverMode(); RunA760Diagnostics(); break;
             case 1: ShowDriverInstructions(true); break;
@@ -3203,24 +3192,14 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::UpdateUI(const A2dpService::State& state, const std::string& text)
     {
         trayState_ = state;
+        const bool linkEnded = state == A2dpService::State::Idle && text == "status.waiting_saved_device";
         if (state == A2dpService::State::Streaming) {
             releasingSession_ = false;
-            startupConnecting_ = false;
-            startupRetries_ = 0;
-            startupWaitingForWake_ = false;
-            if (startupTimer_) startupTimer_.Stop();
+            autoConnect_.reset_attempts();
+            RememberLastDevice(startingProfile_.device_address, startingProfile_.device_name);
         }
-        const bool linkEnded = state == A2dpService::State::Idle && text == "status.waiting_saved_device";
-        if (linkEnded && !pendingAudioSettings_ && !restoringAudioSettings_) {
-            startupConnecting_ = false;
-            ScheduleStartupRetry(true);
-        }
-        if (state == A2dpService::State::Error && startupConnecting_) {
-            startupConnecting_ = false;
-            if (ScheduleStartupRetry(startupWaitingForWake_)) {
-                AppendLog(LogTag::Warn, UiText("A saved-device connection retry was scheduled.", "저장된 장치의 자동 연결 재시도를 예약했습니다."));
-            }
-        }
+        if (linkEnded && !pendingAudioSettings_ && !restoringAudioSettings_)
+            autoConnect_.attempted(startingProfile_.device_address, GetTickCount64());
         RefreshTray();
         UpdateStatusCard(state, text);
 
@@ -3234,9 +3213,7 @@ namespace winrt::A2DPWBWinUI::implementation
             if (!queuedReconnectAddress_.empty()) {
                 const auto address = std::exchange(queuedReconnectAddress_, {});
                 const auto name = std::exchange(queuedReconnectName_, {});
-                userDisconnected_ = false;
-                startupRetries_ = 0;
-                LoadDeviceAudio(address);
+                LoadDeviceAudio(address, true);
                 StartStream(address, name, UiText("Queued reconnect", "예약된 재연결"));
             }
             break;
@@ -3260,6 +3237,7 @@ namespace winrt::A2DPWBWinUI::implementation
             ConnectButton().IsEnabled(!applyingAudioSettings_);
             break;
         case A2dpService::State::Error:
+            if (adaptiveReprobeActive_ && !pendingAudioSettings_) adaptiveReprobeActive_ = false;
             ScanButton().IsEnabled(true);
             SetStreamingUi(false);
             if (hasSelectedDevice_) ConnectButton().IsEnabled(true);
@@ -3268,6 +3246,17 @@ namespace winrt::A2DPWBWinUI::implementation
         if (state == A2dpService::State::Reconnecting) {
             stats_are_fresh_ = false;
             ResetStatistics();
+        }
+        if (state == A2dpService::State::Error && text.rfind("error.adaptive_", 0) == 0) {
+            const auto message = text == "error.adaptive_busy"
+                ? UiText(L"The R2 endpoint is already in use.", L"호환 R2 SEP가 사용 중입니다.")
+                : text == "error.adaptive_incompatible"
+                ? UiText(L"The reported Adaptive capability is incompatible with 48 kHz R2.", L"광고된 Adaptive 설정이 48kHz R2와 호환되지 않습니다.")
+                : text == "error.adaptive_incomplete"
+                ? UiText(L"Some endpoints could not be queried. See the diagnosis log.", L"일부 SEP를 조회하지 못했습니다. 진단 로그를 확인하세요.")
+                : UiText(L"Fresh discovery did not return an Adaptive endpoint.", L"재탐색에서 Adaptive 엔드포인트가 확인되지 않았습니다.");
+            StatusDetailText().Text(message);
+            AppendLog(LogTag::Warn, WToA(message));
         }
         if (state == A2dpService::State::Error && text == "error.encoder_init" && service_) {
             const auto detail = service_->ssc_error();
@@ -3288,6 +3277,10 @@ namespace winrt::A2DPWBWinUI::implementation
                 workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
             }
             SaveDeviceAudio();
+            if (adaptiveReprobeActive_) {
+                adaptiveReprobeActive_ = false;
+                LoadDeviceAudio(startingProfile_.device_address);
+            }
             if (audioApplyTick_) {
                 AppendLog(LogTag::Data, std::string(UiText("Settings interruption (session restart): ", "설정 적용 중 재생 중단 시간(세션 재시작): ")) +
                     std::to_string(GetTickCount64() - audioApplyTick_) + " ms");
@@ -3309,6 +3302,7 @@ namespace winrt::A2DPWBWinUI::implementation
                 if (reapply) MarkAudioSettingsChanged();
             }
         } else if ((state == A2dpService::State::Error || linkEnded) && pendingAudioSettings_) {
+            adaptiveReprobeActive_ = false;
             pendingAudioSettings_ = false;
             const auto& copy = CopyForKey(text);
             audioApplyFailure_ = copy.headline[0] ? copy.headline : text;
@@ -3398,6 +3392,7 @@ namespace winrt::A2DPWBWinUI::implementation
         list.SelectedIndex(selectedIndex);
         hasSelectedDevice_ = selectedIndex >= 0;
         uiReady_ = previousReady;
+        RefreshDeviceAutoConnect();
     }
 
     void MainWindow::UpdateStatusDevice(const std::string& name, const std::string& mac)
@@ -3466,6 +3461,39 @@ namespace winrt::A2DPWBWinUI::implementation
         ApplyPendingSettings();
     }
 
+    winrt::fire_and_forget MainWindow::OnAdaptiveReprobeClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!service_ || a760Busy_ || sscBusy_ || applyingAudioSettings_ || pendingAudioSettings_ ||
+            restoringAudioSettings_ || releasingSession_ || adaptiveReprobeActive_ ||
+            !AdaptiveEncoder::available()) co_return;
+        const auto mac = isStreaming_ ? startingProfile_.device_address : selectedDevice_.addr_str;
+        const auto name = isStreaming_ ? startingProfile_.device_name : selectedDevice_.name;
+        const bool restore = isStreaming_;
+        if (mac.empty() || (!restore && service_->bluetooth_busy())) co_return;
+        adaptiveReprobeActive_ = true;
+        if (restore) {
+            auto lifetime = get_strong();
+            if (audioSettingsTimer_) audioSettingsTimer_.Stop();
+            applyingAudioSettings_ = true;
+            service_->begin_audio_reconfiguration();
+            winrt::apartment_context ui;
+            co_await winrt::resume_background();
+            service_->stop_for_audio_reconfiguration();
+            co_await ui;
+            applyingAudioSettings_ = false;
+            if (trayExit_) co_return;
+            SetStreamingUi(false);
+            pendingAudioSettings_ = true;
+            audioApplyFailure_.clear();
+            if (!StartStream(mac, name, UiText("Fresh Adaptive discovery", "Adaptive 호환성 재탐색"), false, true)) {
+                adaptiveReprobeActive_ = pendingAudioSettings_ = false;
+                RestoreAudioSettings(workingProfile_);
+            }
+        } else if (!StartStream(mac, name, UiText("Fresh Adaptive discovery", "Adaptive 호환성 재탐색"), false, true)) {
+            adaptiveReprobeActive_ = false;
+        }
+    }
+
     winrt::fire_and_forget MainWindow::ApplyPendingSettings()
     {
         if (!isStreaming_ || trayState_ != A2dpService::State::Streaming || applyingAudioSettings_ ||
@@ -3519,11 +3547,12 @@ namespace winrt::A2DPWBWinUI::implementation
         }
     }
 
-    void MainWindow::LoadDeviceAudio(const std::string& address)
+    void MainWindow::LoadDeviceAudio(const std::string& address, bool useDefaults)
     {
         const auto found = settings_.device_audio.find(address);
-        if (found == settings_.device_audio.end()) return;
-        const auto& values = found->second;
+        if (found == settings_.device_audio.end() && !useDefaults) return;
+        const AppSettings::DeviceAudioValues defaults{4, 0, 0, 0, 0, 0};
+        const auto& values = found == settings_.device_audio.end() ? defaults : found->second;
         loadingDeviceAudio_ = true;
         CodecCombo().SelectedIndex(RowFor(codecRows, std::clamp(values[0], 0, 11)));
         QualityCombo().SelectedIndex(RowFor(qualityRows, std::clamp(values[1], 0, values[0] == 3 ? 3 : 2)));
@@ -3857,8 +3886,10 @@ namespace winrt::A2DPWBWinUI::implementation
         SetA760Busy(false);
         RefreshDeviceList();
         ConnectButton().IsEnabled(ready && hasSelectedDevice_);
-        if (ready && atStartup && settings_.auto_connect_on_start && !settings_.last_device_mac.empty())
-            StartLastAtLaunch();
+        if (ready) {
+            autoAdapterReady_ = true;
+            if (atStartup) TryAutoConnect();
+        }
     }
 
     void MainWindow::OnA760SaveLogClick(IInspectable const&, RoutedEventArgs const&)
