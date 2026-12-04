@@ -13,9 +13,14 @@ typedef void (*ssc_avdtp_reject_observer_t)(uint16_t, uint8_t, uint8_t, uint8_t,
 static ssc_avdtp_reject_observer_t ssc_avdtp_reject_observer;
 typedef void (*ssc_avdtp_config_observer_t)(uint16_t, const uint8_t *, uint16_t);
 static ssc_avdtp_config_observer_t ssc_avdtp_config_observer;
+typedef void (*ssc_avdtp_response_observer_t)(uint16_t, uint8_t, uint8_t, uint8_t, const uint8_t *, uint16_t);
+static ssc_avdtp_response_observer_t ssc_avdtp_response_observer;
 
 void ssc_avdtp_set_config_observer(ssc_avdtp_config_observer_t observer){
     ssc_avdtp_config_observer = observer;
+}
+void ssc_avdtp_set_response_observer(ssc_avdtp_response_observer_t observer){
+    ssc_avdtp_response_observer = observer;
 }
 
 void ssc_avdtp_set_reject_observer(ssc_avdtp_reject_observer_t observer){
@@ -42,6 +47,28 @@ if(avdtp_config_fragment_offset EQUAL -1)
     message(FATAL_ERROR "Recheck BTstack AVDTP SetConfiguration wire observer")
 endif()
 string(REPLACE "${avdtp_config_fragment}" "${avdtp_config_fragment}\n            if (ssc_avdtp_config_observer && connection->initiator_signaling_packet.signal_identifier == AVDTP_SI_SET_CONFIGURATION)\n                ssc_avdtp_config_observer(connection->avdtp_cid, out_buffer, pos);" avdtp_source "${avdtp_source}")
+
+set(avdtp_response_header "avdtp_signaling_packet_t * signaling_header = &connection->initiator_signaling_packet;")
+string(FIND "${avdtp_source}" "${avdtp_response_header}" response_offset)
+if(response_offset EQUAL -1)
+    message(FATAL_ERROR "Recheck BTstack AVDTP response observer")
+endif()
+string(REPLACE "${avdtp_response_header}" [=[avdtp_signaling_packet_t * signaling_header = &connection->initiator_signaling_packet;
+    if (ssc_avdtp_response_observer) {
+        switch (signaling_header->signal_identifier) {
+            case AVDTP_SI_DISCOVER:
+            case AVDTP_SI_GET_CAPABILITIES:
+            case AVDTP_SI_GET_ALL_CAPABILITIES:
+            case AVDTP_SI_SET_CONFIGURATION:
+            case AVDTP_SI_OPEN:
+            case AVDTP_SI_START:
+                ssc_avdtp_response_observer(connection->avdtp_cid, signaling_header->signal_identifier,
+                    signaling_header->transaction_label, signaling_header->message_type, packet, size);
+                break;
+            default:
+                break;
+        }
+    }]=] avdtp_source "${avdtp_source}")
 
 # CAPABILITIES_DONE can synchronously queue a second request. The original
 # footer would then emit the old ACCEPT using the new request's metadata

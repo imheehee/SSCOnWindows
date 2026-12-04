@@ -7,6 +7,8 @@
  */
 
 #include "a2dp_service.h"
+#include "diagnostics.h"
+#include <nlohmann/json.hpp>
 #include "audio_device_enum.h"
 #include "bt_adapter_enum.h"
 #include "btstack_transport.h"
@@ -927,7 +929,8 @@ std::string A2dpService::ssc_error() {
 }
 
 void A2dpService::notify_state(State s, const std::string &text) {
-    state_.store(s);
+    const auto previous = state_.exchange(s);
+    diagnostic::state(connection_generation(), static_cast<int>(previous), static_cast<int>(s), text, s == State::Error);
     fprintf(stderr, "A2dpService: session=%llu state=%d text=%s\n",
             static_cast<unsigned long long>(connection_generation()), (int)s, text.c_str());
     fflush(stderr);
@@ -948,6 +951,20 @@ void A2dpService::set_stats_callback(StatsCallback cb) {
     std::lock_guard<std::mutex> lock(g_stats_mutex);
     if (cb) {
         g_stats_notify = [this](const StreamStats &st) {
+            static thread_local uint64_t last_summary = 0;
+            const auto tick = GetTickCount64();
+            if (tick - last_summary >= 1000 || st.recent_send_errors || st.recent_queue_drops) {
+                last_summary = tick;
+                char row[384];
+                snprintf(row, sizeof(row), "%u,%.2f,%.2f,%.2f,%.2f,%u,%u,%.3f,%.3f,%llu,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu",
+                         st.bitrate_kbps, st.produced_kbps, st.payload_kbps, st.rtp_kbps, st.pcm_buffer_ms, st.queue_depth, st.queue_ms,
+                         st.encode_mean_ms, st.encode_max_ms, static_cast<unsigned long long>(st.queue_rejections), st.acl_free,
+                         static_cast<unsigned long long>(st.acl_credit_waits), static_cast<unsigned long long>(st.credit_retries),
+                         static_cast<unsigned long long>(st.acl_completed), static_cast<unsigned long long>(st.send_fails),
+                         static_cast<unsigned long long>(st.pcm_gaps), static_cast<unsigned long long>(st.dropped_frames),
+                         static_cast<unsigned long long>(st.encoder_errors));
+                diagnostic::audio(row);
+            }
             std::lock_guard<std::mutex> lk(cb_mutex_);
             if (stats_cb_) stats_cb_(st);
         };
@@ -1052,6 +1069,7 @@ void A2dpService::load_saved_devices() {
         if (sscanf(line, "%02X:%02X:%02X:%02X:%02X:%02X",
                    &a[0], &a[1], &a[2], &a[3], &a[4], &a[5]) == 6) {
             for (int i = 0; i < 6; i++) dev.address[i] = static_cast<uint8_t>(a[i]);
+            diagnostic::name(dev.addr_str, {}, dev.name, "registered device file");
             device_list_.push_back(std::move(dev));
         }
     }
@@ -1064,7 +1082,10 @@ void A2dpService::save_device(const char *addr_str, const std::string &name) {
     const auto current = std::find_if(device_list_.begin(), device_list_.end(),
                                       [&](const DeviceEntry &device) { return device.addr_str == addr_str; });
     if (current != device_list_.end()) {
-        if (!name.empty()) current->name = name;
+        if (!name.empty()) {
+            diagnostic::name(addr_str, current->name, name, "registered radio result");
+            current->name = name;
+        }
         current->saved = true;
     } else {
         DeviceEntry device{};
@@ -1072,6 +1093,7 @@ void A2dpService::save_device(const char *addr_str, const std::string &name) {
         device.addr_str = addr_str;
         device.name = name;
         device.saved = device.audio_device = true;
+        diagnostic::name(device.addr_str, {}, device.name, "new registration");
         device_list_.push_back(std::move(device));
     }
 
@@ -1401,7 +1423,10 @@ void A2dpService::scan_thread_func_inner() {
             bool exists = false;
             for (auto &existing : device_list_) {
                 if (existing.addr_str == buf) {
-                    if (!d.name.empty()) existing.name = d.name;
+                    if (!d.name.empty()) {
+                        diagnostic::name(existing.addr_str, existing.name, d.name, "inquiry/EIR or Remote Name");
+                        existing.name = d.name;
+                    }
                     exists = true;
                     break;
                 }
@@ -1467,6 +1492,10 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
     // Finish callbacks from the previous session before publishing a new profile.
     if (worker_thread_.joinable()) worker_thread_.join();
     connection_generation_.fetch_add(1);
+    diagnostic::session(connection_generation(), profile.device_address, profile.device_name,
+                        audio_reconfiguration_active_.load() ? "codec-change" : profile.automatic_connection ? "automatic"
+                                                                                                             : "manual");
+    diagnostic::event(diagnostic::Severity::Info, "service", __func__, "requested_codec=" + profile.codec + " quality=" + profile.quality + " rate=" + std::to_string(profile.sample_rate) + " pcm_bits=" + std::to_string(profile.bit_depth) + " bitrate_kbps=" + std::to_string(profile.bitrate_kbps));
     device_caps_bits_.store(0, std::memory_order_release);
     active_profile_ = profile;
     set_ldac_quality(ProfileManager::quality_to_index(profile.quality));
@@ -1530,12 +1559,14 @@ void A2dpService::stop_streaming_and_wait() {
 }
 
 void A2dpService::begin_audio_reconfiguration() {
+    audio_reconfiguration_active_.store(true);
     speaker_mute_.begin_reconfiguration();
     std::lock_guard<std::mutex> lock(transport_mutex_);
     if (transport_) transport_->preserve_headset_control(true);
 }
 
 void A2dpService::end_audio_reconfiguration() {
+    audio_reconfiguration_active_.store(false);
     speaker_mute_.end_reconfiguration();
     std::lock_guard<std::mutex> lock(transport_mutex_);
     if (transport_) transport_->preserve_headset_control(false);
@@ -1655,23 +1686,24 @@ void A2dpService::streaming_thread_func_inner() {
             return;
         }
         const auto code = transport->signaling_failure();
+        const char *stage = transport->preflight_failure();
+        const std::string_view phase = stage ? stage : "";
+        const char *key = phase.find("ACL") != std::string_view::npos || phase.find("HCI Create Connection") != std::string_view::npos
+                              ? "error.acl_connect"
+                          : phase.find("authentication") != std::string_view::npos ? "error.link_security"
+                          : code == 0x82                                           ? "error.sdp_sink"
+                          : code == 0x63                                           ? "error.bond_missing"
+                          : code == 0x66                                           ? "error.l2cap_connect"
+                                                                                   : "error.signaling_unfinished";
+        char fault[192];
+        snprintf(fault, sizeof(fault), "%s status=0x%02X phase=%s", key, code, stage ? stage : "unknown");
+        diagnostic::event(diagnostic::Severity::Warning, "service", __func__, fault);
         if (p.automatic_connection) {
-            transport->log_audio_diagnostic("Auto-connect returned to standby: status=" + std::to_string(code));
+            diagnostic::state(connection_generation(), static_cast<int>(State::Connecting), static_cast<int>(State::Idle), key, true);
+            transport->log_audio_diagnostic("Auto-connect returned to standby: " + std::string(fault));
             notify_state(State::Idle, "status.waiting_saved_device");
-            return;
-        }
-        if (const auto stage = transport->preflight_failure()) {
-            char detail[160]{};
-            snprintf(detail, sizeof(detail), "Bluetooth %s (0x%02X)", stage, code);
-            notify_state(State::Error, detail);
-        } else if (code) {
-            char detail[120]{};
-            snprintf(detail, sizeof(detail), "A2DP signaling 0x%02X%s", code, code == 0x63 ? " — PIN or link key missing (saved bond retained)" : code == 0x66 ? " — L2CAP security refused (saved bond retained)"
-                                                                                                                                              : code == 0x82   ? " — SDP Audio Sink not found"
-                                                                                                                                                               : "");
-            notify_state(State::Error, detail);
         } else {
-            notify_state(State::Error, L("error.pairing_hint"));
+            notify_state(State::Error, key);
         }
         return;
     }
@@ -1722,6 +1754,14 @@ void A2dpService::streaming_thread_func_inner() {
     set_device_caps(raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                     (supported_modes & 8) != 0, raw_caps.ssc_cap, supported_modes, ldac_rates, extra_codecs,
                     rate_bits, raw_caps.adaptive_advertised, raw_caps.adaptive_busy, raw_caps.discovery_incomplete, raw_caps.lhdc_versions);
+    nlohmann::json discovered{{"sbc", raw_caps.sbc}, {"aac", raw_caps.aac}, {"ssc", raw_caps.ssc}, {"ldac_rate_mask", ldac_rates}, {"extra_codec_mask", extra_codecs}, {"rate_mask", rate_bits}, {"ssc_capability", raw_caps.ssc_cap}, {"ssc_supported_modes", supported_modes}, {"adaptive_advertised", raw_caps.adaptive_advertised}, {"adaptive_busy", raw_caps.adaptive_busy}, {"adaptive_local_encoder", AdaptiveEncoder::available() || AdaptiveEncoder::r1_available()}, {"adaptive_local_source_type", 2}, {"lhdc_generation_mask", raw_caps.lhdc_versions}, {"discovery_incomplete", raw_caps.discovery_incomplete}};
+    discovered["adaptive_endpoints"] = nlohmann::json::array();
+    for (const auto &sep : raw_caps.adaptive_seps)
+        discovered["adaptive_endpoints"].push_back({{"seid", sep.seid}, {"generation", sep.r1 ? "R1" : "R2"}, {"mode", sep.stereo}, {"capability_bytes", sep.length}});
+    discovered["lhdc_v5_endpoints"] = nlohmann::json::array();
+    for (const auto &sep : raw_caps.lhdc_v5_seps)
+        discovered["lhdc_v5_endpoints"].push_back({{"seid", sep.seid}, {"rate_mask", sep.rates}, {"p7", sep.p7}});
+    diagnostic::capability(p.device_address, discovered.dump());
     if (p.adaptive_reprobe) {
         transport->log_audio_diagnostic("Adaptive fresh probe: advertised=" + std::to_string(raw_caps.adaptive_advertised) +
                                         " free_Adaptive=" + std::to_string(raw_caps.adaptive_seps.size()) +
@@ -1836,7 +1876,8 @@ void A2dpService::streaming_thread_func_inner() {
         (!automatic_rate && !direct_extra_codec && !codec_policy::codec_present(requested_codec, caps))) {
         transport->log_audio_diagnostic("Codec unavailable: requested=" + p.codec + " rate=" + std::to_string(p.sample_rate));
         notify_state(stop_requested_.load() ? State::Idle : State::Error,
-                     L(stop_requested_.load() ? "status.ready" : "error.no_compatible_codec"));
+                     L(stop_requested_.load() ? "status.ready" : raw_caps.discovery_incomplete ? "error.capability_incomplete"
+                                                                                               : "error.no_compatible_codec"));
         disconnect_peer();
         return;
     }
@@ -2040,6 +2081,8 @@ void A2dpService::streaming_thread_func_inner() {
     const auto initial_quality = selected_codec == AudioCodec::LDAC && p.quality == "auto"
                                      ? EncoderQuality::Standard
                                      : quality;
+    transport->log_audio_diagnostic("Encoder initialization: codec=" + std::string(encoder->codec_name()) +
+                                    " rate=" + std::to_string(encode_sr) + " mtu=" + std::to_string(media_mtu));
     if (!encoder->init(media_mtu, initial_quality, encode_sr, use_ch)) {
         if (selected_codec == AudioCodec::LDAC)
             transport->log_audio_diagnostic("LDAC initialization failed: requires stereo and a media L2CAP MTU of at least 679 bytes");
@@ -2064,6 +2107,8 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Start stream */
     transport->set_playout_buffer(std::clamp<uint32_t>(p.audio_buffer_ms, 10, 150));
+    transport->log_audio_diagnostic("Encoder ready: codec=" + std::string(encoder->codec_name()) +
+                                    " target_kbps=" + std::to_string(encoder->get_bitrate_kbps()));
     bool started = transport->start_stream();
     if (!started && selected_codec == AudioCodec::SSC && static_cast<SscEncoder *>(encoder.get())->using_experimental_bitrate() &&
         !stop_requested_.load()) {

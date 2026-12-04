@@ -370,9 +370,10 @@ private:
 
     /* Signal a waiting synchronous call */
     void signal_event(void *event_handle, bool success);
-    void log_negotiation(const char *format, ...);
+    void log_negotiation_at(const char *function, const char *format, ...);
     std::mutex negotiation_mutex_;
     std::string negotiation_log_;
+    std::array<uint64_t, 16> configuration_sent_at_{};
     bool wait_for_event(void *event_handle, uint32_t timeout_ms);
 
     /* Thread handle */

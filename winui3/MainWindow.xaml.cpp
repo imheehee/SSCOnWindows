@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "diagnostics.h"
 #include "airpods_protocol.h"
 #include "connection_session.h"
 #include "aptx_encoder.h"
@@ -15,6 +16,7 @@
 #include "ssc_runtime.h"
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <commctrl.h>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -100,7 +102,7 @@ namespace
         }
     }
 
-    std::filesystem::path ChooseA760Path(bool saveLog, bool encoder = false, const wchar_t* logName = L"a760-session.txt")
+    std::filesystem::path ChooseA760Path(bool saveLog, bool encoder = false, const wchar_t* logName = L"a760-session.txt", const wchar_t* extension = L"txt")
     {
         auto dialog = saveLog
             ? winrt::create_instance<IFileDialog>(CLSID_FileSaveDialog)
@@ -111,7 +113,12 @@ namespace
                                                (saveLog ? FOS_OVERWRITEPROMPT : encoder ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS)));
         if (saveLog) {
             winrt::check_hresult(dialog->SetFileName(logName));
-            winrt::check_hresult(dialog->SetDefaultExtension(L"txt"));
+            winrt::check_hresult(dialog->SetDefaultExtension(extension));
+            if (std::wstring_view(extension) == L"zip") {
+                winrt::com_ptr<IShellItem> desktop;
+                if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_Desktop, KF_FLAG_DEFAULT, nullptr, __uuidof(IShellItem), desktop.put_void())))
+                    dialog->SetDefaultFolder(desktop.get());
+            }
         } else if (encoder) {
             winrt::check_hresult(dialog->SetTitle(L"libScalable_Encoder.so"));
             COMDLG_FILTERSPEC filter{L"libScalable_Encoder.so", L"libScalable_Encoder.so"};
@@ -394,6 +401,31 @@ namespace
                 UiText("Open 'Troubleshooting' and check the dongle shows 'WinUSB (Streaming mode)'. "
                 "If needed, open the WinUSB setup instructions.", "문제 해결에서 동글의 WinUSB 상태와 설정 안내를 확인하세요."),
                 kGlyphError, Tone::Error } },
+            { "error.acl_connect",
+              { UiText("Bluetooth link failed", "Bluetooth ACL 연결 실패"),
+                UiText("The radio link could not be established. See the HCI status in diagnostics.", "무선 링크를 열지 못했습니다. 진단의 HCI 상태를 확인하세요."),
+                "", kGlyphError, Tone::Error } },
+            { "error.link_security",
+              { UiText("Bluetooth link security failed", "Bluetooth 링크 보안 실패"),
+                UiText("See the authentication and encryption events for the exact stage.", "진단의 인증 및 암호화 이벤트에서 실패 단계를 확인하세요."),
+                "", kGlyphError, Tone::Error } },
+            { "error.sdp_sink",
+              { UiText("Audio service unavailable", "SDP 오디오 수신 서비스 미확인"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.bond_missing",
+              { UiText("Saved link key unavailable", "저장된 링크 키를 사용할 수 없음"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.l2cap_connect",
+              { UiText("L2CAP channel failed", "L2CAP 채널 연결 실패"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.signaling_unfinished",
+              { UiText("Bluetooth signaling did not finish", "Bluetooth 시그널링 미완료"),
+                UiText("The exact cause is unknown. See the last completed step in diagnostics.", "정확한 원인은 확인되지 않았습니다. 진단에서 마지막 완료 단계를 확인하세요."),
+                "", kGlyphError, Tone::Error } },
+            { "error.capability_incomplete",
+              { UiText("Capability discovery incomplete", "코덱 기능 조회 미완료"),
+                UiText("One or more SEP queries did not complete.", "일부 SEP 기능 조회가 완료되지 않았습니다."),
+                "", kGlyphError, Tone::Error } },
             { "error.codec_configure",
               { UiText("Codec setup failed", "코덱 설정 실패"),
                 UiText("The requested format could not be configured. See the AVDTP diagnostics.", "요청한 형식을 설정하지 못했습니다. AVDTP 진단 로그를 확인하세요."),
@@ -795,6 +827,14 @@ namespace winrt::A2DPWBWinUI::implementation
                 }
             });
         });
+
+        DiagnosticLevelCombo().Header(box_value(UiText(L"Diagnostic detail", L"진단 로그 수준")));
+        for (const auto label : {UiText(L"General", L"일반"), UiText(L"Detailed", L"상세"), UiText(L"Protocol trace", L"프로토콜 추적")})
+            DiagnosticLevelCombo().Items().Append(box_value(label));
+        DiagnosticLevelCombo().SelectedIndex(settings_.diagnostic_level);
+        diagnostic::set_level(static_cast<diagnostic::Level>(settings_.diagnostic_level));
+        SaveDiagnosticZipButton().Content(box_value(UiText(L"Save diagnostic ZIP", L"진단 ZIP 저장")));
+        OpenDiagnosticFolderButton().Content(box_value(UiText(L"Open log folder", L"로그 폴더 열기")));
 
         AppendLog(LogTag::Data, "Settings loaded. Chip PID: 0x" + [&]() {
             char buf[8]; snprintf(buf, sizeof(buf), "%04X", settings_.bt_chip_pid); return std::string(buf);
@@ -1313,6 +1353,8 @@ namespace winrt::A2DPWBWinUI::implementation
                 ConnectButton().Content(box_value(UiText(L"Disconnect", L"연결 끊기")));
             if (!isStreaming_) UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
             AppendLog(LogTag::Data, "Selected: " + selectedDevice_.name);
+            diagnostic::event(diagnostic::Severity::Debug, "ui", "select_device", "selected=" + selectedDevice_.addr_str +
+                              " active=" + (isStreaming_ ? startingProfile_.device_address : std::string{}));
         } else {
             hasSelectedDevice_ = false;
             UpdateDeviceCompatibility();
@@ -3664,6 +3706,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::LoadDeviceAudio(const std::string& address, bool useDefaults)
     {
+        diagnostic::event(diagnostic::Severity::Debug, "ui", "read_settings", "peer=" + address);
         const auto found = settings_.device_audio.find(address);
         if (const auto buffer = settings_.device_buffers.find(address); buffer != settings_.device_buffers.end() || useDefaults) {
             loadingDeviceAudio_ = true;
@@ -3700,6 +3743,7 @@ namespace winrt::A2DPWBWinUI::implementation
         auto& stored = settings_.device_audio[profile.device_address];
         auto &buffer = settings_.device_buffers[profile.device_address];
         if (stored == values && buffer == profile.audio_buffer_ms) return;
+        diagnostic::event(diagnostic::Severity::Debug, "ui", "save_settings", "peer=" + profile.device_address);
         stored = values;
         buffer = profile.audio_buffer_ms;
         settings_.save();
@@ -3720,18 +3764,65 @@ namespace winrt::A2DPWBWinUI::implementation
         Windows::ApplicationModel::DataTransfer::Clipboard::Flush();
     }
 
-    void MainWindow::OnSaveDiagnosticLog(IInspectable const&, RoutedEventArgs const&)
+    void MainWindow::OnDiagnosticLevelChanged(IInspectable const&, SelectionChangedEventArgs const&)
     {
+        const auto level = DiagnosticLevelCombo().SelectedIndex();
+        if (!uiReady_ || level < 0 || level > 2) return;
+        settings_.diagnostic_level = level;
+        diagnostic::set_level(static_cast<diagnostic::Level>(level));
+        settings_.save();
+    }
+
+    void MainWindow::OnOpenDiagnosticFolder(IInspectable const&, RoutedEventArgs const&)
+    {
+        const auto folder = AToW(get_config_dir());
+        ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    winrt::fire_and_forget MainWindow::OnSaveDiagnosticLog(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto lifetime = get_strong();
         try {
-            const auto path = ChooseA760Path(true, false, L"ssconwindows-diagnostics.txt");
-            if (path.empty()) return;
-            std::ofstream output(path, std::ios::binary);
-            output << diagnostic_log_ << "\n" << a760Log_ << "\n";
-            if (service_) output << service_->negotiation_log();
-            output.close();
-            if (!output) throw std::runtime_error("log write failed");
+            StackPanel panel;
+            panel.Spacing(10);
+            ComboBox scope;
+            scope.Header(box_value(UiText(L"Export scope", L"내보낼 범위")));
+            for (const auto label : {UiText(L"All retained events", L"보관된 전체 이벤트"),
+                                     UiText(L"Most recent failure", L"최근 오류"),
+                                     UiText(L"Current or most recent session", L"현재 또는 마지막 연결 세션")})
+                scope.Items().Append(box_value(label));
+            scope.SelectedIndex(0);
+            panel.Children().Append(scope);
+            CheckBox named;
+            named.Content(box_value(UiText(L"Include device names and Bluetooth addresses", L"장치 이름과 Bluetooth 주소 포함")));
+            named.IsChecked(false);
+            panel.Children().Append(named);
+            ContentDialog options;
+            options.XamlRoot(Content().XamlRoot());
+            options.Title(box_value(UiText(L"Diagnostic ZIP", L"진단 ZIP")));
+            options.Content(panel);
+            options.PrimaryButtonText(UiText(L"Choose file", L"저장 위치 선택"));
+            options.CloseButtonText(UiText(L"Cancel", L"취소"));
+            if (co_await options.ShowAsync() != ContentDialogResult::Primary) co_return;
+            const auto path = ChooseA760Path(true, false, L"ssconwindows-diagnostics.zip", L"zip");
+            if (path.empty()) co_return;
+            const auto mode = static_cast<diagnostic::Scope>(scope.SelectedIndex());
+            const auto include_names = named.IsChecked().Value();
+            const auto safe_settings = "{\"diagnostic_level\":" + std::to_string(settings_.diagnostic_level) +
+                ",\"auto_connect_mode\":" + std::to_string(settings_.auto_connect_mode) +
+                ",\"audio_buffer_ms\":" + std::to_string(settings_.audio_buffer_ms) +
+                ",\"native_ssc\":" + (settings_.ssc_experimental_native ? "true" : "false") + "}\n";
+            winrt::apartment_context ui;
+            bool saved = false;
+            co_await winrt::resume_background();
+            try { saved = diagnostic::save_zip(path, mode, include_names, safe_settings); }
+            catch (...) {}
+            co_await ui;
+            if (!trayExit_) AppendLog(saved ? LogTag::Ok : LogTag::Error,
+                saved ? UiText("Diagnostic ZIP saved.", "진단 ZIP을 저장했습니다.")
+                      : UiText("Could not save diagnostic ZIP.", "진단 ZIP을 저장하지 못했습니다."));
         } catch (...) {
-            AppendLog(LogTag::Error, UiText("Could not save diagnostics.", "진단 로그를 저장하지 못했습니다."));
+            if (!trayExit_) AppendLog(LogTag::Error, UiText("Could not export diagnostics.", "진단 로그를 내보내지 못했습니다."));
         }
     }
 

@@ -7,7 +7,11 @@
  */
 
 #include "btstack_transport.h"
+#include "diagnostics.h"
+
+#define log_negotiation(...) log_negotiation_at(__func__, __VA_ARGS__)
 #include <chrono>
+#include <iterator>
 #include <utility>
 #include "connection_session.h"
 #include "a760_diagnostics.h"
@@ -48,6 +52,7 @@ extern "C" {
 void ssc_a2dp_set_legacy_probe(uint16_t cid);
 void ssc_a2dp_discover_incoming_now(uint16_t cid);
 void ssc_hci_set_acl_accept_ready(int (*ready)(void));
+void ssc_avdtp_set_response_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, const uint8_t *, uint16_t));
 void ssc_avdtp_set_config_observer(void (*observer)(uint16_t, const uint8_t *, uint16_t));
 void ssc_avdtp_set_reject_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 void ssc_a2dp_set_sep_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
@@ -606,12 +611,30 @@ void BtStackTransport::register_codec_endpoints() {
 
     ssc_avdtp_set_config_observer([](uint16_t cid, const uint8_t *packet, uint16_t length) {
         auto *self = instance_;
-        if (!self || cid != self->a2dp_cid_.load()) return;
+        if (!self || cid != self->a2dp_cid_.load() || !diagnostic::tracing() || !length) return;
+        const auto label = packet[0] >> 4;
+        if (((packet[0] >> 2) & 3) <= 1) self->configuration_sent_at_[label] = GetTickCount64();
         for (unsigned offset = 0; offset < length; offset += 32) {
             char bytes[32 * 3 + 1]{};
             for (unsigned i = 0; i < std::min<unsigned>(32, length - offset); ++i)
                 snprintf(bytes + 3 * i, 4, "%02X ", packet[offset + i]);
-            self->log_negotiation("AVDTP SetConfiguration TX CID=%u offset=%u: %s\n", cid, offset, bytes);
+            self->log_negotiation("AVDTP SetConfiguration TX CID=%u transaction=%u offset=%u: %s\n", cid, label, offset, bytes);
+        }
+    });
+    ssc_avdtp_set_response_observer([](uint16_t cid, uint8_t signal, uint8_t transaction, uint8_t type,
+                                       const uint8_t *packet, uint16_t length) {
+        auto *self = instance_;
+        if (!self || cid != self->a2dp_cid_.load() || !diagnostic::tracing() || transaction > 15 || type > 3) return;
+        constexpr const char *types[]{"command", "general-reject", "accept", "reject"};
+        const auto sent = signal == AVDTP_SI_SET_CONFIGURATION ? self->configuration_sent_at_[transaction] : 0;
+        self->log_negotiation("AVDTP response CID=%u signal=0x%02X transaction=%u type=%s bytes=%u request_elapsed_ms=%lld\n",
+                              cid, signal, transaction, types[type], length,
+                              sent ? static_cast<long long>(GetTickCount64() - sent) : -1LL);
+        for (unsigned offset = 0; offset < length; offset += 32) {
+            char data[32 * 3 + 1]{};
+            for (unsigned i = 0; i < std::min<unsigned>(32, length - offset); ++i)
+                snprintf(data + 3 * i, 4, "%02X ", packet[offset + i]);
+            self->log_negotiation("AVDTP response data offset=%u %s\n", offset, data);
         }
     });
     ssc_a2dp_set_sep_observer([](uint16_t cid, uint8_t seid, uint8_t type, uint8_t media, uint8_t busy) {
@@ -634,7 +657,7 @@ void BtStackTransport::register_codec_endpoints() {
     });
 
     // SBC, AAC, LDAC, Adaptive, SSC and LHDC plus the three aptX variants.
-    static_assert(MAX_NR_AVDTP_STREAM_ENDPOINTS >= 6 + aptx::codecs.size());
+    static_assert(MAX_NR_AVDTP_STREAM_ENDPOINTS >= 6 + std::size(aptx::codecs));
 
     /* SBC endpoint — standard A2DP codec (mandatory) */
     {
@@ -1648,7 +1671,8 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     if (!wait_for_event(stream_event_, STREAM_TIMEOUT_MS)) {
         auto pending = CodecResult::Pending;
         codec_result_.compare_exchange_strong(pending, CodecResult::TimedOut);
-        log_negotiation("BTstack: Stream configuration wait ended: CID=%u outcome=%u\n", cid, static_cast<unsigned>(codec_result()));
+        log_negotiation("BTstack: Stream configuration wait ended: CID=%u outcome=%u timeout=%u ms\n",
+                        cid, static_cast<unsigned>(codec_result()), STREAM_TIMEOUT_MS);
         return false;
     }
 
@@ -1770,12 +1794,12 @@ bool BtStackTransport::start_stream() {
     CloseHandle(req.done_event);
 
     if (req.u8_result != ERROR_CODE_SUCCESS) {
-        fprintf(stderr, "BTstack: start_stream failed (0x%02x)\n", req.u8_result);
+        log_negotiation("AVDTP START dispatch failed status=0x%02X\n", req.u8_result);
         return false;
     }
 
     if (!wait_for_event(start_event_, STREAM_TIMEOUT_MS)) {
-        fprintf(stderr, "BTstack: Stream start timed out\n");
+        log_negotiation("AVDTP START wait ended timeout=%u ms\n", STREAM_TIMEOUT_MS);
         return false;
     }
 
@@ -2073,6 +2097,14 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
 
     if (packet_type == HCI_EVENT_PACKET) {
         uint8_t event_type = hci_event_packet_get_type(packet);
+        if (diagnostic::tracing() && (event_type == HCI_EVENT_CONNECTION_COMPLETE ||
+                                      event_type == HCI_EVENT_DISCONNECTION_COMPLETE || event_type == HCI_EVENT_AUTHENTICATION_COMPLETE ||
+                                      event_type == HCI_EVENT_ENCRYPTION_CHANGE || event_type == HCI_EVENT_COMMAND_STATUS))
+            log_negotiation("HCI event code=0x%02X length=%u (see decoded fields below)\n", event_type, size);
+        if (event_type == HCI_EVENT_AUTHENTICATION_COMPLETE && size >= 5) {
+            log_negotiation("HCI authentication complete: handle=0x%04X status=0x%02X\n",
+                            little_endian_read_16(packet, 3), packet[2]);
+        }
         if (event_type == HCI_EVENT_COMMAND_STATUS && size >= 6) {
             const auto opcode = hci_event_command_status_get_command_opcode(packet);
             const auto status = hci_event_command_status_get_status(packet);
@@ -2387,7 +2419,10 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             std::string name;
             {
                 std::lock_guard<std::mutex> guard(remote_name_mutex_);
-                if (remote_name_request_.address != address) break;
+                if (remote_name_request_.address != address) {
+                    log_negotiation("Remote Name ignored: peer=%s no matching request\n", address.c_str());
+                    break;
+                }
                 const auto request = std::exchange(remote_name_request_, {});
                 if (!status && connected_.load() && request.cid == a2dp_cid_.load() &&
                     remote_name_.accept(request, address, std::string(start, end)))
@@ -2643,6 +2678,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 remote_name_attempts_ = 0;
                 remote_name_retry_at_ = 0;
             }
+            configuration_sent_at_.fill(0);
             receiver_initiated_.store(!local_initiator);
             session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
             link_mode_ = 0;
@@ -2686,7 +2722,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             const auto *avdtp = avdtp_get_connection_for_avdtp_cid(a2dp_cid_.load());
             log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d query=0x%02X\n",
                             remote_seid, vid, cid, info_len, busy, avdtp ? avdtp->initiator_signaling_packet.signal_identifier : 0);
-            for (unsigned offset = 0; offset < info_len; offset += 32) {
+            for (unsigned offset = 0; diagnostic::tracing() && offset < info_len; offset += 32) {
                 char raw[32 * 3 + 1]{};
                 for (unsigned i = 0; i < std::min<unsigned>(32, info_len - offset); ++i)
                     snprintf(raw + 3 * i, 4, "%02X ", info[offset + i]);
@@ -3302,15 +3338,22 @@ void BtStackTransport::signal_event(void *event_handle, bool success) {
     SetEvent(static_cast<HANDLE>(event_handle));
 }
 
-void BtStackTransport::log_negotiation(const char *format, ...) {
+void BtStackTransport::log_negotiation_at(const char *function, const char *format, ...) {
     char line[512];
     const auto prefix = std::snprintf(line, sizeof(line), "[%llu] ", static_cast<unsigned long long>(GetTickCount64()));
     va_list args;
     va_start(args, format);
     std::vsnprintf(line + prefix, sizeof(line) - prefix, format, args);
     va_end(args);
-    fputs(line, stderr);
-    std::lock_guard<std::mutex> lock(negotiation_mutex_);
+    const std::string_view message(line + prefix);
+    const bool raw = message.find("AVDTP SetConfiguration TX") == 0 || message.find("AVDTP vendor data") == 0 ||
+                     message.find("HCI event code") == 0 || message.find("AVDTP response ") == 0;
+    diagnostic::event(raw ? diagnostic::Severity::Trace : diagnostic::Severity::Debug,
+                      "btstack", function, message, a2dp_cid_.load(), session_acl_handle_.load(),
+                      receiver_initiated() ? "incoming" : "outgoing");
+    std::unique_lock<std::mutex> lock(negotiation_mutex_, std::try_to_lock);
+    if (!lock || (raw && !diagnostic::tracing())) return;
+    if (negotiation_log_.size() >= 256 * 1024) negotiation_log_.erase(0, 64 * 1024);
     negotiation_log_ += line;
 }
 

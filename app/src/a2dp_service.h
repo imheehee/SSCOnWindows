@@ -348,6 +348,7 @@ private:
     std::thread worker_thread_;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> connection_generation_{0};
+    std::atomic<bool> audio_reconfiguration_active_{false};
     std::atomic<bool> stop_requested_{false};
 
     /* ---- Active streaming profile (copied on start) ---- */

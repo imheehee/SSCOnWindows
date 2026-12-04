@@ -63,6 +63,7 @@ public:
 
     /* Debug */
     bool debug_mode = false;
+    int diagnostic_level = 0;
     int ssc_bitrate_mode = 0;
     bool ssc_experimental_bitrate = false;
     bool capture_ssc_probe = false;

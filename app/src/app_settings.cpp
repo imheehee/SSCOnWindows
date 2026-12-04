@@ -37,6 +37,7 @@ void AppSettings::load() {
     /* General */
     language = j.value("language", language);
     theme = j.value("theme", theme);
+    diagnostic_level = std::clamp(j.value("diagnostic_level", 0), 0, 2);
 
     /* Startup */
     start_with_windows = j.value("start_with_windows", start_with_windows);
@@ -123,6 +124,7 @@ void AppSettings::save() const {
     j["auto_connect_on_start"] = auto_connect_mode != 2; // readable by older releases
 
     /* Appearance */
+    j["diagnostic_level"] = diagnostic_level;
     j["mica_enabled"] = mica_enabled;
     j["reduce_motion"] = reduce_motion;
 
