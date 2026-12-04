@@ -177,6 +177,10 @@ public:
     void step_device_volume(bool up);
     void log_device_control_ui(uint64_t ready_tick, uint64_t report_tick);
     unsigned headset_control();
+    using NameCallback = std::function<void(const std::string &, const std::string &)>;
+    void set_name_callback(NameCallback callback) {
+        name_callback_ = std::move(callback);
+    }
     std::string connected_device_name(const std::string &address);
     void request_buds(unsigned command);
     uint64_t equalizer_clips() const;
@@ -347,6 +351,7 @@ private:
     std::function<void()> standby_cb_;
     std::thread worker_thread_;
     std::atomic<bool> running_{false};
+    NameCallback name_callback_;
     std::atomic<uint64_t> connection_generation_{0};
     std::atomic<bool> audio_reconfiguration_active_{false};
     std::atomic<bool> stop_requested_{false};

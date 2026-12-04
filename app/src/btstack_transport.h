@@ -26,6 +26,7 @@
 #include "a760_firmware.h"
 #include "audio_timing.h"
 #include "audio_codec_config.h"
+#include "acl_stall.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -242,6 +243,10 @@ public:
         if (mode) request_buds(mode);
     }
     headset::Pnp request_headset_identity();
+    using NameCallback = std::function<void(const std::string &, const std::string &)>;
+    void set_name_callback(NameCallback callback) {
+        name_callback_ = std::move(callback);
+    }
     std::string remote_name(const std::string &address);
     unsigned headset_control() const {
         return headset_control_.load();
@@ -257,7 +262,7 @@ public:
      */
     bool set_absolute_volume(uint8_t volume);
 
-    /* Get the last absolute volume reported by the device (0-127, 0 = unknown). */
+    /* Get the last absolute volume reported by the device (0-127, 255 = unknown). */
     uint8_t get_absolute_volume() const {
         return remote_volume_.load();
     }
@@ -314,6 +319,10 @@ public:
         uint32_t queue_ms, peak_depth;
     };
     MediaStats media_stats() const;
+    uint16_t take_credit_stall() {
+        return stalled_acl_.exchange(0xffff);
+    }
+    bool retire_media_acl(uint16_t handle, const uint8_t address[6]);
     uint32_t link_send_errors() const {
         return link_send_errors_.load();
     }
@@ -497,6 +506,8 @@ private:
 
     /* Last absolute volume reported by/for the device (0-127; 0 = unknown) */
     std::atomic<uint8_t> remote_volume_{255};
+    std::atomic<bool> absolute_volume_rejected_{false};
+    uint64_t volume_command_until_ = 0;
     std::function<void(uint8_t)> volume_changed_cb_;
 
     /* Selected codec and config */
@@ -508,6 +519,7 @@ private:
     static void buds_tick(btstack_timer_source *timer);
     static void pnp_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     std::mutex remote_name_mutex_;
+    NameCallback name_callback_;
     device_identity::SessionName remote_name_;
     device_identity::NameRequest remote_name_request_;
     unsigned remote_name_attempts_ = 0;
@@ -623,7 +635,9 @@ private:
     uint64_t media_last_enqueue_us_ = 0;
     uint64_t last_ll_send_us_ = 0;
     uint64_t last_session_acl_completion_us_ = 0;
-    uint64_t media_free_credit_wait_since_us_ = 0;
+    acl_flow::Stall acl_stall_;
+    std::atomic<uint16_t> stalled_acl_{0xffff}, retiring_acl_{0xffff};
+    std::atomic<uint64_t> media_queue_full_{0};
     uint32_t controller_acl_buffers_ = 0;
     uint32_t ll_last_packet_samples_ = 0;
     unsigned link_mode_ = 0;

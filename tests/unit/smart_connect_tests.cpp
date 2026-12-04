@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "doctest/doctest.h"
 #include "auto_connect.h"
+#include "acl_stall.h"
 #include "aptx_encoder.h"
 #include "connection_session.h"
 #include "session_device_name.h"
@@ -110,4 +111,20 @@ TEST_CASE("aptX HD reduces packet cadence within the payload MTU") {
     CHECK(aptx::packet_samples(AudioCodec::AptxHd, 48000, 385) == 256);
     CHECK(aptx::packet_samples(AudioCodec::Aptx, 48000, 667) == 256);
     CHECK(aptx::packet_samples(AudioCodec::AptxLl, 48000, 667) == 360);
+}
+
+TEST_CASE("Credit starvation distinguishes periodic HCI completion from a vanished completion stream") {
+    using acl_flow::Stall;
+    using Change = Stall::Change;
+    Stall link;
+    CHECK(link.sample(100, 0, true, 2215) == Change::Entered);
+    CHECK(link.sample(2599, 0, true, 2215) == Change::None);
+    CHECK(link.sample(2600, 0, true, 2215) == Change::Stalled);
+    CHECK(link.sample(6100, 0, true, 2215) == Change::None);
+    CHECK(link.sample(6200, 3, true, 2217) == Change::Recovered);
+
+    CHECK(link.sample(6250, 0, true, 2218) == Change::Entered);
+    for (uint64_t i = 1; i < 8; ++i)
+        CHECK(link.sample(6250 + i * 800, 0, true, 2218 + i) == Change::None);
+    CHECK(link.sample(13000, 0, false, 2225) == Change::Recovered);
 }

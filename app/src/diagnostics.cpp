@@ -190,7 +190,6 @@ bool tracing() {
 void session(uint64_t generation, std::string address, std::string name, std::string origin) {
     std::lock_guard<std::mutex> guard(mutex);
     current = {generation, std::move(address), std::move(name), std::move(origin)};
-    if (!current.name.empty() && (names.size() < 256 || names.count(current.address))) names[current.address] = current.name;
 }
 
 void event(Severity severity, const char *module, const char *function, std::string_view message,
@@ -227,7 +226,7 @@ void name(std::string_view address, std::string_view old_name, std::string_view 
         if (old_name != new_name) {
             const auto message = "peer=" + std::string(address) + " old_name=" + std::string(old_name) +
                                  " new_name=" + std::string(new_name) + " source=" + source;
-            record(Severity::Debug, "devices", "name_update", message, 0, 0xffff, "");
+            record(Severity::Info, "devices", "name_update", message, 0, 0xffff, "");
         }
     } catch (...) { ++dropped; }
 }

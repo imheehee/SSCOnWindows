@@ -24,6 +24,40 @@ exit_on_error:
     log_error("WinUSB ACL submit error %lu", ssc_usb_acl_stats.last_error);
     return -1;]=] winusb_after_acl_send "${winusb_after_acl_send}")
 set(winusb_source "${winusb_before_acl_send}${winusb_after_acl_send}")
+# Credits arrive on interrupt IN, independently of successful bulk OUT. The
+# pinned transport used to leave its read callback disabled after a terminal
+# overlapped error, or if submission failed synchronously.
+set(event_submit "\tlog_error(\"usb_submit_event_in_transfer: winusb last error %lu\", GetLastError());")
+set(event_read "            log_error(\"usb_process_event_in: error reading\");")
+foreach(anchor IN ITEMS event_submit event_read)
+    string(FIND "${winusb_source}" "${${anchor}}" event_offset)
+    if(event_offset EQUAL -1)
+        message(FATAL_ERROR "Recheck WinUSB HCI interrupt-IN recovery: ${anchor}")
+    endif()
+endforeach()
+string(REPLACE "static void usb_submit_event_in_transfer(void){" [=[
+static unsigned ssc_event_read_errors, ssc_event_rearm_errors;
+static void usb_submit_event_in_transfer(void){
+]=] winusb_source "${winusb_source}")
+string(REPLACE "${event_submit}" [=[
+    DWORD error = GetLastError();
+    log_error("WinUSB HCI event read submission failed: %lu", error);
+    ResetEvent(usb_overlapped_event_in.hEvent);
+    if (WinUsb_ResetPipe(usb_interface_0_handle, event_in_addr)) {
+        BOOL retried = WinUsb_ReadPipe(usb_interface_0_handle, event_in_addr, hci_event_in_buffer,
+                                        sizeof(hci_event_in_buffer), NULL, &usb_overlapped_event_in);
+        if (retried || GetLastError() == ERROR_IO_PENDING) {
+            btstack_run_loop_enable_data_source_callbacks(&usb_data_source_event_in, DATA_SOURCE_CALLBACK_READ);
+            return;
+        }
+    }
+    ssc_event_rearm_errors++;
+    log_error("WinUSB HCI event read could not be rearmed");]=] winusb_source "${winusb_source}")
+string(REPLACE "${event_read}" [=[
+            ssc_event_read_errors++;
+            log_error("WinUSB HCI event read completion failed: %lu", err);
+            ResetEvent(usb_overlapped_event_in.hEvent);
+            usb_submit_event_in_transfer();]=] winusb_source "${winusb_source}")
 string(REPLACE "${acl_out}" [=[
 #include "winusb_acl_status.h"
 static struct ssc_usb_acl_stats ssc_usb_acl_stats;
@@ -32,6 +66,9 @@ static LARGE_INTEGER ssc_usb_acl_submit_tick, ssc_usb_acl_qpc_frequency;
 
 struct ssc_usb_acl_stats ssc_winusb_take_acl_stats(void){
     struct ssc_usb_acl_stats result = ssc_usb_acl_stats;
+    result.event_read_errors = ssc_event_read_errors;
+    result.event_rearm_errors = ssc_event_rearm_errors;
+    ssc_event_read_errors = ssc_event_rearm_errors = 0;
     memset(&ssc_usb_acl_stats, 0, sizeof(ssc_usb_acl_stats));
     return result;
 }

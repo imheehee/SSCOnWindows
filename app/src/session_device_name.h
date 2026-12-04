@@ -17,7 +17,7 @@ struct SessionName {
     }
 
     bool accept(const NameRequest &request, const std::string &address, std::string value) {
-        if (!owner.cid || owner.cid != request.cid || owner.address != address || request.address != address || value.empty())
+        if (!owner.cid || owner.cid != request.cid || owner.address != address || request.address != address || value.empty() || value.find_first_of("\r\n") != std::string::npos)
             return false;
         name = std::move(value);
         return true;

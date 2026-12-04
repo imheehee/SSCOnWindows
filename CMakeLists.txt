@@ -22,6 +22,27 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
     endif()
     # Classic BT sources (A2DP, AVDTP, SDP, etc.)
     file(GLOB BTSTACK_CLASSIC_SRC ${BTSTACK_ROOT}/src/classic/*.c)
+    # A peer can reject SetAbsoluteVolume without a volume parameter. Still
+    # forward its response code so the UI can distinguish rejection from silence.
+    set(avrcp_controller "${BTSTACK_ROOT}/src/classic/avrcp_controller.c")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${avrcp_controller}")
+    file(READ "${avrcp_controller}" avrcp_controller_source)
+    set(volume_response "case AVRCP_PDU_ID_SET_ABSOLUTE_VOLUME:{\n                    if (!avrcp_controller_have_bytes(pos, payload_end, 1u)) return;")
+    string(FIND "${avrcp_controller_source}" "${volume_response}" volume_response_offset)
+    if(volume_response_offset EQUAL -1)
+        message(FATAL_ERROR "Recheck AVRCP absolute volume response handling")
+    endif()
+    string(REPLACE "${volume_response}" [=[case AVRCP_PDU_ID_SET_ABSOLUTE_VOLUME:{
+                    const bool has_parameter = avrcp_controller_have_bytes(pos, payload_end, 1u);
+                    if (!has_parameter && ctype != AVRCP_CTYPE_RESPONSE_REJECTED && ctype != AVRCP_CTYPE_RESPONSE_NOT_IMPLEMENTED) return;]=]
+        avrcp_controller_source "${avrcp_controller_source}")
+    string(REPLACE "event[offset++] = ctype;\n                    event[offset++] = packet[pos++];\n                    (*avrcp_controller_context.avrcp_callback)(HCI_EVENT_PACKET, 0, event, sizeof(event));"
+        "event[offset++] = ctype;\n                    event[offset++] = has_parameter ? packet[pos] : 0xff;\n                    (*avrcp_controller_context.avrcp_callback)(HCI_EVENT_PACKET, 0, event, sizeof(event));"
+        avrcp_controller_source "${avrcp_controller_source}")
+    set(generated_avrcp_controller "${CMAKE_CURRENT_BINARY_DIR}/avrcp_controller.c")
+    file(WRITE "${generated_avrcp_controller}" "${avrcp_controller_source}")
+    list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${avrcp_controller}")
+    list(APPEND BTSTACK_CLASSIC_SRC "${generated_avrcp_controller}")
     # Preserve the entire Media Codec value that the AVDTP parser can accept.
     set(AVDTP_UTIL "${BTSTACK_ROOT}/src/classic/avdtp_util")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AVDTP_UTIL}.c" "${AVDTP_UTIL}.h")

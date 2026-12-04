@@ -430,6 +430,14 @@ namespace
               { UiText("Codec setup failed", "코덱 설정 실패"),
                 UiText("The requested format could not be configured. See the AVDTP diagnostics.", "요청한 형식을 설정하지 못했습니다. AVDTP 진단 로그를 확인하세요."),
                 "", kGlyphError, Tone::Error } },
+            { "error.acl_credit_stall",
+              { UiText("Bluetooth transport stalled", "Bluetooth 전송 정체"),
+                UiText("The controller stopped returning ACL credits while audio was queued.", "오디오가 대기하는 동안 컨트롤러의 ACL 크레딧 반환이 멈췄습니다."),
+                "", kGlyphError, Tone::Error } },
+            { "status.acl_credit_recovery",
+              { UiText("Recovering Bluetooth transport", "Bluetooth 전송 복구 중"),
+                UiText("Reopening the affected Bluetooth link with the same audio settings.", "같은 오디오 설정으로 해당 Bluetooth 링크를 다시 엽니다."),
+                "", kGlyphSync, Tone::Info } },
             { "error.avdtp_rejected",
               { UiText("Headset rejected AVDTP", "헤드셋이 AVDTP 요청을 거부함"),
                 UiText("See the diagnostics for the command and peer error code.", "진단 로그에 거부된 명령과 상대 기기의 오류 코드가 기록됩니다."),
@@ -634,9 +642,8 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         });
         const auto adjustRemote = [this](int delta) {
-            const int reported = service_->reported_device_volume();
-            if (service_->can_step_device_volume(delta > 0)) service_->step_device_volume(delta > 0);
-            else if (reported <= 127) service_->set_device_volume(std::clamp(reported + delta, 0, 127) / 127.f);
+            diagnostic::event(diagnostic::Severity::Info, "ui", "device_volume", delta > 0 ? "volume + clicked" : "volume - clicked");
+            service_->step_device_volume(delta > 0);
         };
         RemoteVolumeDown().Click([adjustRemote](auto const&, auto const&) { adjustRemote(-5); });
         RemoteVolumeUp().Click([adjustRemote](auto const&, auto const&) { adjustRemote(5); });
@@ -775,25 +782,35 @@ namespace winrt::A2DPWBWinUI::implementation
                     const auto reported = captured->service_->reported_device_volume();
                     const bool step_down = captured->service_->can_step_device_volume(false);
                     const bool step_up = captured->service_->can_step_device_volume(true);
-                    captured->RemoteVolumeDown().IsEnabled(reported <= 127 || step_down);
-                    captured->RemoteVolumeUp().IsEnabled(reported <= 127 || step_up);
+                    captured->RemoteVolumeDown().IsEnabled(step_down);
+                    captured->RemoteVolumeUp().IsEnabled(step_up);
                     captured->RemoteVolumeText().Text(reported <= 127
                         ? std::wstring(UiText(L"Device volume · ", L"기기 볼륨 · ")) + std::to_wstring((reported * 100 + 63) / 127) + L"%"
                         : (step_down || step_up)
                             ? UiText(L"Device volume · relative commands", L"기기 볼륨 · 상대 명령")
                             : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
-                    const auto address = captured->startingProfile_.device_address;
-                    auto name = captured->service_->connected_device_name(address);
-                    if (!name.empty() && name != captured->startingProfile_.device_name) {
-                        captured->service_->save_device(address.c_str(), name);
-                        captured->startingProfile_.device_name = name;
-                        if (captured->workingProfile_.device_address == address)
-                            captured->workingProfile_.device_name = name;
-                        if (captured->settings_.last_device_mac == address)
-                            captured->RememberLastDevice(address, name);
-                        captured->RefreshDeviceList();
-                    }
+
                 }
+            });
+        });
+
+        service_->set_name_callback([weak = get_weak(), queue = dispatcher_](const std::string& address, const std::string& name) {
+            queue.TryEnqueue([weak, address, name]() {
+                auto self = weak.get();
+                if (!self || self->trayExit_) return;
+                const auto devices = self->service_->get_devices();
+                const auto registered = std::find_if(devices.begin(), devices.end(), [&](const auto& entry) {
+                    return entry.addr_str == address && entry.saved;
+                });
+                if (registered != devices.end() && registered->name != name)
+                    self->service_->save_device(address.c_str(), name);
+                if (self->startingProfile_.device_address == address) {
+                    self->startingProfile_.device_name = name;
+                    self->UpdateStatusDevice(name, address);
+                }
+                if (self->workingProfile_.device_address == address) self->workingProfile_.device_name = name;
+                if (self->settings_.last_device_mac == address) self->RememberLastDevice(address, name);
+                self->RefreshDeviceList();
             });
         });
 
@@ -3054,7 +3071,7 @@ namespace winrt::A2DPWBWinUI::implementation
             tone = LogTag::Error;
         } else if (stats.latency_ms > 10.0 || stats.error_rate >= 0.01 ||
                    stats.loss_rate >= 0.005 || stats.queue_ms > appliedBufferMs_ + 10u ||
-                   stats.recent_queue_drops || stats.recent_stalls) {
+                   stats.recent_queue_drops || stats.recent_stalls || (!stats.acl_free && stats.queue_depth)) {
             verdict = UiText("Fair", "보통");
             tone = LogTag::Warn;
         }
@@ -3077,7 +3094,11 @@ namespace winrt::A2DPWBWinUI::implementation
             why_add(UiText("playout timing stalled in this interval", "최근 구간 전송 타이밍 지연"));
         if (stats.queue_ms > appliedBufferMs_ + 10u)
             why_add(UiText("encoded packets accumulating", "인코딩된 패킷이 대기열에 쌓입니다"));
-        health += why.empty() ? UiText("No dropped frames or send errors", "프레임 손실과 전송 오류가 없습니다") : why;
+        if (!stats.acl_free && stats.queue_depth)
+            why_add(UiText("waiting for ACL credits", "ACL 크레딧 반환 대기"));
+        health += why.empty() ? UiText("No drops or send errors in the last 250 ms", "최근 250ms에 폐기 또는 전송 오류 없음") : why;
+        if (stats.queue_rejections && !stats.recent_queue_drops)
+            health += std::string(UiText(" · Session drops ", " · 세션 누적 폐기 ")) + std::to_string(stats.queue_rejections);
         StreamHealthText().Text(AToW(health));
         if (auto brush = TagBrush(tone == LogTag::Ok    ? L"TagOkBrush"
                                  : tone == LogTag::Warn  ? L"TagWarnBrush"

@@ -1258,6 +1258,9 @@ bool A2dpService::start_a760_experiment(A760Firmware firmware, std::string &repo
 
 bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string *report) {
     transport_ = std::make_unique<BtStackTransport>();
+    transport_->set_name_callback([this](const std::string &address, const std::string &name) {
+        if (name_callback_) name_callback_(address, name);
+    });
     transport_->set_volume_changed_callback([this](uint8_t vol) {
         std::lock_guard<std::mutex> lk(cb_mutex_);
         if (volume_cb_) volume_cb_(vol);
@@ -2217,6 +2220,7 @@ void A2dpService::streaming_thread_func_inner() {
     bool first_media_confirmed = false;
     bool startup_retried = false;
     auto capture_started_at = GetTickCount64();
+    bool credit_stall_retried = false;
     bool first_pcm = false;
     bool wait_for_saved_device = false;
     notify_state(State::Connecting, "status.waiting_audio");
@@ -2260,12 +2264,18 @@ void A2dpService::streaming_thread_func_inner() {
                 startup_retried = true;
                 transport->log_audio_diagnostic("Encoded PCM but no first media accepted; rebuilding session once");
             }
+            const auto stalled_acl = transport->take_credit_stall();
+            const bool credit_stalled = stalled_acl != 0xffff;
+            if (credit_stalled && credit_stall_retried) {
+                notify_state(State::Error, "error.acl_credit_stall");
+                break;
+            }
+            credit_stall_retried |= credit_stalled;
             const bool link_lost = transport->check_disconnected();
             if (link_lost) {
                 const auto reason = transport->disconnect_reason();
                 if (auto_connect_mode_.load() != auto_connect::Mode::Last || connection_session::wait_after_disconnect(reason)) {
                     transport->log_audio_diagnostic("Peer disconnected: skipping fast reconnect, reason=" + std::to_string(reason));
-                    connection_generation_.fetch_add(1);
                     wait_for_saved_device = true;
                     break;
                 }
@@ -2278,10 +2288,11 @@ void A2dpService::streaming_thread_func_inner() {
                 transport->log_audio_diagnostic("Experimental SSC failed transport checks; reconnect once at compatibility bitrate");
                 static_cast<SscEncoder *>(encoder.get())->use_safe_bitrate();
             }
-            if (link_lost || downgrade || startup_stalled) {
+            if (link_lost || downgrade || startup_stalled || credit_stalled) {
                 LOG_WARN("A2dpService: connection lost, attempting reconnect");
                 connection_generation_.fetch_add(1);
-                notify_state(State::Reconnecting, L("status.connection_lost"));
+                diagnostic::session(connection_generation(), p.device_address, p.device_name, "reconnect");
+                notify_state(State::Reconnecting, credit_stalled ? "status.acl_credit_recovery" : L("status.connection_lost"));
 
                 wasapi_capture.stop();
                 g_ctx.running.store(false);
@@ -2293,8 +2304,12 @@ void A2dpService::streaming_thread_func_inner() {
                 g_ctx.encoder.store(nullptr);
                 encoder->shutdown();
 
+                if (credit_stalled && !transport->retire_media_acl(stalled_acl, target_addr)) {
+                    notify_state(State::Error, "error.acl_credit_stall");
+                    break;
+                }
                 bool reconnected = false;
-                const int max_attempts = downgrade || startup_stalled ? 1 : 2;
+                const int max_attempts = downgrade || startup_stalled || credit_stalled ? 1 : 2;
                 for (int attempt = 1; attempt <= max_attempts && !stop_requested_.load(); attempt++) {
                     char msg[64];
                     snprintf(msg, sizeof(msg), L("status.reconnect_attempt"), attempt, max_attempts);
