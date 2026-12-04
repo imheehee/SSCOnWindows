@@ -28,6 +28,10 @@ constexpr bool accepts_incoming(bool outgoing, bool automatic, bool paging) {
     return !outgoing || (automatic && paging);
 }
 
+constexpr bool accept_command_ready(bool page, bool inquiry, bool name_request) {
+    return !page && !inquiry && !name_request;
+}
+
 class Policy {
 public:
     bool allowed(Mode mode, const std::string &address, const std::string &last) const {

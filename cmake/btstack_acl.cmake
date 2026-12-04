@@ -87,6 +87,24 @@ if(acl_function STREQUAL updated_acl_function)
     message(FATAL_ERROR "BTstack ACL error rollback was not applied")
 endif()
 string(REPLACE "${acl_function}" "${updated_acl_function}" hci_source "${hci_source}")
+# The HCI scheduler can otherwise dispatch Accept Connection Request before
+# the app's Create Connection Cancel has reached its terminal HCI event.
+set(acl_accept "                    log_info(\"sending hci_accept_connection_request\");")
+string(FIND "${hci_source}" "${acl_accept}" acl_accept_offset)
+if(acl_accept_offset EQUAL -1)
+    message(FATAL_ERROR "Recheck BTstack serialized incoming ACL command")
+endif()
+string(PREPEND hci_source [=[
+static int (*ssc_acl_accept_ready)(void);
+
+void ssc_hci_set_acl_accept_ready(int (*ready)(void)){
+    ssc_acl_accept_ready = ready;
+}
+
+]=])
+string(REPLACE "${acl_accept}"
+    "                    if (ssc_acl_accept_ready && !ssc_acl_accept_ready()) break;\n${acl_accept}"
+    hci_source "${hci_source}")
 set(generated_hci "${CMAKE_CURRENT_BINARY_DIR}/hci.c")
 file(WRITE "${generated_hci}" "${hci_source}")
 list(REMOVE_ITEM BTSTACK_CORE_SRC "${pinned_hci}")

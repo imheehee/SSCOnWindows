@@ -46,6 +46,7 @@ extern "C" {
 #include "hci_dump_windows_fs.h"
 #include "btstack_chipset_realtek.h"
 void ssc_a2dp_set_legacy_probe(uint16_t cid);
+void ssc_hci_set_acl_accept_ready(int (*ready)(void));
 void ssc_avdtp_set_reject_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 void ssc_a2dp_set_sep_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 }
@@ -466,12 +467,19 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
     /* Allow role switch — many headphones require being master */
     gap_set_allow_role_switch(true);
 
+    ssc_hci_set_acl_accept_ready([]() -> int {
+        auto *self = instance_;
+        return self && auto_connect::accept_command_ready(self->page_in_flight_.load(),
+                                                          self->standby_inquiry_active_.load() || self->inquiry_active_.load(),
+                                                          self->scan_name_in_flight_.load());
+    });
     gap_register_classic_connection_filter([](bd_addr_t address, hci_link_type_t type) -> int {
         auto &self = *instance_;
         std::lock_guard<std::mutex> guard(self.peer_mutex_);
         const bool same = self.has_remote_addr_ && memcmp(address, self.remote_addr_be_, 6) == 0;
         if (type != HCI_LINK_TYPE_ACL) return false;
-        if ((self.outgoing_pending_ || self.a2dp_cid_.load()) && same) return true;
+        if ((self.outgoing_pending_ || self.a2dp_cid_.load()) && same)
+            return !self.page_in_flight_.load();
         if (!self.accepts_standby_locked(address)) return false;
         link_key_t key{};
         link_key_type_t key_type{};
@@ -1961,6 +1969,11 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             if (opcode == HCI_OPCODE_HCI_INQUIRY && standby_inquiry_active_.load()) {
                 standby_inquiry_started_ = status == ERROR_CODE_SUCCESS;
                 if (status) log_negotiation("Standby HCI Inquiry command status: 0x%02X\n", status);
+            }
+            if (opcode == HCI_OPCODE_HCI_ACCEPT_CONNECTION_REQUEST && status) {
+                std::lock_guard<std::mutex> guard(peer_mutex_);
+                standby_acl_requested_ = false;
+                log_negotiation("HCI Accept Connection Request command status: 0x%02X\n", status);
             }
             if (opcode == HCI_OPCODE_HCI_REMOTE_NAME_REQUEST && status && scan_name_in_flight_.exchange(false)) {
                 scan_name_deadline_ = 0;

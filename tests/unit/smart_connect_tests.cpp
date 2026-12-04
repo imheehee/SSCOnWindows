@@ -53,6 +53,10 @@ TEST_CASE("Incoming can preempt only an unestablished automatic ACL page") {
     CHECK(accepts_incoming(true, true, true));
     CHECK_FALSE(accepts_incoming(true, false, true));
     CHECK_FALSE(accepts_incoming(true, true, false));
+    CHECK_FALSE(accept_command_ready(true, false, false));
+    CHECK_FALSE(accept_command_ready(false, true, false));
+    CHECK_FALSE(accept_command_ready(false, false, true));
+    CHECK(accept_command_ready(false, false, false));
 
     Policy policy;
     const std::vector<Device> devices{{"Buds", "Buds"}, {"AirPods", "AirPods"}};
