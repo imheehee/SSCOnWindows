@@ -358,6 +358,10 @@ TEST_CASE("LHDC V5 produces bounded native media for advertised PCM modes") {
     CHECK(lhdc::version_bit(0x53a, 0x4c33) == 2);
     CHECK(lhdc::version_bit(0x53a, 0x4c35) == 4);
     CHECK(lhdc::version_bit(0xd7, 0x4c35) == 0);
+    auto no_5ms = lhdc::capabilities;
+    no_5ms[8] = 0x01;
+    lhdc::Endpoint unsupported{};
+    CHECK_FALSE(lhdc::parse_v5(3, no_5ms.data(), no_5ms.size(), unsupported));
     for (uint32_t rate : {44100u, 48000u}) for (const auto bits : {uint8_t{2}, uint8_t{4}}) {
         auto peer = lhdc::capabilities;
         peer[7] = 0x10 | bits;

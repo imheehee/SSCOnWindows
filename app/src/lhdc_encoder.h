@@ -6,7 +6,8 @@
 #include <cstdint>
 
 namespace lhdc {
-inline constexpr std::array<uint8_t, 11> capabilities{0x3a, 5, 0, 0, 0x35, 0x4c, 0x30, 0x06, 0x11, 0, 0};
+inline constexpr uint8_t version_1_frame_5ms = 0x11;
+inline constexpr std::array<uint8_t, 11> capabilities{0x3a, 5, 0, 0, 0x35, 0x4c, 0x30, 0x06, version_1_frame_5ms, 0, 0};
 inline constexpr uint8_t rate_bit(unsigned rate) {
     return rate == 48000 ? 0x10 : rate == 44100 ? 0x20
                                                 : 0;
@@ -24,7 +25,7 @@ struct Endpoint {
     uint8_t seid, rates, p7;
 };
 inline bool parse_v5(uint8_t seid, const uint8_t *data, size_t size, Endpoint &endpoint) {
-    if (!seid || seid > 62 || size != capabilities.size() || !(data[8] & 1) ||
+    if (!seid || seid > 62 || size != capabilities.size() || (data[8] & version_1_frame_5ms) != version_1_frame_5ms ||
         !(data[6] & 0x30) || !(data[7] & 6)) return false;
     for (size_t i = 0; i < 6; ++i)
         if (data[i] != capabilities[i]) return false;

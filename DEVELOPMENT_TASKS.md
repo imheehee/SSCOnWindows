@@ -203,7 +203,7 @@ Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 �
 - 등록 장치의 Page Scan은 유지한다. 자동 발신은 완료된 Inquiry에서 확인한 기기에만 허용한다. 같은 기기가 계속 보이면 한 번만 시도하고, 완전한 새 조사에서 사라졌다가 다시 보이면 재시도할 수 있다. 조사에서 보이지 않고 먼저 연락도 하지 않는 기기는 수동 연결이 필요할 수 있다. 수동 연결 요청은 검색 취소 및 완료를 기다린 뒤 우선 실행한다.
 - 수신 세션의 Discover를 바로 시작한다. 이미 검증한 VVT-1 지연 예외는 기존 경로를 사용한다. 현재 CID 또는 ACL의 종료가 Discover/Open/Start 대기를 해제한다. 이전 CID의 정리는 이후에 열린 채널을 닫지 않는다. AirPods 케이스, VVT-1 전원 전환, Galaxy Buds, QCY, Tinbuds, 트레이 장시간 대기는 실물에서 확인한다.
 - Adaptive R1은 같은 Qualcomm Vendor/Codec ID를 사용하지만 별도 비트스트림이다. 기존 R2 인코더와 분리한 R1 호스트 소스 타입 2를 구현했다. 네이티브 DLL은 48kHz 스테레오의 R1 672샘플/656바이트와 R2 1200샘플/656바이트를 시험한다. Source Type 0과 무손실은 범위 밖이다.
-- LHDC V5는 Savitech `0x053A:0x4C35` V5 ver.1에 대해 44.1/48kHz 스테레오 16/24비트, 네이티브 AOSP C 인코더, RTP와 2바이트 LHDC 미디어 헤더를 구현했다. 수신기 P7 비트레이트 제한과 MTU를 적용한다. V2 및 V3/V4·저지연 계열은 식별/기록한다. 해당 세대의 인코딩과 실제 VVT-1 LHDC 세대는 미확인이다. V5 구현과 세대별 호환성은 별도 검증이다.
+- LHDC V5는 Savitech `0x053A:0x4C35` V5 ver.1의 5ms 프레임 모드에 대해 44.1/48kHz 스테레오 16/24비트, 네이티브 AOSP C 인코더, RTP와 2바이트 LHDC 미디어 헤더를 구현했다. 수신기 P7 비트레이트 제한과 MTU를 적용한다. V2 및 V3/V4·저지연 계열은 식별/기록한다. 해당 세대의 인코딩과 실제 VVT-1 LHDC 세대는 미확인이다. V5 구현과 세대별 호환성은 별도 검증이다.
 - LDAC/aptX 전송 회귀는 기존 재생 시계·패킷화·MTU·흐름 제어 시험을 실행한다. 이번 변경에서는 벤더 configuration 길이 검사와 신규 코덱 헤더를 MTU 송신 한도에 포함한다. LDAC 990kbps 고정 모드의 RF 손실과 aptX LL 잡음은 A760 실물로 확인해야 한다.
 
 VVT-1에 실제 Adaptive 또는 LHDC가 적용된 것으로 확인되는 Android 송신기에서 개발자 옵션의 Bluetooth HCI 스누프 로그를 켠다. VVT-1을 다시 연결하고 기기 상세/개발자 옵션에서 실제 적용 코덱을 확인한 뒤 10초 재생한다. 코덱이 바뀌는지 확인하고 bugreport의 btsnoop 로그를 확보한다. 비교할 항목은 SDP 서비스 UUID·AVDTP 버전, Discover/Capability의 SEID·Vendor/Codec·전체 바이트, SetConfiguration의 전체 바이트 및 수락, Open/Start, 최초 미디어 헤더와 타임스탬프다. 로그를 공유할 때는 키·다른 기기 트래픽을 제외한다.
