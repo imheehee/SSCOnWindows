@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace adaptive {
+// Maximum Media Codec value preserved by the BTstack AVDTP overlay.
+inline constexpr size_t max_capability_size = 196;
+// Leave room in the 200-byte command buffer for two SEIDs and service headers.
+inline constexpr size_t max_configuration_size = 190;
 inline constexpr unsigned rate = 48000, samples = 1200, payload = 656, header = 12;
 inline constexpr std::array<uint8_t, 40> capabilities{
     0xd7, 0, 0, 0, 0xad, 0, 0x12, 0x0a, 0x50, 0x64, 0x64, 0x64, 0xff, 0xff, 0, 1,
@@ -19,8 +24,10 @@ inline bool advertised(const uint8_t *data, size_t length) {
 // 24-bit flag at offset 26; trailing reserved bytes are not capability bits.
 inline const char *profile_reason(const uint8_t *data, size_t length) {
     if (!advertised(data, length)) return "not aptX Adaptive";
-    if (length < 17 || length > capabilities.size()) return "invalid capability length";
-    if (data[15] != 1) return "unsupported extension version (R2 required)";
+    if (length < 17 || length > max_capability_size) return "invalid capability length";
+    if (length > max_configuration_size) return "capability exceeds SetConfiguration limit";
+    if (data[15] == 0) return "R1 decoder advertised; R2 encoder cannot use it";
+    if (data[15] != 1) return "unknown Adaptive extension version";
     if (length < 26 || data[24] != 0 || data[25] != 0xaa) return "missing R2 capability marker";
     if (!(data[6] & 0x10)) return "48 kHz absent";
     if (!(data[7] & 0x0a)) return "stereo and joint stereo absent";
@@ -30,5 +37,20 @@ inline const char *profile_reason(const uint8_t *data, size_t length) {
 inline uint8_t stereo_mode(const uint8_t *data, size_t length) {
     if (profile_reason(data, length)) return 0;
     return data[7] & 2 ? 2 : 8;
+}
+struct Endpoint {
+    uint8_t seid;
+    uint8_t stereo;
+    uint8_t length;
+};
+
+inline uint8_t configuration(const Endpoint &endpoint, std::array<uint8_t, max_capability_size> &out) {
+    if (!endpoint.seid || endpoint.seid > 62 || (endpoint.stereo != 2 && endpoint.stereo != 8) ||
+        endpoint.length < 26 || endpoint.length > max_configuration_size) return 0;
+    const auto length = std::max<uint8_t>(endpoint.length, 27);
+    out.fill(0);
+    std::copy_n(capabilities.begin(), std::min<size_t>(capabilities.size(), length), out.begin());
+    out[7] = endpoint.stereo;
+    return length;
 }
 } // namespace adaptive

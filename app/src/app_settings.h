@@ -32,6 +32,7 @@ public:
     // Codec, quality, rate, PCM bits, SSC mode, manual SSC bitrate.
     using DeviceAudioValues = std::array<int, 6>;
     std::map<std::string, DeviceAudioValues> device_audio;
+    std::map<std::string, uint32_t> device_buffers;
     bool first_run_done = false;
     bool a760_auto_init = false;
     void load();

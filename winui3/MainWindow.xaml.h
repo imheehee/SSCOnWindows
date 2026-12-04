@@ -144,6 +144,7 @@ namespace winrt::A2DPWBWinUI::implementation
         void ShowTrayMenu();
         void ApplyPlaybackVolume(uint32_t percent);
         std::vector<auto_connect::Device> AutoConnectDevices() const;
+        winrt::fire_and_forget PrepareBluetoothStandby();
         void TryAutoConnect();
         void RefreshDeviceAutoConnect();
         void PrepareDevicePlayback(const std::string& address);

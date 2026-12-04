@@ -121,6 +121,15 @@ public:
                       bool automatic = false, bool adaptive_reprobe = false);
     void set_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
     std::string pending_incoming_peer();
+    std::vector<std::string> take_standby_observations();
+    void reserve_radio(bool reserved) {
+        radio_reserved_.store(reserved);
+    }
+    bool wait_for_standby_inquiry();
+    bool standby_outbound_blocked();
+    void set_standby_callback(std::function<void()> cb) {
+        standby_cb_ = std::move(cb);
+    }
     const char *preflight_failure() const {
         return preflight_failure_.load();
     }
@@ -310,7 +319,8 @@ public:
         std::vector<aptx::Endpoint> aptx_seps;
         uint64_t audio_sink_seps = 0, busy_seps = 0, completed_seps = 0, failed_seps = 0;
         bool adaptive_advertised = false, adaptive_busy = false, discovery_incomplete = false;
-        std::vector<std::pair<uint8_t, uint8_t>> adaptive_seps;
+        std::vector<adaptive::Endpoint> adaptive_seps;
+        uint64_t media_codec_seps = 0;
         /* Remote SEIDs for each codec */
         std::vector<audio_codec_config::SbcCaps> sbc_seps;
         std::vector<audio_codec_config::AacCaps> aac_seps;
@@ -381,6 +391,8 @@ private:
     std::atomic<uint64_t> first_media_tick_{0};
     uint16_t security_handle_ = 0xffff; // BTstack thread only
     void drive_profile_connection();
+    void drive_standby();
+    bool accepts_standby_locked(const uint8_t *address) const;
     void fail_profile_connection(const char *stage, uint8_t status);
     struct StandbyPeer {
         std::array<uint8_t, 6> address;
@@ -390,6 +402,20 @@ private:
     const StandbyPeer *standby_peer(const uint8_t *address) const;
     std::array<uint8_t, 6> standby_acl_peer_{};
     bool adaptive_reprobe_ = false;
+    bool automatic_page_ = false;   // guarded by peer_mutex_
+    bool page_cancel_sent_ = false; // BTstack run loop
+    std::atomic<bool> page_in_flight_{false};
+    std::atomic<bool> page_release_requested_{false};
+    std::array<uint8_t, 6> page_peer_{}; // BTstack run loop
+    uint64_t standby_request_at_ = 0;    // guarded by peer_mutex_
+    std::atomic<bool> radio_reserved_{false};
+    std::atomic<bool> standby_inquiry_active_{false};
+    bool standby_inquiry_cancelled_ = false;
+    bool standby_inquiry_started_ = false;
+    uint64_t next_standby_inquiry_ = 0;
+    uint64_t standby_inquiry_start_ = 0;
+    std::vector<std::string> standby_observations_; // guarded by peer_mutex_
+    std::function<void()> standby_cb_;
     bool requested_vvt_profile_ = false;
     uint64_t peer_profile_wait_started_ = 0; // BTstack thread only
     bool standby_applied_ = false;
@@ -427,7 +453,8 @@ private:
     uint8_t ldac_local_seid_ = 0;
     uint8_t aptx_seids_[3]{};
     uint8_t adaptive_seid_ = 0;
-    std::array<uint8_t, adaptive::capabilities.size()> adaptive_configuration_{};
+    std::array<uint8_t, adaptive::max_capability_size> adaptive_configuration_{};
+    uint8_t adaptive_configuration_length_ = 0;
 
     /* Stream endpoint pointers (owned by BTstack) */
     avdtp_stream_endpoint *sbc_ep_ = nullptr;
@@ -454,6 +481,7 @@ private:
     unsigned remote_name_attempts_ = 0;
     size_t scan_name_index_ = 0;
     uint64_t scan_name_deadline_ = 0;
+    std::atomic<bool> scan_name_in_flight_{false};
     uint64_t remote_name_retry_at_ = 0;
     std::atomic<bool> pnp_requested_{false};
     std::atomic<uint32_t> pnp_epoch_{0};

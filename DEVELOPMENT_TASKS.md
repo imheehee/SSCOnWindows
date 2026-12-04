@@ -182,3 +182,16 @@ Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 �
 | LDAC·aptX 전송 | LDAC 자동 품질은 500ms마다 시간 단위 큐, 만료 손실, ACL 대기와 송신 오류를 확인한다. 수동 990kbps에는 품질 변경을 적용하지 않는다. aptX HD는 MTU가 허용할 때 약 8ms의 오디오를 패킷 하나에 담아 48kHz에서 패킷 빈도를 초당 약 188개에서 125개로 줄인다. Low Latency는 별도의 기존 raw 패킷과 짧은 버퍼 정책을 사용한다. | VVT-1의 고정 990kbps 패킷 손실과 LL 잡음 해소는 미확인이다. Alternative A2DP와 비교할 때 송신 컨트롤러, 실제 전송률, 품질 자동 조절 및 RF 조건을 동일하게 기록해야 한다. |
 
 재탐색은 등록 목록에서 VVT-1을 선택한 뒤 **aptX Adaptive 호환성 재탐색**을 누르면 된다. 재생 중에는 현재 재생 장치를 대상으로 한다. 스트리밍 도중 탐색에 실패하면 이전 재생 설정으로 한 번 복구한다. `AVDTP Discover`, `capabilities complete`, `Adaptive fresh probe`와 최초 미디어 로그를 저장하면 정상 연결과 비교할 수 있다. [CVJ 공식 제품 목록](https://www.cvj-audio.com/store/categories/AMPs%20%26%20DACs)
+
+### 수신 우선 자동 연결과 Adaptive 역할·요청 비교
+
+기준은 PR #1의 `90f42a4`이다. 사용자가 보고한 최신 요약은 VVT-1의 7개 Sink SEP 조회 완료, `advertised=0`, `incomplete=0`, 장치당 3.84초 Page Timeout이다. 이번 요청에 새 원본 로그 파일은 전달되지 않아, 상세 원인 비교에는 해당 요약, 이전 정상/실패 캡처 및 고정 소스를 사용했다.
+
+| 영역 | 변경 및 검증 범위 | 남은 실물 확인 |
+|---|---|---|
+| 수신 대기 | A760 초기화 이후 동일한 WinUSB/HCI 세션에서 등록 장치의 Page Scan을 유지한다. SDP/AVDTP 수신 또는 등록 장치의 ACL 수신 후 짧은 대기에서 앱 경로로 이어진다. 수동 연결과 재생 중 연결은 다른 수신 요청이 선점하지 않는다. | 모두 꺼진 상태로 시작, AirPods 케이스 닫기·열기, VVT-1과 Galaxy Buds 교체, QCY와 Tinbuds의 실제 재연결 동작. |
+| 발신 보조 및 검색 충돌 | 첫 8초 동안 무응답 장치를 찍어 연결하지 않는다. 대기 중 2.56초 Inquiry를 시작하고 이후 30초 주기로 관찰한다. 최근 응답 장치에 우선 연결하고, 응답 장치가 없으면 대기 구간당 한 번만 보조 Page를 허용한다. Peer별 실패 간격은 10/20/40/80초다. 기존 본드가 있는 수신 요청은 자동 ACL Page를 취소할 수 있다. HCI 완료 또는 검색·이름 조회 종료 전에는 새 발신을 예약하지 않는다. 로그는 Page Timeout 0x04와 명령 충돌 0x0C를 구분한다. | 취소와 수신 ACL/AVDTP가 이어지는지, 검색 직후 및 케이스 전환에 0x0C가 사라지는지. Inquiry에 응답하지 않고 먼저 페이지도 보내지 않는 장치는 보조 Page 대상에서 제외된 경우 수동 연결이 필요하다. |
+| Adaptive 확인 | Bluetooth의 Qualcomm `0x000000D7:0x00AD`를 리틀엔디언으로 검사한다. R1·알 수 없는 확장·호환 R2·사용 중 SEP를 구분한다. 기존 40바이트 상한과 고정 SetConfiguration 길이를 제거하고 R2의 길이와 모드에 맞춰 구성한다. 원격 응답은 실제 Media Codec TLV가 있을 때만 조회 완료로 평가한다. 호환 R2에서만 네이티브 48kHz/24bit로 협상한다. | VVT-1이 어떤 펌웨어, 연결 방향, 원격 송신기에서 Adaptive를 노출하는지와 실제 음질. R1 인코딩과 Source Type 0 전송은 미구현이다. |
+| 역할 및 거부 비교 | 일반 VVT-1 경로는 암호화 후 peer-first로 열린 채널을 채택한다. 명시적 재탐색은 local-first를 요청하되 실제 AVDTP 연결 방향을 기록한다. 동일한 SEP에서 GetCapabilities, SDP가 허용할 때 GetAllCapabilities의 Media Codec과 응답을 비교한다. SetConfiguration 거부에서 BTstack 고수준 이벤트에 없던 AVDTP category/error를 기록한다. | VVT-1 일반 연결과 재탐색 두 로그를 비교한다. 모두 Adaptive ID가 없다면, VVT-1에서 Adaptive 재생이 확인된 송신기의 Discover 및 Capability 캡처가 다음 증거다. 해당 ID를 보내지 않은 SEP에 Adaptive로 송신하지 않는다. 제조사 사양은 UI의 별도 정보로 표시한다. |
+
+참고 자료는 [CVJ VVT-1 공식 상품 사양](https://www.cvj-audio.com/store/categories/AMPs%20%26%20DACs), [BTstack AVDTP 명령 처리](https://github.com/bluekitchen/btstack/blob/master/src/classic/avdtp.c), [aptx-adaptive-linux Capability 구현](https://github.com/AKS-Logic/aptx-adaptive-linux/blob/main/crates/spa-codec-aptx-adaptive/src/caps.rs)이다.

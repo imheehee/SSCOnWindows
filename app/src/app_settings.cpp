@@ -81,6 +81,11 @@ void AppSettings::load() {
     playback_volume_percent = j.value("playback_volume_percent", playback_volume_percent);
     audio_buffer_preset = j.value("audio_buffer_preset", audio_buffer_preset);
     audio_buffer_ms = j.value("audio_buffer_ms", audio_buffer_ms);
+    try {
+        device_buffers = j.value("device_buffers", device_buffers);
+    } catch (const json::exception &) {
+        device_buffers.clear();
+    }
     a760_auto_init = j.value("a760_auto_init", a760_auto_init);
 
     /* Debug */
@@ -135,6 +140,7 @@ void AppSettings::save() const {
     j["playback_volume_percent"] = playback_volume_percent;
     j["audio_buffer_preset"] = audio_buffer_preset;
     j["audio_buffer_ms"] = audio_buffer_ms;
+    j["device_buffers"] = device_buffers;
     j["a760_auto_init"] = a760_auto_init;
 
     /* Debug */

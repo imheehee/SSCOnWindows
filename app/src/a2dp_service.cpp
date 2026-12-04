@@ -841,6 +841,8 @@ A2dpService::A2dpService() {
 
 A2dpService::~A2dpService() {
     stop_streaming_and_wait();
+    if (scan_thread_.joinable()) scan_thread_.join();
+    shutdown_btstack();
 }
 
 void A2dpService::set_device_caps(bool sbc, bool aac, bool ssc, bool ssc_uhq,
@@ -1188,6 +1190,16 @@ std::string A2dpService::pending_incoming_peer() {
     return lock && transport_ ? transport_->pending_incoming_peer() : std::string{};
 }
 
+std::vector<std::string> A2dpService::take_standby_observations() {
+    std::unique_lock<std::mutex> lock(transport_mutex_, std::try_to_lock);
+    return lock && transport_ ? transport_->take_standby_observations() : std::vector<std::string>{};
+}
+
+bool A2dpService::standby_outbound_blocked() {
+    std::unique_lock<std::mutex> lock(transport_mutex_, std::try_to_lock);
+    return !lock || (transport_ && transport_->standby_outbound_blocked());
+}
+
 bool A2dpService::ensure_btstack_init() {
     std::lock_guard<std::mutex> lock(transport_mutex_);
     if (btstack_ready_.load() && transport_ && transport_->hci_ready()) return true;
@@ -1232,6 +1244,8 @@ bool A2dpService::initialize_btstack_locked(A760Firmware *firmware, std::string 
     transport_->set_firmware_dir(get_config_dir());
     transport_->set_link_key_dir(get_config_dir());
     transport_->set_incoming_peers(incoming_peers_);
+    transport_->set_standby_callback(standby_cb_);
+    transport_->reserve_radio(bluetooth_busy());
 
     if (firmware) {
         transport_->set_a760_experiment(std::move(*firmware));
@@ -1282,13 +1296,27 @@ void A2dpService::shutdown_btstack() {
 /* ======================================================================== */
 
 void A2dpService::start_scan() {
-    if (scanning_.load() || running_.load()) return;
+    std::lock_guard<std::mutex> lifecycle(streaming_lifecycle_mutex_);
+    if (bluetooth_busy()) return;
+    if (scan_thread_.joinable()) scan_thread_.join();
     scanning_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(transport_mutex_);
+        if (transport_) transport_->reserve_radio(true);
+    }
     notify_state(state_.load(), L("status.initializing_scan"));
-
-    std::thread([this]() {
-        scan_thread_func();
-    }).detach();
+    try {
+        scan_thread_ = std::thread([this] { scan_thread_func(); });
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lock(transport_mutex_);
+            if (transport_) transport_->reserve_radio(false);
+        }
+        scanning_.store(false);
+        notify_state(State::Error, L("error.btstack_crash_scan"));
+        std::lock_guard<std::mutex> lock(cb_mutex_);
+        if (scan_complete_cb_) scan_complete_cb_();
+    }
 }
 
 /* SEH wrapper — must be a free function without C++ objects to satisfy MSVC */
@@ -1302,11 +1330,20 @@ static int seh_call(void (*func)(void *), void *arg) {
 }
 
 void A2dpService::scan_thread_func() {
-    int code = seh_call([](void *p) { static_cast<A2dpService *>(p)->scan_thread_func_inner(); }, this);
-    if (code != 0) {
-        notify_state(State::Error, L("error.btstack_crash_scan"));
-        scanning_.store(false);
+    int code = -1;
+    try {
+        code = seh_call([](void *p) { static_cast<A2dpService *>(p)->scan_thread_func_inner(); }, this);
+    } catch (...) {
+        // Every exit must release the radio and restore the search controls.
     }
+    if (code != 0) notify_state(State::Error, L("error.btstack_crash_scan"));
+    {
+        std::lock_guard<std::mutex> lock(transport_mutex_);
+        if (transport_) transport_->reserve_radio(false);
+    }
+    scanning_.store(false);
+    std::lock_guard<std::mutex> lock(cb_mutex_);
+    if (scan_complete_cb_) scan_complete_cb_();
 }
 
 void A2dpService::scan_thread_func_inner() {
@@ -1315,16 +1352,15 @@ void A2dpService::scan_thread_func_inner() {
             notify_state(State::Error, L("error.btstack_init_restart"));
         else
             notify_state(State::Error, L("error.btstack_init"));
-        scanning_.store(false);
-        {
-            std::lock_guard<std::mutex> lock(cb_mutex_);
-            if (scan_complete_cb_) scan_complete_cb_();
-        }
         return;
     }
 
     notify_state(state_.load(), L("status.scanning_devices"));
 
+    if (!transport_->wait_for_standby_inquiry()) {
+        notify_state(State::Error, "Bluetooth inquiry still in progress");
+        return;
+    }
     transport_->scan_devices(8);
 
     const auto &results = transport_->get_discovered_devices();
@@ -1382,12 +1418,6 @@ void A2dpService::scan_thread_func_inner() {
     snprintf(msg, sizeof(msg), "Scan complete: %zu device(s) found",
              transport_->get_discovered_devices().size());
     notify_state(state_.load(), msg);
-
-    scanning_.store(false);
-    {
-        std::lock_guard<std::mutex> lock(cb_mutex_);
-        if (scan_complete_cb_) scan_complete_cb_();
-    }
 }
 
 /* ======================================================================== */
@@ -1423,11 +1453,14 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
     active_profile_ = profile;
     set_ldac_quality(ProfileManager::quality_to_index(profile.quality));
     stop_requested_.store(false);
+    running_.store(true);
     {
         std::lock_guard<std::mutex> guard(transport_mutex_);
-        if (transport_) transport_->begin_connection_attempt();
+        if (transport_) {
+            transport_->reserve_radio(true);
+            transport_->begin_connection_attempt();
+        }
     }
-    running_.store(true);
     notify_state(State::Connecting, L("status.initializing"));
 
     {
@@ -1437,6 +1470,10 @@ bool A2dpService::start_streaming(const ConnectionProfile &profile) {
     try {
         worker_thread_ = std::thread(&A2dpService::streaming_thread_func, this);
     } catch (...) {
+        {
+            std::lock_guard<std::mutex> guard(transport_mutex_);
+            if (transport_) transport_->reserve_radio(false);
+        }
         running_.store(false);
         notify_state(State::Error, L("error.btstack_crash_stream"));
         return false;
@@ -1509,6 +1546,10 @@ void A2dpService::streaming_thread_func() {
     }
     speaker_mute_.worker_finished();
     set_device_caps(false, false, false, false, 0);
+    {
+        std::lock_guard<std::mutex> lock(transport_mutex_);
+        if (transport_) transport_->reserve_radio(false);
+    }
     running_.store(false);
     if (stop_requested_.load()) notify_state(State::Idle, L("status.ready"));
 }
@@ -1587,6 +1628,11 @@ void A2dpService::streaming_thread_func_inner() {
             return;
         }
         const auto code = transport->signaling_failure();
+        if (p.automatic_connection) {
+            transport->log_audio_diagnostic("Auto-connect returned to standby: status=" + std::to_string(code));
+            notify_state(State::Idle, "status.waiting_saved_device");
+            return;
+        }
         if (const auto stage = transport->preflight_failure()) {
             char detail[160]{};
             snprintf(detail, sizeof(detail), "Bluetooth %s (0x%02X)", stage, code);
@@ -1682,7 +1728,7 @@ void A2dpService::streaming_thread_func_inner() {
         }
         if (p.codec == "auto" && caps.ldac) candidates.push_back({AudioCodec::LDAC, transport->compatible_capture_rate(AudioCodec::LDAC, 0), Ssc48Mode::Automatic});
         if (p.codec == "auto") {
-            for (const auto codec : {AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
+            for (const auto codec : {AudioCodec::AptxAdaptive, AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
                 if (const auto rate = transport->compatible_capture_rate(codec, 0))
                     candidates.push_back({codec, rate, Ssc48Mode::Automatic});
         }
@@ -1699,7 +1745,7 @@ void A2dpService::streaming_thread_func_inner() {
             if (!candidate.rate || stop_requested_.load()) continue;
             for (const auto channels : {uint8_t{2}, uint8_t{1}}) {
                 if (channels == 1 && (candidate.codec == AudioCodec::SSC || candidate.codec == AudioCodec::LDAC ||
-                                      aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq)) break;
+                                      aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq || candidate.codec == AudioCodec::AptxAdaptive)) break;
                 if (stop_requested_.load()) break;
                 if (reconnect_before_attempt && !transport->connect_a2dp(target_addr, authenticate_first)) break;
                 reconnect_before_attempt = true;

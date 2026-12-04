@@ -46,6 +46,7 @@ extern "C" {
 #include "hci_dump_windows_fs.h"
 #include "btstack_chipset_realtek.h"
 void ssc_a2dp_set_legacy_probe(uint16_t cid);
+void ssc_avdtp_set_reject_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 void ssc_a2dp_set_sep_observer(void (*observer)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t));
 }
 
@@ -86,12 +87,12 @@ struct RunLoopRequest {
     uint8_t inquiry_duration;
     /* Connect */
     bd_addr_t addr;
-    bool automatic, security_first;
+    bool automatic;
     /* Configure */
     uint16_t config_a2dp_cid;
     uint8_t config_local_seid;
     uint8_t config_remote_seid;
-    uint8_t config_info[40];
+    uint8_t config_info[adaptive::max_capability_size];
     uint8_t config_info_len;
     AudioCodec config_codec;
     avdtp_configuration_sbc_t sbc_config;
@@ -469,10 +470,9 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
         auto &self = *instance_;
         std::lock_guard<std::mutex> guard(self.peer_mutex_);
         const bool same = self.has_remote_addr_ && memcmp(address, self.remote_addr_be_, 6) == 0;
-        if (self.outgoing_pending_ || self.a2dp_cid_.load()) return same;
-        if (type != HCI_LINK_TYPE_ACL || !self.standby_peer(address)) return false;
-        if ((self.standby_acl_requested_ || self.standby_acl_ready_at_) &&
-            memcmp(address, self.standby_acl_peer_.data(), 6) != 0) return false;
+        if (type != HCI_LINK_TYPE_ACL) return false;
+        if ((self.outgoing_pending_ || self.a2dp_cid_.load()) && same) return true;
+        if (!self.accepts_standby_locked(address)) return false;
         link_key_t key{};
         link_key_type_t key_type{};
         const bool bonded = gap_get_link_key_for_bd_addr(address, key, &key_type);
@@ -588,15 +588,22 @@ void BtStackTransport::register_codec_endpoints() {
      * BTstack matches these against remote device capabilities during connection.
      */
 
+    ssc_avdtp_set_reject_observer([](uint16_t cid, uint8_t seid, uint8_t signal, uint8_t category, uint8_t error) {
+        if (auto *self = instance_; self && cid == self->a2dp_cid_.load())
+            self->log_negotiation("AVDTP reject payload: CID=%u SEID=%u signal=0x%02X category=0x%02X error=0x%02X\n",
+                                  cid, seid, signal, category, error);
+    });
     ssc_a2dp_set_sep_observer([](uint16_t cid, uint8_t seid, uint8_t type, uint8_t media, uint8_t busy) {
         auto &self = *instance_;
         if (cid != self.a2dp_cid_.load() || !seid || seid > 62) return;
         const auto mask = uint64_t{1} << seid;
         if (type == 0xff) {
-            if (media) self.remote_caps_.failed_seps |= mask;
-            self.log_negotiation("AVDTP capability query CID=%u SEID=%u %s\n", cid, seid,
-                                 media ? "rejected by peer" : busy ? "retry via GetAllCapabilities"
-                                                                   : "retry via GetCapabilities");
+            if (media == 1) self.remote_caps_.failed_seps |= mask;
+            const char *status = media == 0 ? (busy ? "retry via GetAllCapabilities" : "retry via GetCapabilities") : media == 2 ? "response"
+                                                                                                                  : media == 3   ? "second request"
+                                                                                                                  : media == 4   ? "secondary request rejected; retain primary response"
+                                                                                                                                 : "rejected by peer";
+            self.log_negotiation("AVDTP capability query CID=%u SEID=%u %s detail=0x%02X\n", cid, seid, status, busy);
             return;
         }
         self.log_negotiation("AVDTP Discover CID=%u SEID=%u type=%u media=%u in_use=%u\n", cid, seid, type, media, busy);
@@ -663,7 +670,7 @@ void BtStackTransport::register_codec_endpoints() {
     {
         if (AdaptiveEncoder::available()) {
             static auto adaptive_caps = adaptive::capabilities;
-            static decltype(adaptive_caps) adaptive_config{};
+            static std::array<uint8_t, adaptive::max_capability_size> adaptive_config{};
             const auto endpoint = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP,
                                                                      adaptive_caps.data(), adaptive_caps.size(), adaptive_config.data(), adaptive_config.size());
             adaptive_seid_ = endpoint ? avdtp_local_seid(endpoint) : 0;
@@ -904,6 +911,74 @@ const BtStackTransport::StandbyPeer *BtStackTransport::standby_peer(const uint8_
     return found == standby_peers_.end() ? nullptr : &*found;
 }
 
+bool BtStackTransport::accepts_standby_locked(const uint8_t *address) const {
+    if (a2dp_cid_.load() || !standby_peer(address)) return false;
+    const auto stage = security_stage_.load();
+    if (!auto_connect::accepts_incoming(outgoing_pending_, automatic_page_,
+                                        stage == connection_session::SecurityStage::OpenAcl || stage == connection_session::SecurityStage::WaitAcl))
+        return false;
+    return !((standby_acl_requested_ || standby_acl_ready_at_) &&
+             memcmp(address, standby_acl_peer_.data(), 6) != 0);
+}
+
+std::vector<std::string> BtStackTransport::take_standby_observations() {
+    std::lock_guard<std::mutex> guard(peer_mutex_);
+    return std::exchange(standby_observations_, {});
+}
+
+bool BtStackTransport::standby_outbound_blocked() {
+    std::lock_guard<std::mutex> guard(peer_mutex_);
+    return standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load() ||
+           standby_acl_requested_ || standby_acl_ready_at_ || incoming_pending_;
+}
+
+bool BtStackTransport::wait_for_standby_inquiry() {
+    const auto until = GetTickCount64() + 4500;
+    const auto busy = [&] { return standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load(); };
+    while (busy() && GetTickCount64() < until) Sleep(20);
+    if (busy()) {
+        log_negotiation("Radio reservation deferred: inquiry=%d page=%d remote-name=%d\n",
+                        standby_inquiry_active_.load(), page_in_flight_.load(), scan_name_in_flight_.load());
+        return false;
+    }
+    return true;
+}
+
+void BtStackTransport::drive_standby() {
+    const auto now = GetTickCount64();
+    bool can_probe;
+    bool incoming;
+    {
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        if (standby_acl_requested_ && now - standby_request_at_ >= CONNECT_TIMEOUT_MS)
+            standby_acl_requested_ = false;
+        incoming = standby_acl_requested_ || standby_acl_ready_at_ || incoming_pending_;
+        can_probe = !standby_peers_.empty() && !incoming && !outgoing_pending_ && !a2dp_cid_.load();
+    }
+    if (standby_inquiry_active_.load()) {
+        if ((!can_probe || radio_reserved_.load()) && standby_inquiry_started_ && !standby_inquiry_cancelled_ &&
+            hci_can_send_command_packet_now() && gap_inquiry_stop() == ERROR_CODE_SUCCESS)
+            standby_inquiry_cancelled_ = true;
+        return;
+    }
+    if (!hci_ready_.load() || !standby_applied_ || !can_probe || radio_reserved_.load() ||
+        inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load() || !hci_can_send_command_packet_now()) return;
+    if (!next_standby_inquiry_) next_standby_inquiry_ = now + 4000;
+    if (now < next_standby_inquiry_) return;
+    standby_inquiry_start_ = now;
+    standby_inquiry_cancelled_ = false;
+    standby_inquiry_started_ = false;
+    standby_inquiry_active_.store(true);
+    const auto status = gap_inquiry_start(2);
+    if (status) {
+        standby_inquiry_active_.store(false);
+        next_standby_inquiry_ = now + 5000;
+    } else {
+        next_standby_inquiry_ = now + 30000;
+    }
+    log_negotiation("Auto-connect standby inquiry: HCI status=0x%02X\n", status);
+}
+
 void BtStackTransport::set_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers) {
     std::lock_guard<std::mutex> guard(peer_mutex_);
     standby_peers_.clear();
@@ -922,6 +997,7 @@ void BtStackTransport::set_incoming_peers(const std::vector<auto_connect::Incomi
 
 std::string BtStackTransport::pending_incoming_peer() {
     std::lock_guard<std::mutex> guard(peer_mutex_);
+    if (standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load()) return {};
     if (incoming_pending_ && a2dp_cid_.load() && standby_peer(remote_addr_be_))
         return bd_addr_to_str(remote_addr_be_);
     if (!a2dp_cid_.load() && !outgoing_pending_ && standby_acl_ready_at_ &&
@@ -934,7 +1010,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
                                     bool automatic, bool adaptive_reprobe) {
     using connection_session::SecurityStage;
     authenticate_before_profile_ = authenticate_first;
-    if (!hci_ready_.load() || WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
+    if (!hci_ready_.load() || !wait_for_standby_inquiry() || WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
 
     /* BTstack uses bd_addr_t as big-endian, but our addr is little-endian (Windows BTH_ADDR) */
     bd_addr_t addr;
@@ -969,8 +1045,8 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
             return false;
         }
         if (a2dp_cid_.load()) return false;
-        if (automatic && standby_acl_handle_ != HCI_CON_HANDLE_INVALID &&
-            GetTickCount64() < standby_acl_ready_at_ && memcmp(standby_acl_peer_.data(), addr, 6) != 0)
+        if (automatic && (standby_acl_requested_ || standby_acl_ready_at_) &&
+            memcmp(standby_acl_peer_.data(), addr, 6) != 0)
             return false;
         if (memcmp(standby_acl_peer_.data(), addr, 6) == 0) standby_acl_ready_at_ = 0;
 
@@ -1005,6 +1081,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
         has_remote_addr_ = true;
         incoming_pending_ = false;
         outgoing_pending_ = true;
+        automatic_page_ = automatic;
         requested_vvt_profile_ = authenticate_first;
         connection_tick_ = GetTickCount64();
         adaptive_reprobe_ = adaptive_reprobe;
@@ -1019,7 +1096,6 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
         req.done_event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
         memcpy(req.addr, addr, 6);
         req.automatic = automatic;
-        req.security_first = authenticate_first;
         req.reg.callback = [](void *ctx) {
             auto *r = static_cast<RunLoopRequest *>(ctx);
             if (r->automatic) {
@@ -1034,18 +1110,8 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
                 }
             }
             gap_set_page_timeout(r->automatic ? 0x1800 : 0x8000);
-            if (r->security_first) {
-                instance_->security_stage_.store(connection_session::SecurityStage::OpenAcl);
-                SetEvent(r->done_event);
-                return;
-            }
-            if (instance_->a2dp_cid_.load()) {
-                SetEvent(r->done_event);
-                return;
-            }
-            uint16_t cid = 0;
-            r->u8_result = a2dp_source_establish_stream(r->addr, &cid);
-            if (r->u8_result == ERROR_CODE_SUCCESS && cid) instance_->a2dp_cid_.store(cid);
+            instance_->page_cancel_sent_ = false;
+            instance_->security_stage_.store(connection_session::SecurityStage::OpenAcl);
             SetEvent(r->done_event);
         };
         req.reg.context = &req;
@@ -1063,6 +1129,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
     /* Wait for stream establishment (includes signaling connection + SEP discovery) */
     if (!wait_for_event(connect_event_, CONNECT_TIMEOUT_MS)) {
         const auto stage = security_stage_.exchange(SecurityStage::Idle);
+        if (stage == SecurityStage::WaitAcl && page_in_flight_.load()) page_release_requested_.store(true);
         {
             std::lock_guard<std::mutex> guard(peer_mutex_);
             outgoing_pending_ = false;
@@ -1088,14 +1155,36 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
 // and AVDTP. Dedicated bonding would drop any saved key and end the link.
 void BtStackTransport::drive_profile_connection() {
     using connection_session::SecurityStage;
+    if (page_in_flight_.load() && page_release_requested_.load() && !page_cancel_sent_ &&
+        hci_can_send_command_packet_now())
+        page_cancel_sent_ = hci_send_cmd(&hci_create_connection_cancel, page_peer_.data()) == ERROR_CODE_SUCCESS;
     auto stage = security_stage_.load();
-    if ((stage != SecurityStage::OpenAcl && stage != SecurityStage::StartProfile && stage != SecurityStage::WaitPeerProfile) ||
+    if ((stage != SecurityStage::OpenAcl && stage != SecurityStage::WaitAcl && stage != SecurityStage::StartProfile && stage != SecurityStage::WaitPeerProfile) ||
         WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return;
     bd_addr_t peer;
+    bool preempt;
+    bool wait_for_peer;
     {
         std::lock_guard<std::mutex> guard(peer_mutex_);
         if (!outgoing_pending_) return;
         memcpy(peer, remote_addr_be_, sizeof(peer));
+        preempt = automatic_page_ && (standby_acl_requested_ || standby_acl_ready_at_) &&
+                  memcmp(peer, standby_acl_peer_.data(), 6) != 0;
+        wait_for_peer = requested_vvt_profile_ && !adaptive_reprobe_;
+    }
+    if (preempt && stage == SecurityStage::OpenAcl) {
+        fail_profile_connection("automatic page yielded to bonded incoming request", ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+        return;
+    }
+    if (stage == SecurityStage::WaitAcl) {
+        if (preempt && !page_cancel_sent_ && hci_can_send_command_packet_now()) {
+            page_release_requested_.store(true);
+            if (page_in_flight_.load())
+                page_cancel_sent_ = hci_send_cmd(&hci_create_connection_cancel, page_peer_.data()) == ERROR_CODE_SUCCESS;
+            log_negotiation("Auto-connect page preemption: cancel sent=%d\n", page_cancel_sent_);
+        }
+        // Wait for the terminal Connection Complete before another page.
+        return;
     }
     auto *acl = hci_connection_for_bd_addr_and_type(peer, BD_ADDR_TYPE_ACL);
     if (stage == SecurityStage::StartProfile || stage == SecurityStage::WaitPeerProfile) {
@@ -1108,10 +1197,10 @@ void BtStackTransport::drive_profile_connection() {
         if (stage == SecurityStage::StartProfile) {
             peer_profile_wait_started_ = GetTickCount64();
             if (security_stage_.compare_exchange_strong(stage, SecurityStage::WaitPeerProfile))
-                log_negotiation("VVT-1: encrypted ACL ready; waiting for receiver SDP/AVDTP before outbound fallback\n");
+                log_negotiation("Secure ACL ready: AVDTP role=%s\n", wait_for_peer ? "peer-first" : "local-first");
             return;
         }
-        if (!connection_session::peer_profile_wait_elapsed(GetTickCount64() - peer_profile_wait_started_)) return;
+        if (wait_for_peer && !connection_session::peer_profile_wait_elapsed(GetTickCount64() - peer_profile_wait_started_)) return;
         // An incoming L2CAP channel can still be configuring when the wait expires.
         if (avdtp_get_connection_for_bd_addr(peer)) return;
         if (!security_stage_.compare_exchange_strong(stage, SecurityStage::Profile)) return;
@@ -1148,10 +1237,15 @@ void BtStackTransport::drive_profile_connection() {
                     bd_addr_to_str(peer), acl != nullptr, saved, saved ? static_cast<int>(key_type) : -1);
     if (!security_stage_.compare_exchange_strong(stage, SecurityStage::WaitAcl)) return;
     if (!acl) {
+        std::copy_n(peer, 6, page_peer_.begin());
+        page_release_requested_.store(false);
+        page_in_flight_.store(true);
         const auto result = hci_send_cmd(&hci_create_connection, peer, hci_usable_acl_packet_types(), 0, 0, 0, hci_get_allow_role_switch());
         if (result != ERROR_CODE_SUCCESS && result != ERROR_CODE_ACL_CONNECTION_ALREADY_EXISTS &&
-            security_stage_.load() == SecurityStage::WaitAcl)
+            security_stage_.load() == SecurityStage::WaitAcl) {
+            page_in_flight_.store(false);
             fail_profile_connection("HCI Create Connection", result);
+        }
     }
 }
 
@@ -1237,7 +1331,7 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     case AudioCodec::AptxAdaptive:
         if (channels != 2 || sample_rate != adaptive::rate || !adaptive_seid_ || remote_caps_.adaptive_seps.empty()) return false;
         local = adaptive_seid_;
-        remote = remote_caps_.adaptive_seps.front().first;
+        remote = remote_caps_.adaptive_seps.front().seid;
         break;
     case AudioCodec::Aptx:
     case AudioCodec::AptxHd:
@@ -1326,15 +1420,17 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     remote_seid_ = remote;
 
     /* Build codec configuration for SET_CONFIGURATION */
-    uint8_t config_info[40];
+    uint8_t config_info[adaptive::max_capability_size];
     uint8_t config_len = 0;
 
     switch (codec) {
     case AudioCodec::AptxAdaptive:
-        adaptive_configuration_ = adaptive::capabilities;
-        adaptive_configuration_[7] = remote_caps_.adaptive_seps.front().second;
-        config_len = static_cast<uint8_t>(adaptive_configuration_.size());
+        config_len = adaptive::configuration(remote_caps_.adaptive_seps.front(), adaptive_configuration_);
+        if (!config_len) return false;
+        adaptive_configuration_length_ = config_len;
         memcpy(config_info, adaptive_configuration_.data(), config_len);
+        log_negotiation("AVDTP aptX Adaptive SET_CONFIGURATION: R2 local=%u remote=%u length=%u 48000Hz/24bit mode=0x%02X\n",
+                        local, remote, config_len, adaptive_configuration_[7]);
         break;
     case AudioCodec::Aptx:
     case AudioCodec::AptxHd:
@@ -1426,6 +1522,15 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
                 &r->aac_config);
             break;
         default:
+            if (r->config_codec == AudioCodec::AptxAdaptive) {
+                auto *endpoint = avdtp_get_stream_endpoint_for_seid(r->config_local_seid);
+                if (!endpoint) {
+                    r->u8_result = ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
+                    break;
+                }
+                // BTstack asserts exact length when the remote accepts the configuration.
+                endpoint->media_codec_configuration_len = r->config_info_len;
+            }
             r->u8_result = a2dp_source_set_config_other(
                 r->config_a2dp_cid, r->config_local_seid, r->config_remote_seid,
                 r->config_codec == AudioCodec::AptxAdaptive ? instance_->adaptive_configuration_.data() : r->config_info, r->config_info_len);
@@ -1850,6 +1955,27 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
 
     if (packet_type == HCI_EVENT_PACKET) {
         uint8_t event_type = hci_event_packet_get_type(packet);
+        if (event_type == HCI_EVENT_COMMAND_STATUS && size >= 6) {
+            const auto opcode = hci_event_command_status_get_command_opcode(packet);
+            const auto status = hci_event_command_status_get_status(packet);
+            if (opcode == HCI_OPCODE_HCI_INQUIRY && standby_inquiry_active_.load()) {
+                standby_inquiry_started_ = status == ERROR_CODE_SUCCESS;
+                if (status) log_negotiation("Standby HCI Inquiry command status: 0x%02X\n", status);
+            }
+            if (opcode == HCI_OPCODE_HCI_REMOTE_NAME_REQUEST && status && scan_name_in_flight_.exchange(false)) {
+                scan_name_deadline_ = 0;
+                signal_event(inquiry_event_, true);
+            }
+            if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status &&
+                (security_stage_.load() == connection_session::SecurityStage::WaitAcl || page_in_flight_.load())) {
+                page_in_flight_.store(false);
+                page_release_requested_.store(false);
+                fail_profile_connection(status == ERROR_CODE_COMMAND_DISALLOWED
+                                            ? "HCI Create Connection command disallowed (not a page timeout)"
+                                            : "HCI Create Connection command status",
+                                        status);
+            }
+        }
         if (size >= 13 && event_type == HCI_EVENT_COMMAND_COMPLETE &&
             little_endian_read_16(packet, 3) == HCI_OPCODE_HCI_READ_BUFFER_SIZE && !packet[5]) {
             controller_acl_buffers_ = little_endian_read_16(packet, 9);
@@ -2011,13 +2137,17 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             const auto type = hci_event_connection_request_get_link_type(packet);
             if (type == 1) {
                 std::lock_guard<std::mutex> guard(peer_mutex_);
-                if (!outgoing_pending_ && !a2dp_cid_.load() &&
-                    !standby_acl_requested_ && !standby_acl_ready_at_ && standby_peer(peer)) {
+                if (!standby_acl_requested_ && !standby_acl_ready_at_ && accepts_standby_locked(peer) &&
+                    (!outgoing_pending_ || memcmp(peer, remote_addr_be_, 6) != 0)) {
                     link_key_t key{};
                     link_key_type_t key_type{};
                     standby_acl_requested_ = gap_get_link_key_for_bd_addr(peer, key, &key_type);
                     SecureZeroMemory(key, sizeof(key));
-                    if (standby_acl_requested_) std::copy_n(peer, 6, standby_acl_peer_.begin());
+                    if (standby_acl_requested_) {
+                        std::copy_n(peer, 6, standby_acl_peer_.begin());
+                        standby_request_at_ = GetTickCount64();
+                        log_negotiation("Auto-connect incoming ACL reserved: peer=%s\n", bd_addr_to_str(peer));
+                    }
                 }
             }
             log_negotiation("HCI incoming connection request: link type=%u\n", type);
@@ -2043,6 +2173,14 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             hci_event_connection_complete_get_bd_addr(packet, addr);
             log_negotiation("HCI ACL complete: peer=%s handle=0x%04X status=0x%02X\n",
                             bd_addr_to_str(addr), hci_event_connection_complete_get_connection_handle(packet), status);
+            const bool cancelled = page_in_flight_.load() && memcmp(addr, page_peer_.data(), 6) == 0 &&
+                                   page_release_requested_.load();
+            if (page_in_flight_.load() && memcmp(addr, page_peer_.data(), 6) == 0) {
+                page_in_flight_.store(false);
+                page_release_requested_.store(false);
+                page_cancel_sent_ = false;
+                if (cancelled && !status) gap_disconnect(hci_event_connection_complete_get_connection_handle(packet));
+            }
             if (security_stage_.load() == connection_session::SecurityStage::WaitAcl) {
                 bool matching;
                 {
@@ -2051,8 +2189,15 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                 }
                 if (matching) {
                     if (status)
-                        fail_profile_connection("HCI ACL connection", status);
+                        fail_profile_connection(cancelled ? "automatic page yielded to bonded incoming request" : status == ERROR_CODE_PAGE_TIMEOUT     ? "HCI page timeout"
+                                                                                                              : status == ERROR_CODE_COMMAND_DISALLOWED ? "HCI controller busy (ACL command disallowed)"
+                                                                                                                                                        : "HCI ACL connection",
+                                                status);
                     else if (hci_event_connection_complete_get_link_type(packet) == 1) {
+                        if (cancelled) {
+                            fail_profile_connection("automatic page yielded to bonded incoming request", ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+                            break;
+                        }
                         auto waiting = connection_session::SecurityStage::WaitAcl;
                         security_stage_.compare_exchange_strong(waiting, connection_session::SecurityStage::OpenAcl);
                     }
@@ -2062,7 +2207,7 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                 std::lock_guard<std::mutex> guard(peer_mutex_);
                 if (standby_acl_requested_ && memcmp(addr, standby_acl_peer_.data(), 6) == 0) {
                     standby_acl_requested_ = false;
-                    if (!status && standby_peer(addr) && !outgoing_pending_ && !a2dp_cid_.load()) {
+                    if (!status && standby_peer(addr) && !a2dp_cid_.load()) {
                         link_key_t key{};
                         link_key_type_t type;
                         const bool bonded = gap_get_link_key_for_bd_addr(addr, key, &type);
@@ -2070,7 +2215,8 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                         if (bonded) {
                             standby_acl_handle_ = hci_event_connection_complete_get_connection_handle(packet);
                             standby_acl_ready_at_ = GetTickCount64() + 500;
-                            log_negotiation("Bonded receiver ACL ready: waiting briefly for AVDTP signal\n");
+                            log_negotiation("Bonded receiver ACL ready: elapsed=%llu ms; waiting briefly for AVDTP signal\n",
+                                            static_cast<unsigned long long>(GetTickCount64() - standby_request_at_));
                         }
                     }
                 }
@@ -2090,6 +2236,7 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
 
         case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE: {
             if (size < 9) break;
+            scan_name_in_flight_.store(false);
             bd_addr_t addr;
             hci_event_remote_name_request_complete_get_bd_addr(packet, addr);
             const auto status = hci_event_remote_name_request_complete_get_status(packet);
@@ -2141,6 +2288,14 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                     addr[0], addr[1], addr[2], addr[3], addr[4], addr[5],
                     cod, rssi, name_len, name);
             fflush(stderr);
+            if (standby_inquiry_active_.load()) {
+                std::lock_guard<std::mutex> guard(peer_mutex_);
+                if (standby_peer(addr)) {
+                    std::string address = bd_addr_to_str(addr);
+                    if (std::find(standby_observations_.begin(), standby_observations_.end(), address) == standby_observations_.end())
+                        standby_observations_.push_back(std::move(address));
+                }
+            }
             if (inquiry_active_.load()) {
                 inquiry_found_count_.fetch_add(1);
                 DiscoveredDevice dev;
@@ -2160,6 +2315,13 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
         }
 
         case GAP_EVENT_INQUIRY_COMPLETE:
+            if (standby_inquiry_active_.exchange(false)) {
+                log_negotiation("Auto-connect standby inquiry complete: status=0x%02X elapsed=%llu ms\n",
+                                size >= 3 ? packet[2] : 0,
+                                static_cast<unsigned long long>(GetTickCount64() - standby_inquiry_start_));
+                if (standby_cb_) standby_cb_();
+                break;
+            }
             fprintf(stderr, "BTstack: Inquiry complete (%u devices found)\n",
                     inquiry_found_count_.load());
             fflush(stderr);
@@ -2168,6 +2330,7 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                 const auto &device = discovered_devices_[i];
                 if (!device.name.empty() || (device.cod & 0x1f00) != 0x0400) continue;
                 if (gap_remote_name_request(device.address, 2, 0) == 0) {
+                    scan_name_in_flight_.store(true);
                     scan_name_index_ = i;
                     scan_name_deadline_ = GetTickCount64() + 2500;
                     log_negotiation("Inquiry Remote Name Request: no EIR name\n");
@@ -2242,6 +2405,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         a2dp_subevent_signaling_connection_established_get_bd_addr(packet, peer);
         bool reject = false;
         bool defer_discovery = false, legacy_probe = false;
+        const auto *avdtp = avdtp_get_connection_for_avdtp_cid(cid);
+        const bool local_initiator = avdtp && avdtp->a2dp_source_config_process.outgoing_active;
         {
             std::lock_guard<std::mutex> guard(peer_mutex_);
             using connection_session::SignalingEvent;
@@ -2312,10 +2477,13 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                             static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
             ssc_a2dp_defer_source_discovery(defer_discovery ? cid : 0);
             ssc_a2dp_set_legacy_probe(legacy_probe ? cid : 0);
-            log_negotiation("AVDTP discovery policy: CID=%u %s\n", cid, legacy_probe ? "fresh legacy-first Adaptive reprobe" : "modern-first");
+            log_negotiation("AVDTP discovery policy: CID=%u signaling=%s policy=%s\n", cid,
+                            local_initiator ? "local-initiated" : "peer-initiated",
+                            legacy_probe ? "dual-request Adaptive reprobe" : "modern-first");
             if (defer_discovery) {
                 log_negotiation("VVT-1: deferring Discover on signaling CID=%u\n", cid);
             }
+            if (standby_cb_) standby_cb_();
             /* Don't signal yet — wait for capability discovery to complete */
         }
         break;
@@ -2332,12 +2500,18 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         const uint8_t *info =
             a2dp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
 
-        if (info_len <= size - 11 && info_len >= 6) {
+        if (remote_seid < 1 || remote_seid > 62 || info_len > size - 11 || info_len < 6) {
+            log_negotiation("AVDTP malformed vendor capability: SEID=%u declared=%u received=%u\n", remote_seid, info_len, size - 11);
+            break;
+        }
+        {
+            remote_caps_.media_codec_seps |= uint64_t{1} << remote_seid;
             const bool busy = remote_sep_busy(remote_seid);
             uint32_t vid = read_vendor_id(info);
             uint16_t cid = read_codec_id(info);
-            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d\n",
-                            remote_seid, vid, cid, info_len, busy);
+            const auto *avdtp = avdtp_get_connection_for_avdtp_cid(a2dp_cid_.load());
+            log_negotiation("AVDTP vendor capability: SEID=%u vendor=0x%08X codec=0x%04X bytes=%u in_use=%d query=0x%02X\n",
+                            remote_seid, vid, cid, info_len, busy, avdtp ? avdtp->initiator_signaling_packet.signal_identifier : 0);
             for (unsigned offset = 0; offset < info_len; offset += 32) {
                 char raw[32 * 3 + 1]{};
                 for (unsigned i = 0; i < std::min<unsigned>(32, info_len - offset); ++i)
@@ -2348,7 +2522,15 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             if (adaptive::advertised(info, info_len)) {
                 remote_caps_.adaptive_advertised = true;
                 const auto mode = adaptive::stereo_mode(info, info_len);
-                if (mode && !busy) remote_caps_.adaptive_seps.emplace_back(remote_seid, mode);
+                if (mode && !busy) {
+                    auto &endpoints = remote_caps_.adaptive_seps;
+                    const auto entry = std::find_if(endpoints.begin(), endpoints.end(), [remote_seid](const auto &ep) { return ep.seid == remote_seid; });
+                    const adaptive::Endpoint candidate{remote_seid, mode, static_cast<uint8_t>(info_len)};
+                    if (entry == endpoints.end())
+                        endpoints.push_back(candidate);
+                    else
+                        *entry = candidate;
+                }
                 if (mode && busy) remote_caps_.adaptive_busy = true;
                 log_negotiation("aptX Adaptive SEID=%u bytes=%u remote=%s; local encoder=%s (48 kHz R2 stereo)\n",
                                 remote_seid, info_len, mode ? (busy ? "R2 endpoint occupied" : "R2 compatible") : adaptive::profile_reason(info, info_len),
@@ -2389,6 +2571,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_allocation_method_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_min_bitpool_value(packet),
                                               a2dp_subevent_signaling_media_codec_sbc_capability_get_max_bitpool_value(packet)};
+        if (remote_seid > 0 && remote_seid <= 62)
+            remote_caps_.media_codec_seps |= uint64_t{1} << remote_seid;
         if (remote_sep_busy(remote_seid)) break;
         remote_caps_.sbc = true;
         remote_caps_.sbc_seps.push_back(cap);
@@ -2406,6 +2590,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_channels_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_sampling_frequency_bitmap(packet),
                                               a2dp_subevent_signaling_media_codec_mpeg_aac_capability_get_bit_rate(packet)};
+        if (remote_seid > 0 && remote_seid <= 62)
+            remote_caps_.media_codec_seps |= uint64_t{1} << remote_seid;
         if (remote_sep_busy(remote_seid)) break;
         remote_caps_.aac = true;
         remote_caps_.aac_seps.push_back(cap);
@@ -2426,11 +2612,12 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     case A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE: {
         if (a2dp_subevent_signaling_capabilities_complete_get_a2dp_cid(packet) != a2dp_cid_.load()) break;
         const auto &caps = remote_caps_;
-        remote_caps_.discovery_incomplete = (caps.audio_sink_seps & ~caps.completed_seps) != 0;
-        log_negotiation("AVDTP capabilities complete: elapsed=%llu ms sink_mask=%016llX busy=%016llX received=%016llX rejected=%016llX\n",
+        remote_caps_.discovery_incomplete = (caps.audio_sink_seps & ~(caps.completed_seps & caps.media_codec_seps)) != 0;
+        log_negotiation("AVDTP capabilities complete: elapsed=%llu ms sink_mask=%016llX busy=%016llX received=%016llX rejected=%016llX codec_TLV=%016llX\n",
                         static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()),
                         static_cast<unsigned long long>(caps.audio_sink_seps), static_cast<unsigned long long>(caps.busy_seps),
-                        static_cast<unsigned long long>(caps.completed_seps), static_cast<unsigned long long>(caps.failed_seps));
+                        static_cast<unsigned long long>(caps.completed_seps), static_cast<unsigned long long>(caps.failed_seps),
+                        static_cast<unsigned long long>(caps.media_codec_seps));
         log_negotiation("aptX Adaptive discovery: advertised=%d R2_SEPs=%zu occupied=%d local_encoder=%d incomplete=%d\n",
                         caps.adaptive_advertised, caps.adaptive_seps.size(), caps.adaptive_busy, adaptive_seid_ != 0, caps.discovery_incomplete);
         /* All SEP capabilities have been discovered */
@@ -2496,8 +2683,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         const auto length = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
         const auto *data = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information(packet);
         if (selected_codec_ == AudioCodec::AptxAdaptive && cid == a2dp_cid_.load() &&
-            local_seid == local_seid_ && remote_seid == remote_seid_ && length == adaptive_configuration_.size() &&
-            size >= 13 + length && std::equal(adaptive_configuration_.begin(), adaptive_configuration_.end(), data))
+            local_seid == local_seid_ && remote_seid == remote_seid_ && length == adaptive_configuration_length_ &&
+            size >= 13 + length && std::equal(adaptive_configuration_.begin(), adaptive_configuration_.begin() + length, data))
             negotiated_rate_.store(adaptive::rate);
         if (cid == a2dp_cid_.load() && local_seid == local_seid_ && remote_seid == remote_seid_ && aptx::supported(selected_codec_)) {
             for (const auto &sep : remote_caps_.aptx_seps) {
@@ -3043,6 +3230,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
     btstack_run_loop_set_timer(timer, 100);
     btstack_run_loop_add_timer(timer);
     self.drive_profile_connection();
+    self.drive_standby();
     self.sample_media_link();
     const auto media_wait = GetTickCount64() - self.media_can_send_requested_at_;
     if (self.streaming_.load() && self.media_queue_count_.load() && self.media_can_send_pending_ &&

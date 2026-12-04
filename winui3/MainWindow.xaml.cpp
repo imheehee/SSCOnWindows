@@ -601,6 +601,11 @@ namespace winrt::A2DPWBWinUI::implementation
             });
         });
 
+        service_->set_standby_callback([weak = get_weak(), queue = dispatcher_] {
+            queue.TryEnqueue([weak] {
+                if (auto self = weak.get()) self->TryAutoConnect();
+            });
+        });
         service_->set_headset_status_callback([weak = get_weak(), queue = dispatcher_, service = service_.get()] {
             const auto generation = service->connection_generation();
             queue.TryEnqueue([weak, generation] {
@@ -811,7 +816,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     }
                     if (present && !busy && a760ReplugPending_) {
                         a760ReplugPending_ = false;
-                        autoConnect_.reset_attempts();
+                        autoConnect_.reset_attempts(GetTickCount64());
                         InitializeA760(true);
                         return;
                     }
@@ -838,7 +843,8 @@ namespace winrt::A2DPWBWinUI::implementation
             ShowA760Result(message);
             a760ReplugPending_ = driver.mode == DongleDriverMode::NotPresent;
         } else if (autoAdapterReady_) {
-            TryAutoConnect();
+            autoAdapterReady_ = false;
+            PrepareBluetoothStandby();
         }
     }
 
@@ -989,7 +995,7 @@ namespace winrt::A2DPWBWinUI::implementation
             return 0;
         }
         if (message == WM_POWERBROADCAST && (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)) {
-            self.autoConnect_.reset_attempts();
+            self.autoConnect_.reset_attempts(GetTickCount64());
         }
         if (message == WM_ENDSESSION && wp) {
             self.trayExit_ = true;
@@ -1076,6 +1082,19 @@ namespace winrt::A2DPWBWinUI::implementation
         service_->allow_incoming_peers(peers);
     }
 
+    winrt::fire_and_forget MainWindow::PrepareBluetoothStandby()
+    {
+        auto lifetime = get_strong();
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        const bool ready = service_->prepare_standby();
+        co_await ui;
+        if (trayExit_) co_return;
+        autoAdapterReady_ = ready;
+        autoConnect_.reset_attempts(GetTickCount64());
+        if (ready) TryAutoConnect();
+    }
+
     void MainWindow::TryAutoConnect()
     {
         if (!service_ || !autoAdapterReady_ || a760ReplugPending_ || service_->bluetooth_busy() ||
@@ -1087,6 +1106,12 @@ namespace winrt::A2DPWBWinUI::implementation
         auto incoming = service_->pending_incoming_peer();
         std::transform(incoming.begin(), incoming.end(), incoming.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         const auto now = GetTickCount64();
+        for (auto& address : service_->take_standby_observations()) {
+            std::transform(address.begin(), address.end(), address.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            autoConnect_.seen(address, now);
+        }
+        if (incoming.empty() && service_->standby_outbound_blocked()) return;
         const auto* next = autoConnect_.next(devices, mode, settings_.last_device_mac, incoming, now);
         if (!next) return;
         autoConnect_.attempted(next->address, now, next->address == incoming);
@@ -1523,7 +1548,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_ || AutoConnectModeCombo().SelectedIndex() < 0) return;
         settings_.auto_connect_mode = AutoConnectModeCombo().SelectedIndex();
-        autoConnect_.reset_attempts();
+        autoConnect_.reset_attempts(GetTickCount64());
         UpdateIncomingPermission();
         settings_.save();
     }
@@ -1654,6 +1679,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::StopStream()
     {
         if (!service_ || applyingAudioSettings_) return;
+        autoConnect_.reset_attempts(GetTickCount64());
         autoConnect_.manual_disconnect(startingProfile_.device_address);
         releasingSession_ = true;
         queuedReconnectAddress_.clear();
@@ -3011,6 +3037,11 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::UpdateDeviceCaps()
     {
         auto caps = isStreaming_ && service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
+        const bool officialAdaptive = connection_session::authenticate_before_profile(
+            isStreaming_ ? startingProfile_.device_name : selectedDevice_.name);
+        const auto officialNote = officialAdaptive
+            ? UiText("\nCVJ lists aptX Adaptive for VVT-1.", "\nCVJ 공식 사양 · VVT-1 aptX Adaptive 지원 표기.")
+            : "";
         const bool ssc_options = selectedCodecIndex_ == 0;
         const bool ldac_options = selectedCodecIndex_ == 3;
         const auto codecEnabled = [&](unsigned index, bool available, bool implemented = true) {
@@ -3058,9 +3089,9 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (!caps.known) {
             DeviceCapsHintText().Text(L"");
-            DeviceCapsText().Text(adaptiveLocal
-                ? UiText(L"Adaptive encoder ready. Remote codecs are checked on connection.", L"Adaptive 인코더 준비 완료. 연결 시 기기 지원 코덱을 확인합니다.")
-                : UiText(L"Remote codecs are checked on connection.", L"연결 시 기기 지원 코덱을 확인합니다."));
+            DeviceCapsText().Text(AToW(std::string(adaptiveLocal
+                ? UiText("Adaptive encoder ready. Remote codecs are checked on connection.", "Adaptive 인코더 준비 완료. 연결 시 기기 지원 코덱을 확인합니다.")
+                : UiText("Remote codecs are checked on connection.", "연결 시 기기 지원 코덱을 확인합니다.")) + officialNote));
             return;
         }
         std::string list;
@@ -3094,7 +3125,7 @@ namespace winrt::A2DPWBWinUI::implementation
             snprintf(buf, sizeof(buf), " (cap 0x%02X)", caps.ssc_cap);
             text += buf;
         }
-        DeviceCapsText().Text(AToW(text));
+        DeviceCapsText().Text(AToW(text + officialNote));
 
         DeviceCapsHintText().Text(caps.ssc
             ? UiText(L"Unavailable SSC rates are disabled based on headset capabilities and compatibility.",
@@ -3192,15 +3223,19 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::UpdateUI(const A2dpService::State& state, const std::string& text)
     {
+        const bool wasStreaming = isStreaming_;
         trayState_ = state;
         const bool linkEnded = state == A2dpService::State::Idle && text == "status.waiting_saved_device";
         if (state == A2dpService::State::Streaming) {
             releasingSession_ = false;
-            autoConnect_.reset_attempts();
+            autoConnect_.connected(startingProfile_.device_address, GetTickCount64());
             RememberLastDevice(startingProfile_.device_address, startingProfile_.device_name);
         }
-        if (linkEnded && !pendingAudioSettings_ && !restoringAudioSettings_)
-            autoConnect_.attempted(startingProfile_.device_address, GetTickCount64());
+        if (linkEnded && !pendingAudioSettings_ && !restoringAudioSettings_ && wasStreaming) {
+            const auto now = GetTickCount64();
+            autoConnect_.reset_attempts(now);
+            autoConnect_.attempted(startingProfile_.device_address, now, true);
+        }
         RefreshTray();
         UpdateStatusCard(state, text);
 
@@ -3423,7 +3458,7 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         const int index = AudioBufferPreset().SelectedIndex();
-        if (index < 0 || index > 3) return;
+        if (index < 0 || index > 3 || loadingDeviceAudio_) return;
         settings_.audio_buffer_preset = index;
         if (index == 3) {
             settings_.save();
@@ -3439,9 +3474,12 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         settings_.audio_buffer_ms = static_cast<uint32_t>(args.NewValue());
+        if (loadingDeviceAudio_) return;
         if (service_ && trayState_ == A2dpService::State::Streaming && !applyingAudioSettings_) {
             service_->set_playout_buffer(settings_.audio_buffer_ms);
             workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
+            if (!workingProfile_.device_address.empty())
+                settings_.device_buffers[workingProfile_.device_address] = settings_.audio_buffer_ms;
         }
         if (!applyingBufferPreset_) AudioBufferPreset().SelectedIndex(3);
         UpdateBufferState();
@@ -3551,6 +3589,15 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::LoadDeviceAudio(const std::string& address, bool useDefaults)
     {
         const auto found = settings_.device_audio.find(address);
+        if (const auto buffer = settings_.device_buffers.find(address); buffer != settings_.device_buffers.end()) {
+            loadingDeviceAudio_ = true;
+            const auto ms = std::clamp(buffer->second, uint32_t{10}, uint32_t{150});
+            AudioBufferPreset().SelectedIndex(ms == 16 ? 0 : ms == 40 ? 1 : ms == 80 ? 2 : 3);
+            AudioBufferSlider().Value(ms);
+            settings_.audio_buffer_ms = ms;
+            UpdateBufferState();
+            loadingDeviceAudio_ = false;
+        }
         if (found == settings_.device_audio.end() && !useDefaults) return;
         const AppSettings::DeviceAudioValues defaults{4, 0, 0, 0, 0, 0};
         const auto& values = found == settings_.device_audio.end() ? defaults : found->second;
@@ -3575,8 +3622,10 @@ namespace winrt::A2DPWBWinUI::implementation
             static_cast<int>(profile.sample_rate), static_cast<int>(profile.bit_depth),
             static_cast<int>(profile.ssc_48_mode), static_cast<int>(profile.bitrate_kbps)};
         auto& stored = settings_.device_audio[profile.device_address];
-        if (stored == values) return;
+        auto &buffer = settings_.device_buffers[profile.device_address];
+        if (stored == values && buffer == profile.audio_buffer_ms) return;
         stored = values;
+        buffer = profile.audio_buffer_ms;
         settings_.save();
     }
 
@@ -3889,6 +3938,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ConnectButton().IsEnabled(ready && hasSelectedDevice_);
         if (ready) {
             autoAdapterReady_ = true;
+            autoConnect_.reset_attempts(GetTickCount64());
             if (atStartup) TryAutoConnect();
         }
     }

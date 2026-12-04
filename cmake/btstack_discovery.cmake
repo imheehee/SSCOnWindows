@@ -19,6 +19,7 @@ static ssc_sep_observer_t ssc_sep_observer;
 static uint16_t ssc_legacy_probe_cid;
 static uint16_t ssc_retried_capability_cid;
 static uint8_t ssc_retried_capability_seid;
+static uint8_t ssc_legacy_read_completed;
 
 void ssc_a2dp_set_legacy_probe(uint16_t cid){
     ssc_legacy_probe_cid = cid;
@@ -46,6 +47,7 @@ static uint8_t ssc_a2dp_query_capabilities(avdtp_role_t role, uint16_t cid, uint
     if (role == AVDTP_ROLE_SOURCE){
         ssc_retried_capability_cid = 0;
         ssc_retried_capability_seid = 0;
+        ssc_legacy_read_completed = 0;
     }
     if (role == AVDTP_ROLE_SOURCE && cid == ssc_legacy_probe_cid) return avdtp_get_capabilities(cid, seid);
     return avdtp_get_all_capabilities(cid, seid, role);
@@ -54,6 +56,30 @@ static uint8_t ssc_a2dp_query_capabilities(avdtp_role_t role, uint16_t cid, uint
 void a2dp_config_process_avdtp_event_handler(avdtp_role_t role, uint8_t *packet, uint16_t size) {]=] a2dp_source "${a2dp_source}")
 string(REPLACE "                    avdtp_get_all_capabilities(cid, remote_seid, role);"
     "                    ssc_a2dp_query_capabilities(role, cid, remote_seid);" a2dp_source "${a2dp_source}")
+
+# A successful legacy response can still differ from the modern response.
+# Reprobe both forms on the same SEP before advancing on an explicit probe.
+string(REPLACE "${discovery_accept}" [=[
+        case AVDTP_SUBEVENT_SIGNALING_CAPABILITIES_DONE:
+            cid = avdtp_subevent_signaling_capabilities_done_get_avdtp_cid(packet);
+            if (role == AVDTP_ROLE_SOURCE && cid == ssc_legacy_probe_cid){
+                connection = avdtp_get_connection_for_avdtp_cid(cid);
+                if (connection && connection->a2dp_source_config_process.state == A2DP_W4_GET_ALL_CAPABILITIES){
+                    const uint8_t seid = avdtp_subevent_signaling_capabilities_done_get_remote_seid(packet);
+                    if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, 2, connection->initiator_signaling_packet.signal_identifier);
+                    if ((ssc_retried_capability_cid != cid || ssc_retried_capability_seid != seid) &&
+                        connection->initiator_signaling_packet.signal_identifier == AVDTP_SI_GET_CAPABILITIES &&
+                        (!connection->avdtp_version || connection->avdtp_version >= 0x0103)) {
+                        ssc_retried_capability_cid = cid;
+                        ssc_retried_capability_seid = seid;
+                        ssc_legacy_read_completed = 1;
+                        if (avdtp_get_all_capabilities(cid, seid, role) == ERROR_CODE_SUCCESS){
+                            if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, 3, AVDTP_SI_GET_ALL_CAPABILITIES);
+                            break;
+                        }
+                    }
+                }
+            }]=] a2dp_source "${a2dp_source}")
 
 # These responses put the initiator back in IDLE before emitting REJECT.
 # Try the alternate capability request once; another reject advances to the next SEP.
@@ -78,7 +104,7 @@ set(discovery_reject_handler [=[
                     break;
                 }
                 if (rejected == AVDTP_SI_GET_CAPABILITIES || rejected == AVDTP_SI_GET_ALL_CAPABILITIES) {
-                    if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, 1, 0);
+                    if (ssc_sep_observer) ssc_sep_observer(cid, seid, 0xff, ssc_legacy_read_completed ? 4 : 1, rejected);
                     uint8_t done[] = { HCI_EVENT_AVDTP_META, 4, AVDTP_SUBEVENT_SIGNALING_CAPABILITIES_DONE, 0, 0, seid };
                     little_endian_store_16(done, 3, cid);
                     a2dp_config_process_avdtp_event_handler(role, done, sizeof(done));

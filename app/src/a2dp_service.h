@@ -242,6 +242,14 @@ public:
     }
     void allow_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
     std::string pending_incoming_peer();
+    std::vector<std::string> take_standby_observations();
+    bool standby_outbound_blocked();
+    bool prepare_standby() {
+        return ensure_btstack_init();
+    }
+    void set_standby_callback(std::function<void()> cb) {
+        standby_cb_ = std::move(cb);
+    }
     void set_auto_connect_mode(auto_connect::Mode mode) {
         auto_connect_mode_.store(mode);
     }
@@ -330,6 +338,8 @@ private:
 
     /* ---- Worker thread ---- */
     std::mutex streaming_lifecycle_mutex_;
+    std::thread scan_thread_;
+    std::function<void()> standby_cb_;
     std::thread worker_thread_;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> connection_generation_{0};
