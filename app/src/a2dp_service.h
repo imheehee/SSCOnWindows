@@ -15,6 +15,7 @@
 #include "buds_protocol.h"
 #include "audio_encoder.h"
 #include "audio_device_enum.h"
+#include "auto_connect.h"
 #include "bt_device.h"
 #include "profile_manager.h"
 #include "speaker_mute.h"

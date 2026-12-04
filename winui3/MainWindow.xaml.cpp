@@ -25,6 +25,7 @@
 #include "codec_policy.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <thread>
 #include <cwchar>
