@@ -125,7 +125,7 @@ public:
     void reserve_radio(bool reserved) {
         radio_reserved_.store(reserved);
     }
-    bool wait_for_standby_inquiry();
+    bool wait_for_radio_idle();
     bool standby_outbound_blocked();
     void set_standby_callback(std::function<void()> cb) {
         standby_cb_ = std::move(cb);

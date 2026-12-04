@@ -818,7 +818,12 @@ bool BtStackTransport::scan_devices(uint8_t duration_seconds) {
     req.inquiry_duration = duration_units;
     req.reg.callback = [](void *ctx) {
         auto *r = static_cast<RunLoopRequest *>(ctx);
-        r->int_result = gap_inquiry_start(r->inquiry_duration);
+        bool receiving_acl;
+        {
+            std::lock_guard<std::mutex> guard(instance_->peer_mutex_);
+            receiving_acl = instance_->standby_acl_requested_;
+        }
+        r->int_result = receiving_acl ? ERROR_CODE_COMMAND_DISALLOWED : gap_inquiry_start(r->inquiry_duration);
         SetEvent(r->done_event);
     };
     req.reg.context = &req;
@@ -940,13 +945,19 @@ bool BtStackTransport::standby_outbound_blocked() {
            standby_acl_requested_ || standby_acl_ready_at_ || incoming_pending_;
 }
 
-bool BtStackTransport::wait_for_standby_inquiry() {
+bool BtStackTransport::wait_for_radio_idle() {
     const auto until = GetTickCount64() + 4500;
-    const auto busy = [&] { return standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load(); };
+    const auto busy = [&] {
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        return standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load() ||
+               standby_acl_requested_;
+    };
     while (busy() && GetTickCount64() < until) Sleep(20);
     if (busy()) {
-        log_negotiation("Radio reservation deferred: inquiry=%d page=%d remote-name=%d\n",
-                        standby_inquiry_active_.load(), page_in_flight_.load(), scan_name_in_flight_.load());
+        std::lock_guard<std::mutex> guard(peer_mutex_);
+        log_negotiation("Radio reservation deferred: inquiry=%d page=%d remote-name=%d incoming-acl=%d\n",
+                        standby_inquiry_active_.load(), page_in_flight_.load(), scan_name_in_flight_.load(),
+                        standby_acl_requested_);
         return false;
     }
     return true;
@@ -1018,7 +1029,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
                                     bool automatic, bool adaptive_reprobe) {
     using connection_session::SecurityStage;
     authenticate_before_profile_ = authenticate_first;
-    if (!hci_ready_.load() || !wait_for_standby_inquiry() || WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
+    if (!hci_ready_.load() || !wait_for_radio_idle() || WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) return false;
 
     /* BTstack uses bd_addr_t as big-endian, but our addr is little-endian (Windows BTH_ADDR) */
     bd_addr_t addr;
@@ -1176,6 +1187,7 @@ void BtStackTransport::drive_profile_connection() {
         std::lock_guard<std::mutex> guard(peer_mutex_);
         if (!outgoing_pending_) return;
         memcpy(peer, remote_addr_be_, sizeof(peer));
+        if (!automatic_page_ && stage == SecurityStage::OpenAcl && standby_acl_requested_) return;
         preempt = automatic_page_ && (standby_acl_requested_ || standby_acl_ready_at_) &&
                   memcmp(peer, standby_acl_peer_.data(), 6) != 0;
         wait_for_peer = requested_vvt_profile_ && !adaptive_reprobe_;

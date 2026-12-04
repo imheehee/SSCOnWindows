@@ -1253,6 +1253,7 @@ namespace winrt::A2DPWBWinUI::implementation
             UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
         }
         RefreshDeviceAutoConnect();
+        UpdateDeviceCaps();
     }
 
     namespace {
@@ -3037,8 +3038,8 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::UpdateDeviceCaps()
     {
         auto caps = isStreaming_ && service_ ? service_->get_device_caps() : A2dpService::DeviceCaps{};
-        const bool officialAdaptive = connection_session::authenticate_before_profile(
-            isStreaming_ ? startingProfile_.device_name : selectedDevice_.name);
+        const bool officialAdaptive = (isStreaming_ || hasSelectedDevice_) &&
+            connection_session::authenticate_before_profile(isStreaming_ ? startingProfile_.device_name : selectedDevice_.name);
         const auto officialNote = officialAdaptive
             ? UiText("\nCVJ lists aptX Adaptive for VVT-1.", "\nCVJ 공식 사양 · VVT-1 aptX Adaptive 지원 표기.")
             : "";

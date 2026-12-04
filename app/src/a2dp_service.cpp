@@ -1357,7 +1357,7 @@ void A2dpService::scan_thread_func_inner() {
 
     notify_state(state_.load(), L("status.scanning_devices"));
 
-    if (!transport_->wait_for_standby_inquiry()) {
+    if (!transport_->wait_for_radio_idle()) {
         notify_state(State::Error, "Bluetooth inquiry still in progress");
         return;
     }
