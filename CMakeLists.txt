@@ -88,6 +88,7 @@ static void a2dp_config_process_timer_start(uint16_t avdtp_cid, uint32_t delay_m
                    "a2dp_config_process_timer_start(connection->avdtp_cid, peer_needs_time ? 500 : A2DP_SET_CONFIG_DELAY_MS);"
                    a2dp_source "${a2dp_source}")
     include(cmake/btstack_discovery.cmake)
+    include(cmake/btstack_configuration.cmake)
     set(generated_a2dp "${CMAKE_CURRENT_BINARY_DIR}/a2dp.c")
     file(WRITE "${generated_a2dp}" "${a2dp_source}")
     list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${BTSTACK_A2DP}")

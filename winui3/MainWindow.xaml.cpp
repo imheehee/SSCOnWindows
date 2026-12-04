@@ -395,11 +395,45 @@ namespace
                 "If needed, open the WinUSB setup instructions.", "문제 해결에서 동글의 WinUSB 상태와 설정 안내를 확인하세요."),
                 kGlyphError, Tone::Error } },
             { "error.codec_configure",
-              { UiText("Codec rejected", "코덱 설정 거부됨"),
-                UiText("The headset refused the codec configuration - usually an unsupported bitrate or "
-                "sample rate for this device.", "헤드셋이 코덱 설정을 거부했습니다. 비트 전송률과 샘플링 주파수를 확인하세요."),
-                UiText("Set bitrate to 0 (auto), pick sample rate 48k, then reconnect.", "비트 전송률을 0(자동), 샘플링 주파수를 48 kHz로 설정하고 다시 연결하세요."),
-                kGlyphError, Tone::Error } },
+              { UiText("Codec setup failed", "코덱 설정 실패"),
+                UiText("The requested format could not be configured. See the AVDTP diagnostics.", "요청한 형식을 설정하지 못했습니다. AVDTP 진단 로그를 확인하세요."),
+                "", kGlyphError, Tone::Error } },
+            { "error.avdtp_rejected",
+              { UiText("Headset rejected AVDTP", "헤드셋이 AVDTP 요청을 거부함"),
+                UiText("See the diagnostics for the command and peer error code.", "진단 로그에 거부된 명령과 상대 기기의 오류 코드가 기록됩니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.avdtp_released",
+              { UiText("Signaling closed during configuration", "코덱 설정 중 연결 종료"),
+                UiText("The AVDTP channel closed before the selected codec opened.", "선택한 코덱이 시작되기 전에 AVDTP 채널이 닫혔습니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.avdtp_timeout",
+              { UiText("AVDTP setup timed out", "AVDTP 설정 시간 초과"),
+                UiText("The selected codec did not finish configuration and Open.", "선택한 코덱의 설정과 Open 절차가 완료되지 않았습니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.codec_unimplemented",
+              { UiText("Codec unavailable in this build", "이 빌드에서 사용할 수 없는 코덱"),
+                UiText("A matching encoder and negotiation path are required.", "해당 코덱의 인코더와 협상 구현이 필요합니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.lhdc_unadvertised",
+              { UiText("No LHDC endpoint reported", "현재 연결에서 LHDC SEP 미확인"),
+                UiText("The peer did not report an LHDC codec for this session.", "이 세션에서 상대 기기의 LHDC 코덱 정보가 확인되지 않았습니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.lhdc_incompatible",
+              { UiText("No compatible LHDC V5 format", "호환 LHDC V5 설정 없음"),
+                UiText("The reported LHDC generation or format does not match this transmitter.", "광고된 LHDC 세대 또는 형식과 현재 송신 설정이 일치하지 않습니다."),
+                "", kGlyphError, Tone::Error } },
+            { "error.adaptive_unadvertised",
+              { UiText("No Adaptive endpoint reported", "현재 연결에서 Adaptive SEP 미확인"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.adaptive_incompatible",
+              { UiText("No compatible Adaptive format", "호환 Adaptive 설정 없음"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.adaptive_busy",
+              { UiText("Adaptive endpoint is occupied", "Adaptive SEP 사용 중"),
+                "", "", kGlyphError, Tone::Error } },
+            { "error.adaptive_incomplete",
+              { UiText("Adaptive capability search incomplete", "Adaptive 기능 조회 미완료"),
+                "", "", kGlyphError, Tone::Error } },
             { "error.encoder_init",
               { UiText("Encoder could not start", "인코더를 시작할 수 없음"),
                 UiText("The selected audio encoder failed to initialise.", "선택한 오디오 인코더를 초기화하지 못했습니다."),
@@ -716,13 +750,16 @@ namespace winrt::A2DPWBWinUI::implementation
                         : (step_down || step_up)
                             ? UiText(L"Device volume · relative commands", L"기기 볼륨 · 상대 명령")
                             : UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
-                    auto name = captured->service_->connected_device_name();
-                    if (!name.empty() && name != captured->settings_.last_device_name) {
-                        captured->service_->save_device(captured->settings_.last_device_mac.c_str(), name);
-                        captured->settings_.last_device_name = name;
-                        captured->settings_.save();
+                    const auto address = captured->startingProfile_.device_address;
+                    auto name = captured->service_->connected_device_name(address);
+                    if (!name.empty() && name != captured->startingProfile_.device_name) {
+                        captured->service_->save_device(address.c_str(), name);
+                        captured->startingProfile_.device_name = name;
+                        if (captured->workingProfile_.device_address == address)
+                            captured->workingProfile_.device_name = name;
+                        if (captured->settings_.last_device_mac == address)
+                            captured->RememberLastDevice(address, name);
                         captured->RefreshDeviceList();
-                        captured->UpdateStatusDevice(name, captured->settings_.last_device_mac);
                     }
                 }
             });
@@ -1245,6 +1282,7 @@ namespace winrt::A2DPWBWinUI::implementation
             service_->cancel_scan();
             return;
         }
+        if (!hasSelectedDevice_ || mac != selectedDevice_.addr_str) LoadDeviceAudio(mac, true);
         StartStream(mac, name, UiText("Direct connect", "주소로 연결"));
     }
 
@@ -1256,13 +1294,17 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnDeviceSelectionChanged(IInspectable const&, Controls::SelectionChangedEventArgs const&)
     {
         if (!uiReady_ || !service_) return;
-        auto devices = service_->get_devices();
-        int idx = DeviceListView().SelectedIndex();
+        const auto devices = service_->get_devices();
+        auto row = DeviceListView().SelectedItem().try_as<Controls::ListViewItem>();
+        const auto address = row ? WToA(unbox_value<hstring>(row.Tag())) : std::string{};
+        const auto device = std::find_if(devices.begin(), devices.end(), [&](const auto& entry) {
+            return entry.addr_str == address;
+        });
 
-        if (idx >= 0 && idx < (int)devices.size()) {
-            selectedDevice_ = devices[idx];
+        if (device != devices.end()) {
+            selectedDevice_ = *device;
             hasSelectedDevice_ = true;
-            if (!isStreaming_ && !service_->bluetooth_busy()) LoadDeviceAudio(selectedDevice_.addr_str);
+            if (!isStreaming_ && !service_->bluetooth_busy()) LoadDeviceAudio(selectedDevice_.addr_str, true);
             UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(true);
             if (isStreaming_ && selectedDevice_.addr_str != startingProfile_.device_address)
@@ -3316,12 +3358,12 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         if (state == A2dpService::State::Error && text.rfind("error.adaptive_", 0) == 0) {
             const auto message = text == "error.adaptive_busy"
-                ? UiText(L"The R2 endpoint is already in use.", L"호환 R2 SEP가 사용 중입니다.")
+                ? UiText(L"The compatible Adaptive endpoint is already in use.", L"호환 Adaptive SEP가 사용 중입니다.")
                 : text == "error.adaptive_incompatible"
-                ? UiText(L"The reported Adaptive capability is incompatible with 48 kHz R2.", L"광고된 Adaptive 설정이 48kHz R2와 호환되지 않습니다.")
+                ? UiText(L"The reported Adaptive capability is incompatible with 48 kHz R1/R2 host mode.", L"광고된 Adaptive 설정이 48kHz R1/R2 호스트 모드와 호환되지 않습니다.")
                 : text == "error.adaptive_incomplete"
                 ? UiText(L"Some endpoints could not be queried. See the diagnosis log.", L"일부 SEP를 조회하지 못했습니다. 진단 로그를 확인하세요.")
-                : UiText(L"Fresh discovery did not return an Adaptive endpoint.", L"재탐색에서 Adaptive 엔드포인트가 확인되지 않았습니다.");
+                : UiText(L"This session did not report an Adaptive endpoint.", L"이 세션에서 Adaptive 엔드포인트가 확인되지 않았습니다.");
             StatusDetailText().Text(message);
             AppendLog(LogTag::Warn, WToA(message));
         }
@@ -3372,7 +3414,7 @@ namespace winrt::A2DPWBWinUI::implementation
             adaptiveReprobeActive_ = false;
             pendingAudioSettings_ = false;
             const auto& copy = CopyForKey(text);
-            audioApplyFailure_ = copy.headline[0] ? copy.headline : text;
+            audioApplyFailure_ = startingProfile_.codec + " · " + (copy.headline[0] ? copy.headline : text);
             ReconnectSettingsText().Text(UiText(L"Settings failed. Restoring the previous session…", L"설정 적용 실패. 이전 세션을 복구하는 중…"));
             RestoreAudioSettings(workingProfile_);
         } else if ((state == A2dpService::State::Error || linkEnded) && restoringAudioSettings_ && !applyingAudioSettings_) {
@@ -3454,7 +3496,10 @@ namespace winrt::A2DPWBWinUI::implementation
             const auto connected = isStreaming_ && dev.addr_str == startingProfile_.device_address;
             const char* badge = connected ? UiText(" · Connected", " · 연결됨") :
                 dev.saved ? UiText(" · Saved", " · 등록됨") : "";
-            list.Items().Append(box_value(AToW(name + badge + "\n(" + dev.addr_str + ")")));
+            Controls::ListViewItem row;
+            row.Tag(box_value(AToW(dev.addr_str)));
+            row.Content(box_value(AToW(name + badge + "\n(" + dev.addr_str + ")")));
+            list.Items().Append(row);
         }
         list.SelectedIndex(selectedIndex);
         hasSelectedDevice_ = selectedIndex >= 0;
@@ -3620,9 +3665,9 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::LoadDeviceAudio(const std::string& address, bool useDefaults)
     {
         const auto found = settings_.device_audio.find(address);
-        if (const auto buffer = settings_.device_buffers.find(address); buffer != settings_.device_buffers.end()) {
+        if (const auto buffer = settings_.device_buffers.find(address); buffer != settings_.device_buffers.end() || useDefaults) {
             loadingDeviceAudio_ = true;
-            const auto ms = std::clamp(buffer->second, uint32_t{10}, uint32_t{150});
+            const auto ms = buffer == settings_.device_buffers.end() ? 40u : std::clamp(buffer->second, 10u, 150u);
             AudioBufferPreset().SelectedIndex(ms == 16 ? 0 : ms == 40 ? 1 : ms == 80 ? 2 : 3);
             AudioBufferSlider().Value(ms);
             settings_.audio_buffer_ms = ms;

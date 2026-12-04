@@ -177,7 +177,7 @@ public:
     void step_device_volume(bool up);
     void log_device_control_ui(uint64_t ready_tick, uint64_t report_tick);
     unsigned headset_control();
-    std::string connected_device_name();
+    std::string connected_device_name(const std::string &address);
     void request_buds(unsigned command);
     uint64_t equalizer_clips() const;
     double equalizer_limiter_db() const;

@@ -80,4 +80,18 @@ constexpr bool wait_after_disconnect(uint8_t reason) {
 constexpr bool current_generation(uint64_t active, uint64_t posted) {
     return active == posted;
 }
+
+enum class CodecResult { Unavailable,
+                         Pending,
+                         Ready,
+                         DispatchFailed,
+                         Busy,
+                         Rejected,
+                         Released,
+                         TimedOut,
+                         Invalid };
+
+constexpr bool retry_outgoing_codec(bool incoming, CodecResult result) {
+    return incoming && (result == CodecResult::Released || result == CodecResult::TimedOut || result == CodecResult::Busy);
+}
 } // namespace connection_session

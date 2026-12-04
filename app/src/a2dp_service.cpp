@@ -1064,7 +1064,7 @@ void A2dpService::save_device(const char *addr_str, const std::string &name) {
     const auto current = std::find_if(device_list_.begin(), device_list_.end(),
                                       [&](const DeviceEntry &device) { return device.addr_str == addr_str; });
     if (current != device_list_.end()) {
-        current->name = name;
+        if (!name.empty()) current->name = name;
         current->saved = true;
     } else {
         DeviceEntry device{};
@@ -1598,6 +1598,10 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Determine codec (index: 0=SSC, 1=AAC, 2=SBC) */
     const auto codec_index = ProfileManager::codec_to_index(p.codec);
+    if (codec_index == 12) {
+        notify_state(State::Error, "error.codec_unimplemented");
+        return;
+    }
     constexpr AudioCodec codecs[]{AudioCodec::SSC, AudioCodec::AAC, AudioCodec::SBC, AudioCodec::LDAC,
                                   AudioCodec::SSC, AudioCodec::SbcXq, AudioCodec::Aptx, AudioCodec::AptxHd, AudioCodec::AptxLl};
     const auto requested_codec = codec_index == 13 ? AudioCodec::LhdcV5 : codec_index == 11 ? AudioCodec::AptxAdaptive
@@ -1632,6 +1636,10 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     BtStackTransport *transport = transport_.get();
+    const auto disconnect_peer = [&] {
+        const auto cid = transport->signaling_cid_for(target_addr);
+        return !cid || transport->disconnect(cid);
+    };
     LOG_INFO("A2dpService: BTstack initialized successfully");
 
     if (stop_requested_.load()) {
@@ -1671,7 +1679,7 @@ void A2dpService::streaming_thread_func_inner() {
     LOG_INFO("A2dpService: device connected, negotiating codec");
 
     if (stop_requested_.load()) {
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
 
@@ -1681,7 +1689,7 @@ void A2dpService::streaming_thread_func_inner() {
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
     const auto pnp = transport->request_headset_identity();
-    if (auto name = transport->remote_name(); !name.empty()) p.device_name = std::move(name);
+    if (auto name = transport->remote_name(p.device_address); !name.empty()) p.device_name = std::move(name);
     const auto identity = headset::identify(p.device_name, raw_caps.ssc, p.confirmed_sm_r190, pnp);
     const bool buds_profile = identity.r190_compatibility;
     uint8_t supported_modes = 0;
@@ -1723,10 +1731,43 @@ void A2dpService::streaming_thread_func_inner() {
             notify_state(State::Error, raw_caps.adaptive_busy ? "error.adaptive_busy" : raw_caps.adaptive_advertised ? "error.adaptive_incompatible"
                                                                                     : raw_caps.discovery_incomplete  ? "error.adaptive_incomplete"
                                                                                                                      : "error.adaptive_unadvertised");
-            transport->disconnect();
+            disconnect_peer();
             return;
         }
     }
+    if (p.codec != "auto") {
+        const char *unavailable = nullptr;
+        if (requested_codec == AudioCodec::AptxAdaptive && !transport->compatible_capture_rate(requested_codec, p.sample_rate))
+            unavailable = raw_caps.adaptive_busy ? "error.adaptive_busy" : raw_caps.adaptive_advertised ? "error.adaptive_incompatible"
+                                                                       : raw_caps.discovery_incomplete  ? "error.adaptive_incomplete"
+                                                                                                        : "error.adaptive_unadvertised";
+        if (requested_codec == AudioCodec::LhdcV5 && !transport->compatible_capture_rate(requested_codec, p.sample_rate))
+            unavailable = raw_caps.lhdc_versions ? "error.lhdc_incompatible" : "error.lhdc_unadvertised";
+        if (unavailable) {
+            transport->log_audio_diagnostic(p.codec + ": " + unavailable + "; no SetConfiguration sent");
+            notify_state(State::Error, unavailable);
+            disconnect_peer();
+            return;
+        }
+    }
+
+    const auto configure = [&](AudioCodec codec, uint32_t rate, uint8_t channels, Ssc48Mode mode) {
+        const auto cid = transport->signaling_cid_for(target_addr);
+        if (!cid) return false;
+        const auto receiver_initiated = transport->receiver_initiated();
+        if (transport->configure_codec(codec, rate, channels, quality, mode)) return true;
+        if (stop_requested_.load() || !connection_session::retry_outgoing_codec(receiver_initiated, transport->codec_result()))
+            return false;
+
+        // A peer-opened signaling channel may close or stall before the
+        // configuration arrives. Retry the same audio format once.
+        transport->log_audio_diagnostic("Retrying the same codec via local signaling: " +
+                                        std::string(codec_name_for(codec)) + " " + std::to_string(rate) + " Hz");
+        return transport->disconnect(cid) &&
+               transport->connect_a2dp(target_addr, authenticate_first, p.automatic_connection, p.adaptive_reprobe, true) &&
+               transport->configure_codec(codec, rate, channels, quality, mode);
+    };
+
     AudioCodec selected_codec = requested_codec;
 #ifndef AAC_ENCODER_AVAILABLE
     caps.aac = false;
@@ -1749,7 +1790,7 @@ void A2dpService::streaming_thread_func_inner() {
         }
         if (p.codec == "auto" && caps.ldac) candidates.push_back({AudioCodec::LDAC, transport->compatible_capture_rate(AudioCodec::LDAC, 0), Ssc48Mode::Automatic});
         if (p.codec == "auto") {
-            for (const auto codec : {AudioCodec::AptxAdaptive, AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
+            for (const auto codec : {AudioCodec::AptxAdaptive, AudioCodec::LhdcV5, AudioCodec::AptxHd, AudioCodec::AptxLl, AudioCodec::Aptx, AudioCodec::SbcXq})
                 if (const auto rate = transport->compatible_capture_rate(codec, 0))
                     candidates.push_back({codec, rate, Ssc48Mode::Automatic});
         }
@@ -1766,14 +1807,14 @@ void A2dpService::streaming_thread_func_inner() {
             if (!candidate.rate || stop_requested_.load()) continue;
             for (const auto channels : {uint8_t{2}, uint8_t{1}}) {
                 if (channels == 1 && (candidate.codec == AudioCodec::SSC || candidate.codec == AudioCodec::LDAC ||
-                                      aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq || candidate.codec == AudioCodec::AptxAdaptive)) break;
+                                      aptx::supported(candidate.codec) || candidate.codec == AudioCodec::SbcXq || candidate.codec == AudioCodec::AptxAdaptive || candidate.codec == AudioCodec::LhdcV5)) break;
                 if (stop_requested_.load()) break;
                 if (reconnect_before_attempt && !transport->connect_a2dp(target_addr, authenticate_first)) break;
                 reconnect_before_attempt = true;
                 const auto description = std::string(codec_name_for(candidate.codec)) + " " +
                                          std::to_string(candidate.rate) + " Hz channels=" + std::to_string(channels) +
                                          " mode=" + std::to_string(static_cast<int>(candidate.mode));
-                if (transport->configure_codec(candidate.codec, candidate.rate, channels, quality, candidate.mode)) {
+                if (configure(candidate.codec, candidate.rate, channels, candidate.mode)) {
                     selected_codec = candidate.codec;
                     auto_rate = candidate.rate;
                     automatic_channels = channels;
@@ -1781,7 +1822,7 @@ void A2dpService::streaming_thread_func_inner() {
                     break;
                 }
                 transport->log_audio_diagnostic("Automatic mode rejected or unavailable; trying next candidate: " + description);
-                if (!transport->disconnect()) break;
+                if (!disconnect_peer()) break;
             }
             if (auto_rate) break;
         }
@@ -1796,7 +1837,7 @@ void A2dpService::streaming_thread_func_inner() {
         transport->log_audio_diagnostic("Codec unavailable: requested=" + p.codec + " rate=" + std::to_string(p.sample_rate));
         notify_state(stop_requested_.load() ? State::Idle : State::Error,
                      L(stop_requested_.load() ? "status.ready" : "error.no_compatible_codec"));
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
 
@@ -1820,7 +1861,7 @@ void A2dpService::streaming_thread_func_inner() {
     if (!preferred_sr) {
         LOG_WARN("Requested capture rate %u Hz has no matching device capability", p.sample_rate);
         notify_state(State::Error, L("error.codec_configure"));
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
 
@@ -1828,7 +1869,7 @@ void A2dpService::streaming_thread_func_inner() {
     case CaptureMode::SystemLoopback:
         if (!wasapi_capture.init(preferred_sr, nullptr, true)) {
             notify_state(State::Error, L("error.wasapi_init"));
-            transport->disconnect();
+            disconnect_peer();
             return;
         }
         break;
@@ -1846,7 +1887,7 @@ void A2dpService::streaming_thread_func_inner() {
         }
         if (dev_id.empty()) {
             notify_state(State::Error, L("error.no_virtual_device_selected"));
-            transport->disconnect();
+            disconnect_peer();
             return;
         }
         if (p.auto_switch_device) {
@@ -1861,7 +1902,7 @@ void A2dpService::streaming_thread_func_inner() {
                 AudioDeviceEnumerator::set_default_device(original_default_device_);
                 original_default_device_.clear();
             }
-            transport->disconnect();
+            disconnect_peer();
             return;
         }
         break;
@@ -1883,7 +1924,7 @@ void A2dpService::streaming_thread_func_inner() {
         transport->log_audio_diagnostic("WASAPI capture rate differs from the required rate: " +
                                         std::to_string(sr) + " / " + std::to_string(preferred_sr));
         notify_state(State::Error, L("error.codec_configure"));
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
     uint32_t encode_sr = auto_rate ? auto_rate : sr;
@@ -1910,11 +1951,16 @@ void A2dpService::streaming_thread_func_inner() {
     g_ctx.encode_sample_rate = encode_sr;
 
     /* Configure codec — use encode_sr so the remote side negotiates UHQ caps */
-    if (!auto_rate && !transport->configure_codec(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), quality, p.ssc_48_mode)) {
-        transport->log_audio_diagnostic("Manual AVDTP configuration rejected or timed out: codec=" + p.codec +
-                                        " rate=" + std::to_string(encode_sr));
-        notify_state(State::Error, L("error.codec_configure"));
-        transport->disconnect();
+    if (!auto_rate && !configure(selected_codec, encode_sr, static_cast<uint8_t>(use_ch), p.ssc_48_mode)) {
+        using connection_session::CodecResult;
+        const auto result = transport->codec_result();
+        const char *error = result == CodecResult::Released ? "error.avdtp_released" : result == CodecResult::TimedOut ? "error.avdtp_timeout"
+                                                                                   : result == CodecResult::Rejected   ? "error.avdtp_rejected"
+                                                                                                                       : "error.codec_configure";
+        transport->log_audio_diagnostic("Manual AVDTP configuration failed: codec=" + p.codec +
+                                        " rate=" + std::to_string(encode_sr) + " outcome=" + error);
+        notify_state(State::Error, L(error));
+        disconnect_peer();
         return;
     }
 
@@ -1956,7 +2002,7 @@ void A2dpService::streaming_thread_func_inner() {
 #else
     case AudioCodec::AAC:
         notify_state(State::Error, L("error.aac_unavailable"));
-        transport->disconnect();
+        disconnect_peer();
         return;
 #endif
     case AudioCodec::SSC: {
@@ -2006,7 +2052,7 @@ void A2dpService::streaming_thread_func_inner() {
             original_default_device_.clear();
         }
         notify_state(State::Error, L("error.encoder_init"));
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
 
@@ -2030,7 +2076,7 @@ void A2dpService::streaming_thread_func_inner() {
     }
     if (!started) {
         notify_state(State::Error, L("error.stream_start"));
-        transport->disconnect();
+        disconnect_peer();
         return;
     }
 
@@ -2060,19 +2106,9 @@ void A2dpService::streaming_thread_func_inner() {
                                  sample_bytes * 8, static_cast<uint32_t>(g_ctx.bytes_per_sample * 8)};
 
     /* Save device for future use */
-    {
-        std::string dev_name;
-        {
-            std::lock_guard<std::mutex> lock(device_mutex_);
-            for (auto &d : device_list_) {
-                if (d.addr_str == p.device_address) {
-                    dev_name = d.name;
-                    break;
-                }
-            }
-        }
-        save_device(p.device_address.c_str(), p.device_name.empty() ? dev_name : p.device_name);
-    }
+    // A profile name is a display hint. Only the address-bound radio reply may
+    // replace an existing registration; an empty value preserves its name.
+    save_device(p.device_address.c_str(), transport->remote_name(p.device_address));
 
     /* Start audio pipeline */
     g_ctx.timestamp = 0;
@@ -2103,7 +2139,7 @@ void A2dpService::streaming_thread_func_inner() {
         g_ctx.encoder.store(nullptr);
         g_ctx.transport.store(nullptr);
         g_ctx.ring.destroy();
-        transport->disconnect();
+        disconnect_peer();
         if (!original_default_device_.empty()) {
             AudioDeviceEnumerator::set_default_device(original_default_device_);
             original_default_device_.clear();
@@ -2125,7 +2161,7 @@ void A2dpService::streaming_thread_func_inner() {
         g_ctx.encoder.store(nullptr);
         g_ctx.transport.store(nullptr);
         g_ctx.ring.destroy();
-        transport->disconnect();
+        disconnect_peer();
         if (!original_default_device_.empty()) {
             AudioDeviceEnumerator::set_default_device(original_default_device_);
             original_default_device_.clear();
@@ -2312,7 +2348,7 @@ void A2dpService::streaming_thread_func_inner() {
     g_ctx.ring.destroy();
 
     transport->stop_stream();
-    transport->disconnect();
+    disconnect_peer();
 
     if (!original_default_device_.empty()) {
         AudioDeviceEnumerator::set_default_device(original_default_device_);
@@ -2324,9 +2360,9 @@ void A2dpService::streaming_thread_func_inner() {
         notify_state(State::Idle, "status.waiting_saved_device");
 }
 
-std::string A2dpService::connected_device_name() {
+std::string A2dpService::connected_device_name(const std::string &address) {
     std::lock_guard<std::mutex> guard(transport_mutex_);
-    return transport_ ? transport_->remote_name() : std::string{};
+    return transport_ ? transport_->remote_name(address) : std::string{};
 }
 
 unsigned A2dpService::headset_control() {

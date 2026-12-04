@@ -11,6 +11,12 @@ string(PREPEND avdtp_source [=[
 
 typedef void (*ssc_avdtp_reject_observer_t)(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t);
 static ssc_avdtp_reject_observer_t ssc_avdtp_reject_observer;
+typedef void (*ssc_avdtp_config_observer_t)(uint16_t, const uint8_t *, uint16_t);
+static ssc_avdtp_config_observer_t ssc_avdtp_config_observer;
+
+void ssc_avdtp_set_config_observer(ssc_avdtp_config_observer_t observer){
+    ssc_avdtp_config_observer = observer;
+}
 
 void ssc_avdtp_set_reject_observer(ssc_avdtp_reject_observer_t observer){
     ssc_avdtp_reject_observer = observer;
@@ -28,6 +34,14 @@ string(REPLACE "${avdtp_reject}" [=[
             }
             switch (connection->initiator_signaling_packet.signal_identifier){]=]
     avdtp_source "${avdtp_source}")
+
+# Capture complete headers and exact bytes, including any continuation fragment.
+set(avdtp_config_fragment "uint16_t pos = avdtp_signaling_create_fragment(connection->l2cap_signaling_cid, &connection->initiator_signaling_packet, out_buffer);")
+string(FIND "${avdtp_source}" "${avdtp_config_fragment}" avdtp_config_fragment_offset)
+if(avdtp_config_fragment_offset EQUAL -1)
+    message(FATAL_ERROR "Recheck BTstack AVDTP SetConfiguration wire observer")
+endif()
+string(REPLACE "${avdtp_config_fragment}" "${avdtp_config_fragment}\n            if (ssc_avdtp_config_observer && connection->initiator_signaling_packet.signal_identifier == AVDTP_SI_SET_CONFIGURATION)\n                ssc_avdtp_config_observer(connection->avdtp_cid, out_buffer, pos);" avdtp_source "${avdtp_source}")
 
 # CAPABILITIES_DONE can synchronously queue a second request. The original
 # footer would then emit the old ACCEPT using the new request's metadata

@@ -18,6 +18,7 @@
 #include "adaptive_wire.h"
 #include "auto_connect.h"
 #include "headset_identity.h"
+#include "session_device_name.h"
 #include "connection_session.h"
 #include "a2dp_source_sdp.h"
 #include "buds_protocol.h"
@@ -120,7 +121,14 @@ public:
      * Blocks until connection + stream establishment completes or fails.
      */
     bool connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first = false,
-                      bool automatic = false, bool adaptive_reprobe = false);
+                      bool automatic = false, bool adaptive_reprobe = false, bool prefer_local_signaling = false);
+    bool receiver_initiated() const {
+        return receiver_initiated_.load();
+    }
+    uint16_t signaling_cid_for(const uint8_t address[6]);
+    connection_session::CodecResult codec_result() const {
+        return codec_result_.load();
+    }
     void set_incoming_peers(const std::vector<auto_connect::IncomingPeer> &peers);
     std::string pending_incoming_peer();
     std::optional<std::vector<std::string>> take_standby_observations();
@@ -234,7 +242,7 @@ public:
         if (mode) request_buds(mode);
     }
     headset::Pnp request_headset_identity();
-    std::string remote_name();
+    std::string remote_name(const std::string &address);
     unsigned headset_control() const {
         return headset_control_.load();
     }
@@ -408,6 +416,7 @@ private:
     std::vector<StandbyPeer> standby_peers_;
     const StandbyPeer *standby_peer(const uint8_t *address) const;
     std::array<uint8_t, 6> standby_acl_peer_{};
+    bool prefer_local_signaling_ = false;
     bool adaptive_reprobe_ = false;
     bool automatic_page_ = false;   // guarded by peer_mutex_
     bool page_cancel_sent_ = false; // BTstack run loop
@@ -498,7 +507,8 @@ private:
     static void buds_tick(btstack_timer_source *timer);
     static void pnp_packet(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t size);
     std::mutex remote_name_mutex_;
-    std::string remote_name_;
+    device_identity::SessionName remote_name_;
+    device_identity::NameRequest remote_name_request_;
     unsigned remote_name_attempts_ = 0;
     size_t scan_name_index_ = 0;
     uint64_t scan_name_deadline_ = 0;
@@ -558,6 +568,8 @@ private:
     /* Connection state */
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};
+    std::atomic<bool> receiver_initiated_{false};
+    std::atomic<connection_session::CodecResult> codec_result_{connection_session::CodecResult::Unavailable};
     std::atomic<bool> streaming_{false};
     std::atomic<bool> hci_ready_{false};
 

@@ -209,3 +209,17 @@ Windows 정상 캡처에는 26.45초 동안 VVT-1 LDAC RTP 패킷 4,837개가 �
 VVT-1에 실제 Adaptive 또는 LHDC가 적용된 것으로 확인되는 Android 송신기에서 개발자 옵션의 Bluetooth HCI 스누프 로그를 켠다. VVT-1을 다시 연결하고 기기 상세/개발자 옵션에서 실제 적용 코덱을 확인한 뒤 10초 재생한다. 코덱이 바뀌는지 확인하고 bugreport의 btsnoop 로그를 확보한다. 비교할 항목은 SDP 서비스 UUID·AVDTP 버전, Discover/Capability의 SEID·Vendor/Codec·전체 바이트, SetConfiguration의 전체 바이트 및 수락, Open/Start, 최초 미디어 헤더와 타임스탬프다. 로그를 공유할 때는 키·다른 기기 트래픽을 제외한다.
 
 참고 자료는 [고정된 Adaptive R1/R2 송신 구현](https://github.com/AKS-Logic/aptx-adaptive-linux/tree/f21ecec771c5b415b959c67e93aa5ed9f91ab7c7), [LHDC V5 C 포트](https://github.com/WillyBilly06/LHDC-V5-Encoder/tree/3f9d1980fa9c57cdfb78792f9455a7dbac50edda), [Android LHDC V5 식별자](https://developer.android.com/reference/android/bluetooth/BluetoothCodecType)이다.
+
+### 실물 회귀 · 장치 이름과 AVDTP 코덱 설정
+
+기준 커밋은 `2261841`이다. 실물 로그에서 서로 다른 두 주소의 LDAC 연결은 각각 48kHz와 96kHz였다. QCY 연결은 VVT-1 이름과 그에 따른 연결 정책으로 시작했지만 HCI 이름 응답은 QCY로 돌아왔다. 이름이 바뀌어 보인 스크린샷만으로 장치별 설정 파일이나 본드의 덮어쓰기를 확인할 수는 없다.
+
+| 항목 | 코드와 재현 결과 | 남은 검증 |
+|---|---|---|
+| 등록 기기 이름 | 수신 AVDTP 채택이 기존 Remote Name 캐시를 초기화하지 않았다. 이전 이름이 다음 연결의 주소에 쓰일 수 있었다. `session_device_name.h`와 `btstack_transport.cpp`에서 요청과 응답을 주소·CID에 묶었다. WinUI는 목록 행의 주소로 선택을 확인하고 연결 주소로만 이름을 갱신한다. 장치 검색 또는 연결에서 주소가 일치하는 새 이름을 받으면 기존 등록 이름을 복구한다. 본드와 오디오 프로필은 별도로 유지한다. | 이름이 섞인 기존 사용자 데이터로 양방향 VVT-1 ↔ QCY 전환·재실행. |
+| Galaxy Buds Pro SSC | 로컬 풀 8개에 9개 SEP를 등록하다가 마지막 SSC가 빠졌다. 풀을 9개로 변경하고 LHDC를 마지막에 등록해 기존 SBC/AAC/LDAC 및 aptX 계열의 등록 순서를 복원했다. `avdtp_codec_wire_test`가 실제 BTstack 풀에서 9개를 할당한다. | SM-R190 44.1kHz/192kbps 실제 재생. |
+| AirPods Pro 2 AAC / Tinbuds1 SBC XQ | AirPods는 AAC 48kHz/256kbps 설정 요청 후 시그널링이 닫혔다. Tinbuds1은 SBC XQ 48kHz 듀얼 채널 설정 이후 타임아웃이었다. QCY LDAC도 수신 세션은 타임아웃, 같은 설정의 발신 세션은 성공했다. 이 원본 로그에는 세 경우 모두 명시적 AVDTP 거부 코드가 없다. BTstack의 설정 전송 반환값 누락을 고치고 실제 PDU와 종료·타임아웃·거부를 각각 기록한다. 수신 세션에서 종료·타임아웃·로컬 상태 충돌이 발생하면 같은 설정으로 로컬 주도 시그널링을 한 번 시도한다. AAC와 SBC XQ의 설정 바이트를 BTstack 함수로 재현한다. | 상대의 채널 종료 원인과 AAC/SBC XQ/QCY LDAC의 실물 재생·재시도 성공. |
+| Adaptive / LHDC | 수동 선택에는 호환 SEP 미확인, 버전 불일치, 수신 거부를 각각 표시한다. 요청한 코덱으로만 협상하며 설정 변경 실패 후 직전 재생으로 복귀할 때 실패한 요청을 함께 표시한다. 기존 Adaptive 48kHz/24비트 R1/R2 호스트 타입 2 및 LHDC V5 ver.1 인코더를 실제 협상 경로에서 사용한다. 자동 모드에는 호환 LHDC V5를 후보에 추가했다. | VVT-1의 호환 세대·소스 타입 및 실제 무선 재생. Adaptive 소스 타입 0, aptX Lossless, LHDC V2/V3/V4·LLAC 송신 구현은 미완료다. |
+| 자동 연결 | 현장 확인된 등록 장치 수신 우선 흐름을 유지한다. 스트리밍 작업이 끝날 때 해당 주소가 소유한 CID만 정리한다. | 수신 채널 재시도와 AirPods → VVT-1 → Galaxy Buds 핸드오프, 장시간 대기·트레이. |
+
+VVT-1 비교에는 개발자 옵션에서 현재 적용 코덱을 확인할 수 있는 송신기의 성공 캡처가 필요하다. Bluetooth HCI 스누프 기록을 켜고 VVT-1을 다시 연결한 뒤 실제 Adaptive 또는 LHDC가 적용된 상태에서 10초간 재생한다. SDP/AVDTP Discover·Capability·SetConfiguration·Open·Start와 첫 미디어 패킷을 포함하고, 링크 키와 관련 없는 기기의 트래픽은 제외한다.

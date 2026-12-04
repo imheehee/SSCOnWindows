@@ -2,6 +2,43 @@
 #include "doctest/doctest.h"
 #include "auto_connect.h"
 #include "aptx_encoder.h"
+#include "connection_session.h"
+#include "session_device_name.h"
+
+TEST_CASE("A reconnect cannot publish the previous LDAC peer's name") {
+    const std::string vvt = "02:00:00:00:00:01", qcy = "02:00:00:00:00:02";
+    device_identity::SessionName session;
+    session.reset(vvt, 1);
+    const auto old = session.owner;
+    REQUIRE(session.accept(old, vvt, "VVT-1"));
+    CHECK(session.read(vvt, 1) == "VVT-1");
+    CHECK(session.read(qcy, 1).empty()); // UI selection can differ from the stream.
+
+    session.reset(qcy, 5);
+    CHECK(session.read(qcy, 5).empty());
+    CHECK_FALSE(session.accept(old, vvt, "VVT-1"));
+    CHECK_FALSE(session.accept(session.owner, vvt, "VVT-1"));
+    REQUIRE(session.accept(session.owner, qcy, "QCY AilyBuds Pro+"));
+    CHECK(session.read(qcy, 5) == "QCY AilyBuds Pro+");
+
+    const auto old_qcy = session.owner;
+    session.reset(vvt, 7);
+    CHECK_FALSE(session.accept(old_qcy, qcy, "QCY AilyBuds Pro+"));
+    CHECK_FALSE(session.accept(old, vvt, "Stale same-peer reply"));
+    REQUIRE(session.accept(session.owner, vvt, "VVT-1"));
+    CHECK(session.read(vvt, 7) == "VVT-1");
+}
+
+TEST_CASE("One local signaling retry keeps the format after a receiver-side interruption") {
+    using connection_session::CodecResult;
+    using connection_session::retry_outgoing_codec;
+    CHECK(retry_outgoing_codec(true, CodecResult::Released));
+    CHECK(retry_outgoing_codec(true, CodecResult::TimedOut));
+    CHECK(retry_outgoing_codec(true, CodecResult::Busy));
+    CHECK_FALSE(retry_outgoing_codec(false, CodecResult::TimedOut));
+    CHECK_FALSE(retry_outgoing_codec(true, CodecResult::Rejected));
+    CHECK_FALSE(retry_outgoing_codec(true, CodecResult::Unavailable));
+}
 
 TEST_CASE("Idle auto-connect waits for incoming and never sweeps the offline list") {
     using namespace auto_connect;
