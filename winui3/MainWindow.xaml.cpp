@@ -641,8 +641,12 @@ namespace winrt::A2DPWBWinUI::implementation
             }
         });
         const auto adjustRemote = [this](int delta) {
-            diagnostic::event(diagnostic::Severity::Info, "ui", "device_volume", delta > 0 ? "volume + clicked" : "volume - clicked");
-            service_->step_device_volume(delta > 0);
+            const auto reported = service_->reported_device_volume();
+            const auto accepted = service_->step_device_volume(delta > 0);
+            diagnostic::event(diagnostic::Severity::Info, "ui", "device_volume",
+                std::string(delta > 0 ? "volume + clicked" : "volume - clicked") +
+                " previous=" + (reported <= 127 ? std::to_string(reported) : "unknown") +
+                " queued=" + std::to_string(accepted));
         };
         RemoteVolumeDown().Click([adjustRemote](auto const&, auto const&) { adjustRemote(-5); });
         RemoteVolumeUp().Click([adjustRemote](auto const&, auto const&) { adjustRemote(5); });
@@ -1220,11 +1224,11 @@ namespace winrt::A2DPWBWinUI::implementation
         if (incoming.empty() && service_->standby_outbound_blocked()) return;
         const auto* next = autoConnect_.next(devices, mode, settings_.last_device_mac, incoming, now);
         if (!next) return;
-        autoConnect_.attempted(next->address, now, next->address == incoming);
         LoadDeviceAudio(next->address, true);
-        StartStream(next->address, next->name, next->address == incoming
+        if (StartStream(next->address, next->name, next->address == incoming
             ? UiText("Registered device requested connection", "등록 장치의 연결 요청")
-            : UiText("Auto-connect candidate", "자동 연결 후보"), true);
+            : UiText("Auto-connect candidate", "자동 연결 후보"), true))
+            autoConnect_.attempted(next->address, now, next->address == incoming);
     }
 
     void MainWindow::RefreshDeviceAutoConnect()
@@ -1293,6 +1297,8 @@ namespace winrt::A2DPWBWinUI::implementation
             service_->cancel_scan();
             return;
         }
+        if (audioSettingsAddress_ != selectedDevice_.addr_str)
+            LoadDeviceAudio(selectedDevice_.addr_str, true);
         StartStream(selectedDevice_.addr_str, selectedDevice_.name, UiText("Connect", "연결"));
     }
 
@@ -1338,7 +1344,7 @@ namespace winrt::A2DPWBWinUI::implementation
             service_->cancel_scan();
             return;
         }
-        if (!hasSelectedDevice_ || mac != selectedDevice_.addr_str) LoadDeviceAudio(mac, true);
+        if (audioSettingsAddress_ != mac) LoadDeviceAudio(mac, true);
         StartStream(mac, name, UiText("Direct connect", "주소로 연결"));
     }
 
@@ -1357,17 +1363,19 @@ namespace winrt::A2DPWBWinUI::implementation
             return entry.addr_str == address;
         });
 
+        const bool busy = service_->bluetooth_busy();
         if (device != devices.end()) {
             selectedDevice_ = *device;
             hasSelectedDevice_ = true;
-            if (!isStreaming_ && !service_->bluetooth_busy()) LoadDeviceAudio(selectedDevice_.addr_str, true);
+            if (!isStreaming_ && !busy) LoadDeviceAudio(selectedDevice_.addr_str, true);
             UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(true);
             if (isStreaming_ && selectedDevice_.addr_str != startingProfile_.device_address)
                 ConnectButton().Content(box_value(UiText(L"Switch device", L"선택 장치로 전환")));
             else if (isStreaming_)
                 ConnectButton().Content(box_value(UiText(L"Disconnect", L"연결 끊기")));
-            if (!isStreaming_) UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
+            if (!isStreaming_ && !busy && trayState_ == A2dpService::State::Idle)
+                UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
             AppendLog(LogTag::Data, "Selected: " + selectedDevice_.name);
             diagnostic::event(diagnostic::Severity::Debug, "ui", "select_device", "selected=" + selectedDevice_.addr_str +
                               " active=" + (isStreaming_ ? startingProfile_.device_address : std::string{}));
@@ -1375,7 +1383,8 @@ namespace winrt::A2DPWBWinUI::implementation
             hasSelectedDevice_ = false;
             UpdateDeviceCompatibility();
             ConnectButton().IsEnabled(false);
-            UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
+            if (!busy && trayState_ == A2dpService::State::Idle)
+                UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
         }
         RefreshDeviceAutoConnect();
         UpdateDeviceCaps();
@@ -1505,15 +1514,15 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!AudioScroll() || !StatusDevicePanel()) return;
         const auto width = args.NewSize().Width;
-        const bool threeColumns = width >= 940;
+        const bool threeColumns = width >= 980;
         const bool singleColumn = width < 640;
         const GridLength zero{0, GridUnitType::Pixel};
         const GridLength star{1, GridUnitType::Star};
         const GridLength doubleStar{2, GridUnitType::Star};
 
-        DevicesColumn().Width(threeColumns ? GridLength{226, GridUnitType::Pixel} : star);
+        DevicesColumn().Width(threeColumns ? GridLength{250, GridUnitType::Pixel} : star);
         CenterColumn().Width(threeColumns ? star : zero);
-        AudioColumn().Width(singleColumn ? zero : GridLength{threeColumns ? 320.0 : 290.0, GridUnitType::Pixel});
+        AudioColumn().Width(singleColumn ? zero : GridLength{threeColumns ? 330.0 : 300.0, GridUnitType::Pixel});
         MainColumns().ColumnSpacing(threeColumns ? 12 : 0);
         MainFirstRow().Height(star);
         MainSecondRow().Height(threeColumns ? zero : doubleStar);
@@ -1526,6 +1535,14 @@ namespace winrt::A2DPWBWinUI::implementation
         Grid::SetRowSpan(AudioScroll(), !threeColumns && !singleColumn ? 2 : 1);
         CenterScroll().Margin({0, threeColumns ? 0.0 : 8.0, 0, 0});
         AudioScroll().Margin({!threeColumns && !singleColumn ? 12.0 : 0.0, singleColumn ? 8.0 : 0.0, 0, 0});
+
+        const double height = args.NewSize().Height;
+        if (DeviceListView()) DeviceListView().MaxHeight(std::clamp(height * 0.30, 96.0, 280.0));
+        const double chartGrowth = threeColumns ? std::clamp((height - 830.) * 0.34, 0., 115.) : 0.;
+        if (StatsGraph() && QueueGraph()) {
+            StatsGraph().Height(112. + chartGrowth * 0.7);
+            QueueGraph().Height(52. + chartGrowth * 0.3);
+        }
 
         const bool stackStatus = width < 760;
         Grid::SetColumn(StatusDevicePanel(), stackStatus ? 1 : 2);
@@ -1666,6 +1683,10 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::ApplyPlaybackVolume(uint32_t percent)
     {
+        if (percent == settings_.playback_volume_percent) return;
+        diagnostic::event(diagnostic::Severity::Debug, "ui", "playback_volume",
+                          "source=software previous=" + std::to_string(settings_.playback_volume_percent) +
+                          " next=" + std::to_string(percent));
         if (!percent && settings_.playback_volume_percent) muteRestore_ = settings_.playback_volume_percent;
         settings_.playback_volume_percent = percent;
         if (service_) service_->set_playback_volume(percent);
@@ -1881,13 +1902,13 @@ namespace winrt::A2DPWBWinUI::implementation
         }
         AppendLog(logText + " -> " + name + " [" + profile.codec + "]...");
         PrepareDevicePlayback(mac);
-        UpdateStatusDevice(name, mac);
-        startingProfile_ = profile;
         if (!service_->start_streaming(profile)) {
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
             return false;
         }
+        startingProfile_ = profile;
+        UpdateStatusDevice(name, mac);
         return true;
     }
 
@@ -3629,7 +3650,11 @@ namespace winrt::A2DPWBWinUI::implementation
                 dev.saved ? UiText(" · Saved", " · 등록됨") : "";
             Controls::ListViewItem row;
             row.Tag(box_value(AToW(dev.addr_str)));
-            row.Content(box_value(AToW(name + badge + "\n(" + dev.addr_str + ")")));
+            TextBlock label;
+            label.Text(AToW(name + badge + "\n(" + dev.addr_str + ")"));
+            label.TextWrapping(TextWrapping::Wrap);
+            row.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            row.Content(label);
             list.Items().Append(row);
         }
         list.SelectedIndex(selectedIndex);
@@ -3807,6 +3832,7 @@ namespace winrt::A2DPWBWinUI::implementation
             loadingDeviceAudio_ = false;
         }
         if (found == settings_.device_audio.end() && !useDefaults) return;
+        audioSettingsAddress_ = address;
         const AppSettings::DeviceAudioValues defaults{4, 0, 0, 0, 0, 0};
         const auto& values = found == settings_.device_audio.end() ? defaults : found->second;
         loadingDeviceAudio_ = true;

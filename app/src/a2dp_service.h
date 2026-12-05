@@ -174,7 +174,7 @@ public:
     buds::Status buds_status();
     void set_headset_status_callback(std::function<void()> cb);
     bool can_step_device_volume(bool up);
-    void step_device_volume(bool up);
+    bool step_device_volume(bool up);
     void log_device_control_ui(uint64_t ready_tick, uint64_t report_tick);
     unsigned headset_control();
     using NameCallback = std::function<void(const std::string &, const std::string &)>;

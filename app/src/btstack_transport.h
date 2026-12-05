@@ -508,6 +508,10 @@ private:
     std::atomic<uint8_t> remote_volume_{255};
     std::atomic<bool> absolute_volume_rejected_{false};
     uint64_t volume_command_until_ = 0;
+    uint64_t volume_steps_until_ = 0;
+    int pending_volume_steps_ = 0;
+    std::atomic<unsigned> volume_channel_epoch_{0};
+    void drive_volume_steps(uint64_t now);
     std::function<void(uint8_t)> volume_changed_cb_;
 
     /* Selected codec and config */

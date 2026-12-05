@@ -128,3 +128,29 @@ TEST_CASE("Credit starvation distinguishes periodic HCI completion from a vanish
         CHECK(link.sample(6250 + i * 800, 0, true, 2218 + i) == Change::None);
     CHECK(link.sample(13000, 0, false, 2225) == Change::Recovered);
 }
+
+
+TEST_CASE("An unsuccessful incoming connection leaves one page for a freshly observed peer") {
+    using namespace auto_connect;
+    Policy policy;
+    const std::vector<Device> devices{{"Buds", "Buds"}, {"AirPods", "AirPods"}};
+    policy.attempted("AirPods", 100, true);
+    CHECK(policy.next(devices, Mode::Smart, "Buds", "", 40'000) == nullptr);
+    policy.observe({"AirPods"}, 40'000);
+    const auto *next = policy.next(devices, Mode::Smart, "Buds", "", 40'001);
+    REQUIRE(next);
+    CHECK(next->address == "AirPods");
+    policy.attempted("AirPods", 40'001);
+    policy.observe({"AirPods"}, 80'000);
+    CHECK(policy.next(devices, Mode::Smart, "Buds", "", 80'001) == nullptr);
+}
+
+TEST_CASE("Automatic receiver discovery retries only empty or missing incomplete SSC capabilities") {
+    using connection_session::retry_receiver_discovery;
+    CHECK(retry_receiver_discovery(true, true, true, false, false));
+    CHECK(retry_receiver_discovery(true, true, false, true, true));
+    CHECK_FALSE(retry_receiver_discovery(true, true, false, false, true));
+    CHECK_FALSE(retry_receiver_discovery(true, true, false, true, false));
+    CHECK_FALSE(retry_receiver_discovery(false, true, true, true, true));
+    CHECK_FALSE(retry_receiver_discovery(true, false, true, true, true));
+}

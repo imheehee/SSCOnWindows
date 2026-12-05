@@ -68,9 +68,17 @@ function Click-Control($window, [string]$id) {
 
 $config = Join-Path $AppDir 'Data/settings.json'
 $backup = if (Test-Path $config) { [IO.File]::ReadAllBytes($config) }
+$savedDevices = Join-Path $AppDir 'Data/devices.txt'
+$deviceBackup = if (Test-Path $savedDevices) { [IO.File]::ReadAllBytes($savedDevices) }
 New-Item -ItemType Directory -Force -Path (Split-Path $config) | Out-Null
 $profile = @{language='en'; first_run_done=$true; minimize_to_tray=$false; auto_connect_mode=2; mica_enabled=$false}
-$profile | ConvertTo-Json | Set-Content $config -Encoding ascii
+$profile.device_audio = @{
+    '02:00:00:00:00:01' = @(0, 0, 44100, 32, 0, 192)
+    '02:00:00:00:00:02' = @(1, 0, 48000, 16, 0, 0)
+}
+$profile | ConvertTo-Json -Depth 4 | Set-Content $config -Encoding ascii
+@('02:00:00:00:00:01|Test Buds Pro', '02:00:00:00:00:02|Test AirPods Pro 2') |
+    Set-Content $savedDevices -Encoding ascii
 try {
     $process = Start-Process (Join-Path $AppDir 'SSCOnWindows.exe') -WorkingDirectory $AppDir -PassThru
     $main = Wait-Window 'SSC On Windows'
@@ -91,6 +99,26 @@ try {
     if ($codec.Current.BoundingRectangle.Left -le $devices.Current.BoundingRectangle.Right) {
         throw 'Wide layout did not place audio controls to the right of the device list'
     }
+    $title = Require-Control $main 'DeviceListTitle'
+    $rowType = [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+    $rows = $devices.FindAll($scope::Descendants, $rowType)
+    if ($rows.Count -lt 2) { throw 'Registered device fixtures were not loaded' }
+    $gap = $rows[0].Current.BoundingRectangle.Top - $title.Current.BoundingRectangle.Bottom
+    if ($gap -lt 0 -or $gap -gt (32 * $dpi / 96)) { throw "Device list is not immediately below its title: gap=$gap" }
+    $codecChoice = $codec.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+    for ($index = 0; $index -lt 2; $index++) {
+        $rows[$index].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $expected = @('SSC', 'AAC')[$index]
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            if ($codecChoice.GetSelection()[0].Current.Name -eq $expected) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($codecChoice.GetSelection()[0].Current.Name -ne $expected) {
+            throw "Selecting registered device $index did not load its saved codec $expected"
+        }
+    }
+    Write-Host 'Device list top alignment and saved SSC/AAC profile switching passed'
+
     $resize.Resize(590 * $dpi / 96, 740 * $dpi / 96)
     Start-Sleep -Milliseconds 500
     $mainRight = $main.Current.BoundingRectangle.Right
@@ -156,4 +184,6 @@ try {
     if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id }
     if ($null -ne $backup) { [IO.File]::WriteAllBytes($config, $backup) }
     else { Remove-Item $config -ErrorAction SilentlyContinue }
+    if ($null -ne $deviceBackup) { [IO.File]::WriteAllBytes($savedDevices, $deviceBackup) }
+    else { Remove-Item $savedDevices -ErrorAction SilentlyContinue }
 }

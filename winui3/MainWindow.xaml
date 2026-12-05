@@ -95,9 +95,9 @@
 
         <Grid x:Name="MainColumns" Grid.Row="2" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="DevicesColumn" Width="226" />
+                <ColumnDefinition x:Name="DevicesColumn" Width="250" />
                 <ColumnDefinition x:Name="CenterColumn" Width="*" />
-                <ColumnDefinition x:Name="AudioColumn" Width="320" />
+                <ColumnDefinition x:Name="AudioColumn" Width="330" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="MainFirstRow" Height="*" />
@@ -106,19 +106,20 @@
             </Grid.RowDefinitions>
 
             <ScrollViewer x:Name="DeviceScroll" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
-                <Border x:Name="DevicesPanel" Padding="12" CornerRadius="8"
+                <Border x:Name="DevicesPanel" VerticalAlignment="Top" Padding="12" CornerRadius="8"
                         BorderBrush="{ThemeResource SystemControlForegroundBaseMediumBrush}"
                         BorderThickness="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                    <Grid RowSpacing="8">
+                    <Grid RowSpacing="8" VerticalAlignment="Top">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock x:Uid="ConnectedDevice" Text="Saved and discovered devices" TextWrapping="Wrap" Style="{StaticResource SectionLabelTextStyle}" />
+                        <TextBlock x:Uid="ConnectedDevice" AutomationProperties.AutomationId="DeviceListTitle" Text="Saved and discovered devices" TextWrapping="Wrap" Style="{StaticResource SectionLabelTextStyle}" />
 
-                        <ListView x:Uid="DeviceListView" x:Name="DeviceListView" AutomationProperties.AutomationId="DeviceListView" Grid.Row="1" MinHeight="96" MaxHeight="280"
+                        <ListView x:Uid="DeviceListView" x:Name="DeviceListView" AutomationProperties.AutomationId="DeviceListView" Grid.Row="1" VerticalAlignment="Top" MaxHeight="280"
+                                  ScrollViewer.HorizontalScrollMode="Disabled"
                                   SelectionChanged="OnDeviceSelectionChanged"
                                   AutomationProperties.Name="Nearby Bluetooth audio devices"
                                   ToolTipService.ToolTip="Pick a device, then press Connect" />
@@ -193,7 +194,7 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Grid Height="112">
+                                <Grid Grid.Column="0">
                                     <TextBlock x:Name="GraphTopTick" VerticalAlignment="Top" />
                                     <TextBlock x:Name="GraphMidTick" VerticalAlignment="Center" />
                                     <TextBlock Text="0 ms" VerticalAlignment="Bottom" />
@@ -211,7 +212,7 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Grid Height="52">
+                                <Grid Grid.Column="0">
                                     <TextBlock x:Name="QueueGraphTopTick" VerticalAlignment="Top" />
                                     <TextBlock Text="0 ms" VerticalAlignment="Bottom" />
                                 </Grid>

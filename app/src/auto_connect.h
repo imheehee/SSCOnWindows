@@ -97,7 +97,9 @@ public:
     }
 
     void attempted(const std::string &address, uint64_t now, bool incoming = false) {
-        paged_.insert(address);
+        // Receiving a connection does not consume the one outbound page
+        // permitted for a device that later answers standby inquiry.
+        if (!incoming) paged_.insert(address);
         observed_.erase(address);
         auto &attempt = attempts_[address];
         attempt.after = now + (10000ULL << std::min(attempt.failures, 3u));

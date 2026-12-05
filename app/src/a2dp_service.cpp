@@ -636,6 +636,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     };
                     const bool measure_volume = volume != logged_volume && current_gain == target_gain;
                     const double before_rms = measure_volume ? frame_rms() : 0;
+                    const auto clips_before = equalizer.clipped_samples();
                     if (bps == 4)
                         audio_timing::apply_pcm_gain(reinterpret_cast<int32_t *>(frame), pcm_frames_per_encode, use_channels, target_gain, step, current_gain);
                     else
@@ -663,11 +664,19 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     eq_limiter_gain.store(static_cast<float>(equalizer.limiter_gain()), std::memory_order_relaxed);
 
                     if (measure_volume) {
-                        char gain_trace[220];
+                        const auto peak = [&](auto *samples, double full_scale) {
+                            double value = 0;
+                            for (uint32_t i = 0; i < pcm_frames_per_encode * use_channels; ++i)
+                                value = std::max(value, std::abs(static_cast<double>(samples[i])) / full_scale);
+                            return value;
+                        };
+                        const double pcm_peak = bps == 4 ? peak(reinterpret_cast<const int32_t *>(frame), g_pcm_int32_scale)
+                                                         : peak(reinterpret_cast<const int16_t *>(frame), 32767.);
+                        char gain_trace[250];
                         snprintf(gain_trace, sizeof(gain_trace),
-                                 "Volume UI=%u%% PCM gain=%.6f RMS %.8f -> %.8f AVRCP reported=%u/127; no AVRCP command",
-                                 volume, target_gain, before_rms, frame_rms(),
-                                 static_cast<unsigned>(transport->get_absolute_volume()));
+                                 "Playback volume source=software pct=%u gain=%.6f RMS %.8f -> %.8f peak=%.6f DSP_clips=%llu",
+                                 volume, target_gain, before_rms, frame_rms(), pcm_peak,
+                                 static_cast<unsigned long long>(equalizer.clipped_samples() - clips_before));
                         transport->log_audio_diagnostic(gain_trace);
                         logged_volume = volume;
                     }
@@ -1663,7 +1672,7 @@ void A2dpService::streaming_thread_func_inner() {
     }
 
     /* Initialize BTstack */
-    notify_state(State::Connecting, L("status.initializing_btstack"));
+    if (!btstack_ready_.load()) notify_state(State::Connecting, L("status.initializing_btstack"));
     if (!ensure_btstack_init()) {
         notify_state(State::Error, L("error.btstack_init"));
         return;
@@ -1721,6 +1730,17 @@ void A2dpService::streaming_thread_func_inner() {
     /* Select codec: honour the requested codec, else fall back to the
      * priority order SSC > AAC > SBC (shared policy, codec_policy.h). */
     auto raw_caps = transport->get_remote_caps();
+    const bool empty_discovery = raw_caps.audio_sink_seps == 0;
+    if (!stop_requested_.load() &&
+        connection_session::retry_receiver_discovery(p.automatic_connection, transport->receiver_initiated(),
+                                                     empty_discovery, raw_caps.discovery_incomplete, requested_codec == AudioCodec::SSC && !raw_caps.ssc)) {
+        transport->log_audio_diagnostic("Incomplete receiver discovery; retrying local AVDTP signaling once");
+        if (!disconnect_peer() || !transport->connect_a2dp(target_addr, authenticate_first, true, false, true)) {
+            notify_state(State::Idle, "status.waiting_saved_device");
+            return;
+        }
+        raw_caps = transport->get_remote_caps();
+    }
     codec_policy::Caps caps{raw_caps.sbc, raw_caps.aac, raw_caps.ssc,
                             raw_caps.ssc_cap, raw_caps.ssc_uhq};
     const auto pnp = transport->request_headset_identity();
@@ -1817,7 +1837,13 @@ void A2dpService::streaming_thread_func_inner() {
 #endif
     uint32_t auto_rate = 0;
     uint8_t automatic_channels = 2;
-    const bool automatic_rate = p.codec == "auto" || (p.sample_rate == 0 && requested_codec == AudioCodec::SSC);
+    const bool unsupported_ssc_rate = requested_codec == AudioCodec::SSC && p.sample_rate != 0 &&
+                                      ((buds_profile && p.sample_rate != 44100) || !transport->supports_ssc(p.sample_rate, p.ssc_48_mode));
+    const bool retry_ssc_rate = p.automatic_connection && caps.ssc && unsupported_ssc_rate;
+    if (retry_ssc_rate)
+        transport->log_audio_diagnostic("Saved SSC rate unavailable on automatic connect; using an advertised SSC rate for this session");
+    const bool automatic_rate = p.codec == "auto" || retry_ssc_rate ||
+                                (p.sample_rate == 0 && requested_codec == AudioCodec::SSC);
     if (automatic_rate) {
         struct Candidate {
             AudioCodec codec;
@@ -1870,8 +1896,7 @@ void A2dpService::streaming_thread_func_inner() {
             if (auto_rate) break;
         }
     }
-    const bool invalid_manual = !automatic_rate && requested_codec == AudioCodec::SSC && p.sample_rate != 0 &&
-                                ((buds_profile && p.sample_rate != 44100) || !transport->supports_ssc(p.sample_rate, p.ssc_48_mode));
+    const bool invalid_manual = !automatic_rate && unsupported_ssc_rate;
     if (invalid_manual)
         transport->log_audio_diagnostic("Manual SSC mode unavailable for this headset; select automatic or an advertised compatible mode");
     if ((automatic_rate && !auto_rate) || invalid_manual ||
@@ -1879,8 +1904,8 @@ void A2dpService::streaming_thread_func_inner() {
         (!automatic_rate && !direct_extra_codec && !codec_policy::codec_present(requested_codec, caps))) {
         transport->log_audio_diagnostic("Codec unavailable: requested=" + p.codec + " rate=" + std::to_string(p.sample_rate));
         notify_state(stop_requested_.load() ? State::Idle : State::Error,
-                     L(stop_requested_.load() ? "status.ready" : raw_caps.discovery_incomplete ? "error.capability_incomplete"
-                                                                                               : "error.no_compatible_codec"));
+                     L(stop_requested_.load() ? "status.ready" : (raw_caps.discovery_incomplete || !raw_caps.audio_sink_seps) ? "error.capability_incomplete"
+                                                                                                                              : "error.no_compatible_codec"));
         disconnect_peer();
         return;
     }
@@ -2440,9 +2465,9 @@ bool A2dpService::can_step_device_volume(bool up) {
     return transport_ && transport_->can_step_volume(up);
 }
 
-void A2dpService::step_device_volume(bool up) {
+bool A2dpService::step_device_volume(bool up) {
     std::lock_guard<std::mutex> guard(transport_mutex_);
-    if (transport_) transport_->step_volume(up);
+    return transport_ && transport_->step_volume(up);
 }
 
 void A2dpService::log_device_control_ui(uint64_t ready_tick, uint64_t report_tick) {

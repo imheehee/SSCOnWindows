@@ -180,6 +180,7 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget ApplyPendingSettings();
         winrt::fire_and_forget RestoreAudioSettings(ConnectionProfile profile);
         Microsoft::UI::Dispatching::DispatcherQueueTimer audioSettingsTimer_{nullptr};
+        std::string audioSettingsAddress_;
         ConnectionProfile startingProfile_;
         std::string audioApplyFailure_;
         ConnectionProfile workingProfile_;

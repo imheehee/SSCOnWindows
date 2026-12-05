@@ -81,6 +81,11 @@ constexpr bool current_generation(uint64_t active, uint64_t posted) {
     return active == posted;
 }
 
+constexpr bool retry_receiver_discovery(bool automatic, bool receiver_initiated, bool empty,
+                                        bool incomplete, bool missing_requested_ssc) {
+    return automatic && receiver_initiated && (empty || (incomplete && missing_requested_ssc));
+}
+
 enum class CodecResult { Unavailable,
                          Pending,
                          Ready,

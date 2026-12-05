@@ -2346,6 +2346,11 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
             const auto type = hci_event_connection_request_get_link_type(packet);
             if (type == 1) {
                 std::lock_guard<std::mutex> guard(peer_mutex_);
+                const bool allowed = standby_peer(peer) != nullptr;
+                const bool admissible = accepts_standby_locked(peer);
+                log_negotiation("Incoming ACL: peer=%s allowed=%d admissible=%d reservation=%d ready=%d\n",
+                                bd_addr_to_str(peer), allowed, admissible, standby_acl_requested_,
+                                standby_acl_ready_at_ != 0);
                 if (!standby_acl_requested_ && !standby_acl_ready_at_ && accepts_standby_locked(peer) &&
                     (!outgoing_pending_ || memcmp(peer, remote_addr_be_, 6) != 0)) {
                     link_key_t key{};
@@ -2356,6 +2361,8 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                         std::copy_n(peer, 6, standby_acl_peer_.begin());
                         standby_request_at_ = GetTickCount64();
                         log_negotiation("Auto-connect incoming ACL reserved: peer=%s\n", bd_addr_to_str(peer));
+                    } else {
+                        log_negotiation("Incoming ACL has no saved bond: peer=%s\n", bd_addr_to_str(peer));
                     }
                 }
             }
@@ -2512,8 +2519,10 @@ void BtStackTransport::handle_packet(uint8_t packet_type, uint16_t channel,
                 std::lock_guard<std::mutex> guard(peer_mutex_);
                 if (standby_peer(addr)) {
                     std::string address = bd_addr_to_str(addr);
-                    if (std::find(standby_observations_.begin(), standby_observations_.end(), address) == standby_observations_.end())
+                    if (std::find(standby_observations_.begin(), standby_observations_.end(), address) == standby_observations_.end()) {
+                        log_negotiation("Standby observed registered peer=%s RSSI=%d\n", address.c_str(), rssi);
                         standby_observations_.push_back(std::move(address));
+                    }
                 }
             }
             if (inquiry_active_.load()) {
@@ -3192,6 +3201,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             std::lock_guard<std::mutex> guard(peer_mutex_);
             incoming_pending_ = false;
             outgoing_pending_ = false;
+            connected_.store(false);
             a2dp_cid_.store(0);
             connect_result_.store(false);
             stream_result_.store(false);
@@ -3210,7 +3220,6 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             headset_control_.store(0);
         }
         log_negotiation("AVDTP signaling released: tick=%llu\n", static_cast<unsigned long long>(GetTickCount64()));
-        connected_.store(false);
         streaming_.store(false);
         media_queue_count_.store(0);
         if (avrcp_cid_) {
@@ -3270,6 +3279,8 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         avrcp_cid_ = cid;
         rejected_volume_steps_.store(0);
         absolute_volume_rejected_.store(false);
+        volume_channel_epoch_.fetch_add(1);
+        pending_volume_steps_ = 0;
         volume_command_until_ = 0;
         remote_volume_.store(255);
         const auto result = avrcp_controller_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
@@ -3297,12 +3308,12 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         if (size < 7 || !avrcp_cid_ || avrcp_subevent_notification_volume_changed_get_avrcp_cid(packet) != avrcp_cid_) break;
         const auto code = avrcp_subevent_notification_volume_changed_get_command_type(packet);
         const auto volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
-        log_negotiation("AVRCP volume notification: response=0x%02X raw=%u\n", code, volume);
+        log_negotiation("AVRCP volume notification: response=0x%02X previous=%u raw=%u\n",
+                        code, remote_volume_.load(), volume);
         // The target-role callback also emits this event for an incoming
         // command. Only controller-role replies describe the headset volume.
         if ((code == AVRCP_CTYPE_RESPONSE_INTERIM || code == AVRCP_CTYPE_RESPONSE_CHANGED_STABLE) && volume <= 127) {
-            remote_volume_.store(volume);
-            if (volume_changed_cb_) volume_changed_cb_(volume);
+            if (remote_volume_.exchange(volume) != volume && volume_changed_cb_) volume_changed_cb_(volume);
         }
         // BTstack automatically re-registers after CHANGED.
         break;
@@ -3315,8 +3326,7 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         volume_command_until_ = 0;
         log_negotiation("AVRCP volume absolute response: response=0x%02X raw=%u\n", code, volume);
         if (code == AVRCP_CTYPE_RESPONSE_ACCEPTED && volume <= 127) {
-            remote_volume_.store(volume);
-            if (volume_changed_cb_) volume_changed_cb_(volume);
+            if (remote_volume_.exchange(volume) != volume && volume_changed_cb_) volume_changed_cb_(volume);
         } else if (code == AVRCP_CTYPE_RESPONSE_NOT_IMPLEMENTED || code == AVRCP_CTYPE_RESPONSE_REJECTED) {
             absolute_volume_rejected_.store(true);
         }
@@ -3343,42 +3353,61 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
 }
 
 bool BtStackTransport::can_step_volume(bool up) const {
-    return connected_.load() && avrcp_cid_.load() &&
-           ((remote_volume_.load() <= 127 && !absolute_volume_rejected_.load()) ||
-            !(rejected_volume_steps_.load() & (up ? 1u : 2u)));
+    if (!connected_.load() || !avrcp_cid_.load()) return false;
+    const auto current = remote_volume_.load();
+    if (current <= 127 && !absolute_volume_rejected_.load())
+        return up ? current < 127 : current > 0;
+    return !(rejected_volume_steps_.load() & (up ? 1u : 2u));
 }
 
 bool BtStackTransport::step_volume(bool up) {
     if (!can_step_volume(up)) return false;
     struct StepRequest {
         btstack_context_callback_registration_t reg{};
-        uint16_t cid;
+        unsigned epoch;
         bool up;
     };
-    auto *request = new StepRequest{{}, avrcp_cid_.load(), up};
+    auto *request = new StepRequest{{}, volume_channel_epoch_.load(), up};
     request->reg.context = request;
     request->reg.callback = [](void *ctx) {
         std::unique_ptr<StepRequest> r(static_cast<StepRequest *>(ctx));
-        if (!instance_ || instance_->avrcp_cid_.load() != r->cid || !instance_->can_step_volume(r->up)) return;
+        if (!instance_ || instance_->volume_channel_epoch_.load() != r->epoch || !instance_->can_step_volume(r->up)) return;
         auto &self = *instance_;
-        if (self.volume_command_until_) return;
-        const auto current = self.remote_volume_.load();
-        if (current <= 127 && !self.absolute_volume_rejected_.load()) {
-            const auto target = std::clamp(static_cast<int>(current) + (r->up ? 5 : -5), 0, 127);
-            if (target != current) {
-                const auto status = avrcp_controller_set_absolute_volume(r->cid, static_cast<uint8_t>(target));
-                if (!status) self.volume_command_until_ = GetTickCount64() + 2000;
-                self.log_negotiation("AVRCP volume absolute request: current=%u target=%d status=0x%02X\n", current, target, status);
-                return;
-            }
-        } else {
-            const auto status = r->up ? avrcp_controller_volume_up(r->cid) : avrcp_controller_volume_down(r->cid);
-            if (!status) self.volume_command_until_ = GetTickCount64() + 2000;
-            self.log_negotiation("AVRCP volume relative request: up=%d status=0x%02X\n", r->up, status);
-        }
+        const auto now = GetTickCount64();
+        self.pending_volume_steps_ = std::clamp(self.pending_volume_steps_ + (r->up ? 1 : -1), -26, 26);
+        self.volume_steps_until_ = now + 2000;
+        self.drive_volume_steps(now);
     };
     btstack_run_loop_execute_on_main_thread(&request->reg);
     return true;
+}
+
+void BtStackTransport::drive_volume_steps(uint64_t now) {
+    if (!pending_volume_steps_) return;
+    const bool up = pending_volume_steps_ > 0;
+    if (now >= volume_steps_until_ || !can_step_volume(up)) {
+        pending_volume_steps_ = 0;
+        return;
+    }
+    if (volume_command_until_) return;
+    // Prefer audio on a busy link. AVRCP and A2DP share this ACL.
+    if (streaming_.load() && media_queue_count_.load() &&
+        hci_number_free_acl_slots_for_handle(session_acl_handle_.load()) <= 1) return;
+
+    const auto cid = avrcp_cid_.load();
+    const auto current = remote_volume_.load();
+    uint8_t status;
+    if (current <= 127 && !absolute_volume_rejected_.load()) {
+        const auto target = std::clamp(static_cast<int>(current) + pending_volume_steps_ * 5, 0, 127);
+        status = avrcp_controller_set_absolute_volume(cid, static_cast<uint8_t>(target));
+        pending_volume_steps_ = 0;
+        log_negotiation("AVRCP volume absolute request: current=%u target=%d status=0x%02X\n", current, target, status);
+    } else {
+        status = up ? avrcp_controller_volume_up(cid) : avrcp_controller_volume_down(cid);
+        pending_volume_steps_ += up ? -1 : 1;
+        log_negotiation("AVRCP volume relative request: up=%d status=0x%02X\n", up, status);
+    }
+    if (!status) volume_command_until_ = now + 2000;
 }
 
 bool BtStackTransport::set_absolute_volume(uint8_t volume) {
@@ -3588,6 +3617,7 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         self.volume_command_until_ = 0;
         self.log_negotiation("AVRCP volume command timed out CID=%u\n", self.avrcp_cid_.load());
     }
+    self.drive_volume_steps(GetTickCount64());
     self.sample_media_link();
     const auto media_wait = GetTickCount64() - self.media_can_send_requested_at_;
     if (self.streaming_.load() && self.media_queue_count_.load() && self.media_can_send_pending_ &&
