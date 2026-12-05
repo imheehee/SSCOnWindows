@@ -1076,12 +1076,20 @@ void BtStackTransport::set_incoming_peers(const std::vector<auto_connect::Incomi
 std::string BtStackTransport::pending_incoming_peer() {
     std::lock_guard<std::mutex> guard(peer_mutex_);
     if (standby_inquiry_active_.load() || page_in_flight_.load() || scan_name_in_flight_.load()) return {};
+    const uint8_t *peer = nullptr;
     if (incoming_pending_ && a2dp_cid_.load() && standby_peer(remote_addr_be_))
-        return bd_addr_to_str(remote_addr_be_);
-    if (!a2dp_cid_.load() && !outgoing_pending_ && standby_acl_ready_at_ &&
-        GetTickCount64() >= standby_acl_ready_at_ && standby_peer(standby_acl_peer_.data()))
-        return bd_addr_to_str(standby_acl_peer_.data());
-    return {};
+        peer = remote_addr_be_;
+    else if (!a2dp_cid_.load() && !outgoing_pending_ && standby_acl_ready_at_ &&
+             GetTickCount64() >= standby_acl_ready_at_ && standby_peer(standby_acl_peer_.data()))
+        peer = standby_acl_peer_.data();
+    if (!peer) return {};
+
+    // BTstack's formatter uses one shared buffer. This path runs on the UI
+    // thread while the run loop can be formatting a different peer's MAC.
+    char address[18];
+    std::snprintf(address, sizeof(address), "%02X:%02X:%02X:%02X:%02X:%02X",
+                  peer[0], peer[1], peer[2], peer[3], peer[4], peer[5]);
+    return address;
 }
 
 bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authenticate_first,
