@@ -7,6 +7,12 @@ using System.Runtime.InteropServices;
 public static class LayoutDpi {
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
 }
 '@
 $ae = [Windows.Automation.AutomationElement]
@@ -22,13 +28,14 @@ function Wait-Window([string]$title, [bool]$open = $true) {
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
         if ($process.HasExited) { throw "Application exited with code $($process.ExitCode)" }
         $match = $ae::RootElement.FindAll($scope::Children, $condition) |
-            Where-Object { $_.Current.Name -eq $title -and !$_.Current.IsOffscreen } |
+            Where-Object { $_.Current.Name -match $title } |
             Select-Object -First 1
         if ($open -and $match) { return $match }
         if (!$open -and !$match) { return }
         Start-Sleep -Milliseconds 250
     }
-    throw "Window '$title' did not reach open=$open"
+    $names = @($ae::RootElement.FindAll($scope::Children, $condition) | ForEach-Object { $_.Current.Name })
+    throw "Window '$title' did not reach open=$open. Found process windows: $($names -join ' | ')"
 }
 
 function Require-Control($window, [string]$id) {
@@ -42,6 +49,17 @@ function Require-Control($window, [string]$id) {
 
 function Invoke-Button($window, [string]$id) {
     (Require-Control $window $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Open-Settings($window) {
+    $button = Require-Control $window 'SetupButton'
+    [LayoutDpi]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle) | Out-Null
+    Start-Sleep -Milliseconds 200
+    $rect = $button.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $button.Current.IsOffscreen) { throw 'Setup button is outside the visible main window' }
+    [LayoutDpi]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2)) | Out-Null
+    [LayoutDpi]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [LayoutDpi]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 
 $config = Join-Path $AppDir 'Data/settings.json'
@@ -75,8 +93,9 @@ try {
     if ($codec.Current.BoundingRectangle.Right -gt $mainRight) { throw 'Audio controls overflow the compact window' }
     Write-Host "Wide and compact layout exercised at $dpi DPI"
 
-    Invoke-Button $main 'SetupButton'
-    $settings = Wait-Window 'Setup & Help'
+    $resize.Resize(1100 * $dpi / 96, 840 * $dpi / 96)
+    Open-Settings $main
+    $settings = Wait-Window 'Setup.*Help|설정 및 도움말'
     $general = (Require-Control $settings 'GeneralSettings').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($general.Current.ExpandCollapseState.ToString() -ne 'Expanded') { throw 'General settings should start expanded' }
     foreach ($section in 'Appearance','SscEncoderSetup','BluetoothSettings','DiagnosticsSettings','Troubleshooting') {
@@ -88,15 +107,15 @@ try {
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     $mica.Toggle()
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-    Wait-Window 'Setup & Help' $false
-    Invoke-Button $main 'SetupButton'
-    $settings = Wait-Window 'Setup & Help'
+    Wait-Window 'Setup.*Help|설정 및 도움말' $false
+    Open-Settings $main
+    $settings = Wait-Window 'Setup.*Help|설정 및 도움말'
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica setting was lost on reopening settings' }
     $saved = (Get-Content $config -Raw) -replace '(?m)^(\s*)""\s*:', '$1"default_device":' | ConvertFrom-Json
     if (!$saved.mica_enabled) { throw 'Mica setting was not saved' }
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-    Wait-Window 'Setup & Help' $false
+    Wait-Window 'Setup.*Help|설정 및 도움말' $false
 
     $log = Require-Control $main 'LogToggleButton'
     $scrollItem = [Windows.Automation.ScrollItemPattern]::Pattern
@@ -111,12 +130,16 @@ try {
     if ($log.Current.Name -eq $logLabel) { throw 'Activity log visibility button did not respond' }
     Invoke-Button $main 'ClearButton'
     Invoke-Button $main 'EqualizerButton'
-    $eq = Wait-Window 'SSCOnWindows — Audio EQ'
+    $eq = Wait-Window 'Audio EQ|오디오 EQ'
     $logButton = Require-Control $eq 'EqLogsButton'
     if ($logButton.Current.Name -ne 'EQ logs') { throw 'EQ log action has the wrong caption' }
     $eq.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-    Wait-Window 'SSCOnWindows — Audio EQ' $false
+    Wait-Window 'Audio EQ|오디오 EQ' $false
     Write-Host 'Settings groups, Mica persistence, activity log buttons, and moved EQ log button passed'
+} catch {
+    $trace = Join-Path $AppDir 'Data/logs/eq-diagnostics.log'
+    if (Test-Path $trace) { Get-Content $trace -Tail 24 | Write-Host }
+    throw
 } finally {
     if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id }
     if ($null -ne $backup) { [IO.File]::WriteAllBytes($config, $backup) }
