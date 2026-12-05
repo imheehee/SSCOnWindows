@@ -51,12 +51,12 @@ function Invoke-Button($window, [string]$id) {
     (Require-Control $window $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
-function Open-Settings($window) {
-    $button = Require-Control $window 'SetupButton'
+function Click-Control($window, [string]$id) {
+    $button = Require-Control $window $id
     [LayoutDpi]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle) | Out-Null
     Start-Sleep -Milliseconds 200
     $rect = $button.Current.BoundingRectangle
-    if ($rect.IsEmpty -or $button.Current.IsOffscreen) { throw 'Setup button is outside the visible main window' }
+    if ($rect.IsEmpty -or $button.Current.IsOffscreen) { throw "Control '$id' is outside the visible window" }
     [LayoutDpi]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2)) | Out-Null
     [LayoutDpi]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     [LayoutDpi]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -94,7 +94,7 @@ try {
     Write-Host "Wide and compact layout exercised at $dpi DPI"
 
     $resize.Resize(1100 * $dpi / 96, 840 * $dpi / 96)
-    Open-Settings $main
+    Click-Control $main 'SetupButton'
     $settings = Wait-Window 'Setup.*Help|설정 및 도움말'
     $general = (Require-Control $settings 'GeneralSettings').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($general.Current.ExpandCollapseState.ToString() -ne 'Expanded') { throw 'General settings should start expanded' }
@@ -105,10 +105,14 @@ try {
     $appearance = (Require-Control $settings 'Appearance').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $appearance.Expand()
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    $mica.Toggle()
+    Click-Control $settings 'MicaCheck'
+    for ($attempt = 0; $attempt -lt 40 -and $mica.Current.ToggleState.ToString() -ne 'On'; $attempt++) {
+        Start-Sleep -Milliseconds 125
+    }
+    if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica checkbox did not accept a click' }
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Window 'Setup.*Help|설정 및 도움말' $false
-    Open-Settings $main
+    Click-Control $main 'SetupButton'
     $settings = Wait-Window 'Setup.*Help|설정 및 도움말'
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica setting was lost on reopening settings' }
@@ -126,10 +130,12 @@ try {
     }
     $logLabel = $log.Current.Name
     Invoke-Button $main 'LogToggleButton'
-    Start-Sleep -Milliseconds 300
+    for ($attempt = 0; $attempt -lt 40 -and $log.Current.Name -eq $logLabel; $attempt++) {
+        Start-Sleep -Milliseconds 125
+    }
     if ($log.Current.Name -eq $logLabel) { throw 'Activity log visibility button did not respond' }
     Invoke-Button $main 'ClearButton'
-    Invoke-Button $main 'EqualizerButton'
+    Click-Control $main 'EqualizerButton'
     $eq = Wait-Window 'Audio EQ|오디오 EQ'
     $logButton = Require-Control $eq 'EqLogsButton'
     if ($logButton.Current.Name -ne 'EQ logs') { throw 'EQ log action has the wrong caption' }

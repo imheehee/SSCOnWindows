@@ -1740,10 +1740,10 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         if (!uiReady_) return;
         if (auto c = MicaCheck()) {
-            if (c.IsChecked()) settings_.mica_enabled = true; else settings_.mica_enabled = false;
+            settings_.mica_enabled = c.IsChecked().Value();
         }
         if (auto c = ReduceMotionCheck()) {
-            g_reduce_motion = c.IsChecked() ? true : false;
+            g_reduce_motion = c.IsChecked().Value();
             settings_.reduce_motion = g_reduce_motion;
         }
         settings_.save();
