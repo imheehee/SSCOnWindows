@@ -10,6 +10,8 @@ public static class LayoutDpi {
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
@@ -28,7 +30,9 @@ function Wait-Window([string]$title, [bool]$open = $true) {
     for ($attempt = 0; $attempt -lt 80; $attempt++) {
         if ($process.HasExited) { throw "Application exited with code $($process.ExitCode)" }
         $match = $ae::RootElement.FindAll($scope::Children, $condition) |
-            Where-Object { $_.Current.Name -match $title } |
+            Where-Object {
+                $_.Current.Name -match $title -and [LayoutDpi]::IsWindowVisible([IntPtr]$_.Current.NativeWindowHandle)
+            } |
             Select-Object -First 1
         if ($open -and $match) { return $match }
         if (!$open -and !$match) { return }
@@ -110,14 +114,16 @@ try {
         Start-Sleep -Milliseconds 125
     }
     if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica checkbox did not accept a click' }
+    $saved = (Get-Content $config -Raw) -replace '(?m)^(\s*)""\s*:', '$1"default_device":' | ConvertFrom-Json
+    if (!$saved.mica_enabled) { throw 'Mica setting was not saved' }
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Window 'Setup.*Help|설정 및 도움말' $false
     Click-Control $main 'SetupButton'
     $settings = Wait-Window 'Setup.*Help|설정 및 도움말'
+    $appearance = (Require-Control $settings 'Appearance').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $appearance.Expand()
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica setting was lost on reopening settings' }
-    $saved = (Get-Content $config -Raw) -replace '(?m)^(\s*)""\s*:', '$1"default_device":' | ConvertFrom-Json
-    if (!$saved.mica_enabled) { throw 'Mica setting was not saved' }
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Window 'Setup.*Help|설정 및 도움말' $false
 

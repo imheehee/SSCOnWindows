@@ -1074,9 +1074,9 @@ namespace winrt::A2DPWBWinUI::implementation
         static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
         if (message == WM_CLOSE) {
             if (!self.trayExit_ && self.settings_.minimize_to_tray && self.HideToTray()) return 0;
+            self.trayExit_ = true;
             if (self.settingsWindow_) self.settingsWindow_.Close();
             if (self.equalizerWindow_) self.equalizerWindow_.Close();
-            self.trayExit_ = true;
             if (self.service_) self.service_->stop_streaming_and_wait();
         }
         if (message == RestoreMessage()) {
@@ -2794,6 +2794,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)
     {
         if (settingsWindow_) {
+            settingsWindow_.AppWindow().Show();
             settingsWindow_.Activate();
             return;
         }
@@ -2807,11 +2808,10 @@ namespace winrt::A2DPWBWinUI::implementation
         const int height = std::min(MulDiv(720, dpi, 96), area.Height);
         panel.AppWindow().MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2,
             width, height});
-        panel.Closed([weak = get_weak()](auto const&, auto const&) {
-            if (auto self = weak.get()) {
-                self->settingsWindow_.Content(nullptr);
-                self->SettingsHome().Children().Append(self->SettingsSurface());
-                self->settingsWindow_ = nullptr;
+        panel.AppWindow().Closing([weak = get_weak()](auto const& sender, auto const& args) {
+            if (auto self = weak.get(); self && !self->trayExit_) {
+                args.Cancel(true);
+                sender.Hide();
             }
         });
         SettingsHome().Children().RemoveAt(0);
@@ -2829,7 +2829,8 @@ namespace winrt::A2DPWBWinUI::implementation
 
     XamlRoot MainWindow::SettingsDialogRoot()
     {
-        return settingsWindow_ ? SettingsSurface().XamlRoot() : Content().XamlRoot();
+        return settingsWindow_ && settingsWindow_.AppWindow().IsVisible()
+            ? SettingsSurface().XamlRoot() : Content().XamlRoot();
     }
 
     winrt::fire_and_forget MainWindow::ShowFirstRun()
