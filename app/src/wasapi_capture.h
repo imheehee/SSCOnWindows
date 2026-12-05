@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 
 /* Callback invoked when PCM audio data is available.
  * data: interleaved PCM samples (format depends on system output)
@@ -78,6 +79,7 @@ public:
 
     /* Identity of the actual loopback render endpoint. */
     std::wstring endpoint_id() const;
+    int endpoint_volume_permille() const;
 
 private:
     static DWORD WINAPI capture_thread_proc(LPVOID param);
@@ -98,6 +100,7 @@ private:
     IMMDevice *device_ = nullptr;
     IAudioClient *audio_client_ = nullptr;
     IAudioCaptureClient *capture_client_ = nullptr;
+    IAudioEndpointVolume *endpoint_volume_ = nullptr;
 
     /* Capture thread */
     HANDLE thread_handle_ = nullptr;

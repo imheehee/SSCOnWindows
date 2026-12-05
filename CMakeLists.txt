@@ -39,6 +39,54 @@ if(EXISTS ${BTSTACK_ROOT}/src/hci.c)
     string(REPLACE "event[offset++] = ctype;\n                    event[offset++] = packet[pos++];\n                    (*avrcp_controller_context.avrcp_callback)(HCI_EVENT_PACKET, 0, event, sizeof(event));"
         "event[offset++] = ctype;\n                    event[offset++] = has_parameter ? packet[pos] : 0xff;\n                    (*avrcp_controller_context.avrcp_callback)(HCI_EVENT_PACKET, 0, event, sizeof(event));"
         avrcp_controller_source "${avrcp_controller_source}")
+    # Keep BTstack's default notification policy except where the host needs
+    # to defer a volume re-registration on a busy media link.
+    set(volume_rearm "                avrcp_controller_register_notification(connection, event_id);")
+    string(FIND "${avrcp_controller_source}" "${volume_rearm}" volume_rearm_offset)
+    if(volume_rearm_offset EQUAL -1)
+        message(FATAL_ERROR "Recheck BTstack AVRCP notification re-arm hook")
+    endif()
+    string(PREPEND avrcp_controller_source [=[
+#include <stdint.h>
+static int (*ssc_volume_rearm)(uint16_t);
+void ssc_avrcp_set_volume_rearm(int (*rearm)(uint16_t)) { ssc_volume_rearm = rearm; }
+static void (*ssc_volume_trace)(uint16_t, const char *, uint8_t);
+void ssc_avrcp_set_volume_trace(void (*trace)(uint16_t, const char *, uint8_t)) { ssc_volume_trace = trace; }
+
+]=])
+    string(REPLACE "${volume_rearm}" [=[
+                if (event_id != AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED || !ssc_volume_rearm ||
+                    ssc_volume_rearm(connection->avrcp_cid)) {
+                    avrcp_controller_register_notification(connection, event_id);
+                }]=] avrcp_controller_source "${avrcp_controller_source}")
+    string(REPLACE [=[    return l2cap_send(connection->l2cap_signaling_cid, command, pos);
+}
+
+static void avrcp_press_and_hold_timeout_handler]=] [=[
+    const uint8_t status = l2cap_send(connection->l2cap_signaling_cid, command, pos);
+    if (ssc_volume_trace && event_id == AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED)
+        ssc_volume_trace(connection->avrcp_cid, "register-tx-status", status);
+    return status;
+}
+
+static void avrcp_press_and_hold_timeout_handler]=] avrcp_controller_source "${avrcp_controller_source}")
+    string(REPLACE "connection->remote_capabilities_state = AVRCP_REMOTE_CAPABILITIES_KNOWN;" [=[
+connection->remote_capabilities_state = AVRCP_REMOTE_CAPABILITIES_KNOWN;
+                            if (ssc_volume_trace)
+                                ssc_volume_trace(connection->avrcp_cid, "capability-volume-changed",
+                                    (connection->notifications_supported_by_target >> AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED) & 1);
+]=] avrcp_controller_source "${avrcp_controller_source}")
+    string(REPLACE "case AVRCP_CTYPE_RESPONSE_INTERIM:
+            // register as enabled" [=[
+case AVRCP_CTYPE_RESPONSE_INTERIM:
+            if (ssc_volume_trace && event_id == AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED)
+                ssc_volume_trace(connection->avrcp_cid, "register-rx-interim", ctype);
+            // register as enabled]=] avrcp_controller_source "${avrcp_controller_source}")
+    if(NOT avrcp_controller_source MATCHES "register-tx-status" OR
+       NOT avrcp_controller_source MATCHES "capability-volume-changed" OR
+       NOT avrcp_controller_source MATCHES "register-rx-interim")
+        message(FATAL_ERROR "Recheck BTstack AVRCP volume trace hooks")
+    endif()
     set(generated_avrcp_controller "${CMAKE_CURRENT_BINARY_DIR}/avrcp_controller.c")
     file(WRITE "${generated_avrcp_controller}" "${avrcp_controller_source}")
     list(REMOVE_ITEM BTSTACK_CLASSIC_SRC "${avrcp_controller}")

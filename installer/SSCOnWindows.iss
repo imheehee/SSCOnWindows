@@ -9,6 +9,7 @@ AppVersion=0.2.0
 DefaultDirName={localappdata}\Programs\SSCOnWindows
 DefaultGroupName=SSCOnWindows
 OutputBaseFilename=SSCOnWindows-Setup-x64
+SetupIconFile={#SourcePath}\..\app\resources\app.ico
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.22000

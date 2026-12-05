@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "App.xaml.h"
+#include "../app/resources/resource.h"
 #include "eq_diagnostics.h"
 #include "MainWindow.xaml.h"
 #include <microsoft.ui.xaml.window.h>
@@ -88,6 +89,17 @@ namespace winrt::A2DPWBWinUI::implementation
 
         HWND hwnd = nullptr;
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+
+        if (hwnd) {
+            const auto module = GetModuleHandleW(nullptr);
+            const auto dpi = GetDpiForWindow(hwnd);
+            for (const auto kind : {ICON_SMALL, ICON_BIG}) {
+                const int metric = kind == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
+                const int pixels = GetSystemMetricsForDpi(metric, dpi);
+                const auto icon = LoadImageW(module, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, pixels, pixels, LR_SHARED);
+                if (icon) SendMessageW(hwnd, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
+            }
+        }
 
         try {
             auto appWindow = window.AppWindow();

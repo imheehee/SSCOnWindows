@@ -11,6 +11,8 @@ public static class LayoutDpi {
     public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
@@ -82,6 +84,12 @@ $profile | ConvertTo-Json -Depth 4 | Set-Content $config -Encoding ascii
 try {
     $process = Start-Process (Join-Path $AppDir 'SSCOnWindows.exe') -WorkingDirectory $AppDir -PassThru
     $main = Wait-Window 'SSC On Windows'
+    $hwnd = [IntPtr]$main.Current.NativeWindowHandle
+    foreach ($kind in 0, 1) {
+        $icon = [LayoutDpi]::SendMessage($hwnd, 0x007F, [IntPtr]$kind, [IntPtr]::Zero)
+        if ($icon -eq [IntPtr]::Zero) { throw "WinUI window is missing icon kind $kind" }
+    }
+    Write-Host 'WinUI window has both embedded icon sizes'
     $codec = Require-Control $main 'CodecCombo'
     $devices = Require-Control $main 'DeviceListView'
     foreach ($id in 'ScanButton','ConnectButton','EqualizerButton','SetupButton') {

@@ -263,6 +263,9 @@ public:
     bool set_absolute_volume(uint8_t volume);
 
     /* Get the last absolute volume reported by the device (0-127, 255 = unknown). */
+    unsigned volume_report_sequence() const {
+        return volume_report_sequence_.load(std::memory_order_relaxed);
+    }
     uint8_t get_absolute_volume() const {
         return remote_volume_.load();
     }
@@ -406,6 +409,8 @@ private:
     std::atomic<bool> a760_power_started_{false};
     std::atomic<bool> init_result_{false};
     std::atomic<bool> connect_result_{false};
+    std::atomic<const char *> last_avdtp_success_{"none"};
+    std::atomic<uint16_t> local_disconnect_cid_{0};
     std::atomic<uint8_t> signaling_failure_{0};
     std::atomic<const char *> preflight_failure_{nullptr};
     uint8_t a2dp_source_sdp_record_[SSC_A2DP_SOURCE_RECORD_SIZE]{};
@@ -509,6 +514,12 @@ private:
     std::atomic<bool> absolute_volume_rejected_{false};
     uint64_t volume_command_until_ = 0;
     uint64_t volume_steps_until_ = 0;
+    uint64_t volume_register_deadline_ = 0;
+    bool volume_register_on_wire_ = false;
+    uint64_t volume_rearm_at_ = 0;
+    uint8_t last_peer_volume_request_ = 255;
+    std::atomic<unsigned> volume_report_sequence_{0};
+    void request_volume_notification(uint16_t cid, const char *reason);
     int pending_volume_steps_ = 0;
     std::atomic<unsigned> volume_channel_epoch_{0};
     void drive_volume_steps(uint64_t now);
@@ -637,13 +648,13 @@ private:
     uint16_t media_sequence_ = 0;
     bool aac_partial_unit_ = false;
     uint64_t media_last_enqueue_us_ = 0;
-    uint64_t last_ll_send_us_ = 0;
+    uint64_t last_paced_send_us_ = 0;
     uint64_t last_session_acl_completion_us_ = 0;
     acl_flow::Stall acl_stall_;
     std::atomic<uint16_t> stalled_acl_{0xffff}, retiring_acl_{0xffff};
     std::atomic<uint64_t> media_queue_full_{0};
     uint32_t controller_acl_buffers_ = 0;
-    uint32_t ll_last_packet_samples_ = 0;
+    uint32_t last_paced_samples_ = 0;
     unsigned link_mode_ = 0;
     std::atomic<int32_t> media_acl_free_{-1};
     std::atomic<uint64_t> lost_media_samples_{0};

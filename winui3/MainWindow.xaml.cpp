@@ -5,6 +5,7 @@
 #include "aptx_encoder.h"
 #include "ldac_encoder.h"
 #include "MainWindow.xaml.h"
+#include "../app/resources/resource.h"
 #include "eq_diagnostics.h"
 #include "eq_presets.h"
 #if __has_include("MainWindow.g.cpp")
@@ -1002,7 +1003,10 @@ namespace winrt::A2DPWBWinUI::implementation
         data.uID = 1;
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_APP + 42;
-        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        const auto dpi = GetDpiForWindow(trayHwnd_);
+        const auto pixels = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        data.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON),
+                                                  IMAGE_ICON, pixels, pixels, LR_SHARED));
         std::wstring tooltip = L"SSCOnWindows";
         if (trayState_ == A2dpService::State::Streaming)
             tooltip = AToW(settings_.last_device_name + " | " + trayFormat_).c_str();
@@ -1220,10 +1224,17 @@ namespace winrt::A2DPWBWinUI::implementation
                 std::transform(address.begin(), address.end(), address.begin(),
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
             autoConnect_.observe(*observed, now);
+            diagnostic::event(diagnostic::Severity::Debug, "ui", "standby_observation",
+                              "registered_candidates=" + std::to_string(devices.size()) +
+                              " observed=" + std::to_string(observed->size()) +
+                              " mode=" + std::to_string(settings_.auto_connect_mode));
         }
         if (incoming.empty() && service_->standby_outbound_blocked()) return;
         const auto* next = autoConnect_.next(devices, mode, settings_.last_device_mac, incoming, now);
         if (!next) return;
+        diagnostic::event(diagnostic::Severity::Info, "ui", "auto_connect_candidate",
+                          "peer=" + next->address + (next->address == incoming ? " source=incoming" : " source=observed") +
+                          " selected=" + (hasSelectedDevice_ ? selectedDevice_.addr_str : std::string("none")));
         LoadDeviceAudio(next->address, true);
         if (StartStream(next->address, next->name, next->address == incoming
             ? UiText("Registered device requested connection", "등록 장치의 연결 요청")

@@ -229,6 +229,7 @@ static std::atomic<uint32_t> playback_percent{100};
 static std::atomic<int> ldac_quality_request{0};
 static std::atomic<uint64_t> equalizer_values{0};
 static std::atomic<uint64_t> eq_clips{0};
+static std::atomic<unsigned> windows_volume_changes{0};
 static std::atomic<float> eq_limiter_gain{1.f};
 
 static constexpr size_t probe_frame_limit = 128;
@@ -324,6 +325,8 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     uint64_t previous_pcm_frames = 0, previous_pcm_drops = 0, previous_waits = 0, previous_retries = 0;
     float current_gain = audio_timing::playback_gain(playback_percent.load(std::memory_order_relaxed));
     uint32_t logged_volume = UINT32_MAX;
+    unsigned logged_windows_volume = windows_volume_changes.load(std::memory_order_relaxed);
+    uint64_t last_volume_peak_at = 0;
     int ldac_quality = -1;
     int ldac_applied_request = -1;
     uint64_t ldac_last_acl_waits = 0;
@@ -332,6 +335,7 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
     uint64_t ldac_previous_failures = 0;
     StreamAudioProbe probe;
     auto *const session_transport = g_ctx.transport.load();
+    unsigned logged_peer_volume = session_transport ? session_transport->volume_report_sequence() : 0;
     if (capture_ssc_probe) {
         probe.capture.reserve(2 * 1024 * 1024);
         probe.pre.reserve(probe_frame_limit * 864 * 8);
@@ -663,7 +667,12 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                     eq_clips.store(equalizer.clipped_samples(), std::memory_order_relaxed);
                     eq_limiter_gain.store(static_cast<float>(equalizer.limiter_gain()), std::memory_order_relaxed);
 
-                    if (measure_volume) {
+                    const auto peer_volume = transport->volume_report_sequence();
+                    const auto windows_volume = windows_volume_changes.load(std::memory_order_relaxed);
+                    const auto peak_now = GetTickCount64();
+                    const bool measure_peer = peer_volume != logged_peer_volume && peak_now - last_volume_peak_at >= 250;
+                    const bool measure_windows = windows_volume != logged_windows_volume && peak_now - last_volume_peak_at >= 250;
+                    if (measure_volume || measure_peer || measure_windows) {
                         const auto peak = [&](auto *samples, double full_scale) {
                             double value = 0;
                             for (uint32_t i = 0; i < pcm_frames_per_encode * use_channels; ++i)
@@ -674,11 +683,18 @@ static DWORD WINAPI encode_thread_func(LPVOID) {
                                                          : peak(reinterpret_cast<const int16_t *>(frame), 32767.);
                         char gain_trace[250];
                         snprintf(gain_trace, sizeof(gain_trace),
-                                 "Playback volume source=software pct=%u gain=%.6f RMS %.8f -> %.8f peak=%.6f DSP_clips=%llu",
-                                 volume, target_gain, before_rms, frame_rms(), pcm_peak,
+                                 "Volume PCM peak: software=%d AVRCP=%d Windows=%d playback_pct=%u gain=%.6f peak=%.6f DSP_clips_delta=%llu",
+                                 measure_volume, measure_peer, measure_windows, volume, current_gain, pcm_peak,
                                  static_cast<unsigned long long>(equalizer.clipped_samples() - clips_before));
                         transport->log_audio_diagnostic(gain_trace);
-                        logged_volume = volume;
+                        if (measure_volume) {
+                            transport->log_audio_diagnostic("Playback gain RMS " + std::to_string(before_rms) +
+                                                            " -> " + std::to_string(frame_rms()));
+                            logged_volume = volume;
+                        }
+                        if (measure_peer) logged_peer_volume = peer_volume;
+                        if (measure_windows) logged_windows_volume = windows_volume;
+                        last_volume_peak_at = peak_now;
                     }
 
                     if (probe_frame) probe.post.insert(probe.post.end(), frame, frame + bytes_per_encode);
@@ -2253,9 +2269,19 @@ void A2dpService::streaming_thread_func_inner() {
 
     /* Main loop: keep streaming, auto-reconnect on disconnect */
     uint64_t last_discontinuities = 0;
+    int last_endpoint_volume = wasapi_capture.endpoint_volume_permille();
     try {
         while (!stop_requested_.load()) {
             Sleep(200);
+            const int endpoint_volume = wasapi_capture.endpoint_volume_permille();
+            if (endpoint_volume >= 0 && endpoint_volume != last_endpoint_volume) {
+                if (last_endpoint_volume >= 0) {
+                    transport->log_audio_diagnostic("Windows endpoint volume: previous_permille=" +
+                                                    std::to_string(last_endpoint_volume) + " current_permille=" + std::to_string(endpoint_volume));
+                    windows_volume_changes.fetch_add(1, std::memory_order_relaxed);
+                }
+                last_endpoint_volume = endpoint_volume;
+            }
             const auto discontinuities = wasapi_capture.discontinuities();
             if (discontinuities != last_discontinuities) {
                 transport->log_audio_diagnostic("WASAPI discontinuities: " + std::to_string(discontinuities));

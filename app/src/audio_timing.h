@@ -136,6 +136,19 @@ inline uint64_t ll_min_spacing_us(uint32_t samples, uint32_t rate) {
     return static_cast<uint64_t>(samples) * 750000 / rate;
 }
 
+// VVT-1 can return several controller credits together. Bound the
+// catch-up burst without changing the regular RTP cadence or queue deadline.
+inline uint64_t vvt_ldac_deadline(uint64_t due_us, uint64_t last_send_us,
+                                  uint32_t last_samples, uint32_t rate) {
+    return last_send_us && rate
+               ? std::max(due_us, last_send_us + ll_min_spacing_us(last_samples, rate))
+               : due_us;
+}
+
+constexpr bool media_allows_volume_control(bool streaming, bool queued_media, int acl_credits) {
+    return !streaming || !queued_media || acl_credits > 1;
+}
+
 inline bool media_packet_expired(uint64_t now_us, uint64_t enqueued_us, uint32_t buffer_ms) {
     return now_us - enqueued_us > (buffer_ms + 80ULL) * 1000;
 }

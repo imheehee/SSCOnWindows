@@ -222,3 +222,19 @@ TEST_CASE("Raw aptX LL converges after a stalled link without back-to-back packe
         }
     }
 }
+
+
+TEST_CASE("VVT-1 keeps regular LDAC cadence and spaces catch-up packets") {
+    CHECK(audio_timing::vvt_ldac_deadline(10000, 0, 256, 48000) == 10000);
+    CHECK(audio_timing::vvt_ldac_deadline(15333, 10000, 256, 48000) == 15333);
+    CHECK(audio_timing::vvt_ldac_deadline(11000, 10000, 256, 48000) == 14000);
+    CHECK(audio_timing::vvt_ldac_deadline(11000, 10000, 0, 0) == 11000);
+}
+
+TEST_CASE("Volume control gives the last ACL credit to queued audio") {
+    CHECK_FALSE(audio_timing::media_allows_volume_control(true, true, 0));
+    CHECK_FALSE(audio_timing::media_allows_volume_control(true, true, 1));
+    CHECK(audio_timing::media_allows_volume_control(true, true, 2));
+    CHECK(audio_timing::media_allows_volume_control(true, false, 0));
+    CHECK(audio_timing::media_allows_volume_control(false, true, 0));
+}

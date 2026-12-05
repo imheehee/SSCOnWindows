@@ -270,8 +270,18 @@ jobs:
           $setup = Resolve-Path dist/SSCOnWindows-Setup-x64.exe
           $originalAppData = $env:APPDATA
           try {
-            $process = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`" /TASKS= /LANG=english" -Wait -PassThru
+            $process = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`" /TASKS=startmenu,desktopicon /LANG=english" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
+            $expectedTarget = Join-Path $install 'winui\SSCOnWindows.exe'
+            $shell = New-Object -ComObject WScript.Shell
+            $start = Join-Path ([Environment]::GetFolderPath('Programs')) 'SSCOnWindows\SSCOnWindows.lnk'
+            $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'SSCOnWindows.lnk'
+            foreach ($shortcut in $start, $desktop) {
+              if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne $expectedTarget) {
+                throw "Setup shortcut did not point to the WinUI executable: $shortcut"
+              }
+            }
+            Write-Host 'Start menu and desktop shortcuts point to the executable with the embedded icon'
             $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC installed profile'
             New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
             $installedExe = Get-FileHash (Join-Path $install 'winui/SSCOnWindows.exe')
@@ -321,6 +331,11 @@ jobs:
         with:
           name: SSCOnWindows-EQ-screenshot
           path: dist/SSCOnWindows-EQ*.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSCOnWindows-icon
+          path: app/resources/app.ico
 
       - uses: actions/upload-artifact@v4
         with:

@@ -38,6 +38,7 @@ WasapiCapture::~WasapiCapture() {
         audio_client_->Release();
         audio_client_ = nullptr;
     }
+    if (endpoint_volume_) endpoint_volume_->Release();
     if (device_) {
         device_->Release();
         device_ = nullptr;
@@ -61,6 +62,13 @@ std::wstring WasapiCapture::endpoint_id() const {
     if (!device_ || FAILED(device_->GetId(&id)) || !id) return {};
     const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(id, CoTaskMemFree);
     return owned.get();
+}
+
+int WasapiCapture::endpoint_volume_permille() const {
+    float scalar = 0;
+    if (!endpoint_volume_ || FAILED(endpoint_volume_->GetMasterVolumeLevelScalar(&scalar)) ||
+        !(scalar >= 0 && scalar <= 1)) return -1;
+    return static_cast<int>(scalar * 1000.f + 0.5f);
 }
 
 bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_id, bool exact_sample_rate) {
@@ -230,6 +238,8 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
         return false;
     }
 
+    device_->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
+                      reinterpret_cast<void **>(&endpoint_volume_));
     fprintf(stderr, "WasapiCapture: Initialized successfully\n");
     return true;
 }

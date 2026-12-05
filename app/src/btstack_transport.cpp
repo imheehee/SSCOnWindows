@@ -49,6 +49,8 @@ extern "C" {
 #include "hci_dump_windows_stdout.h"
 #include "hci_dump_windows_fs.h"
 #include "btstack_chipset_realtek.h"
+void ssc_avrcp_set_volume_rearm(int (*rearm)(uint16_t));
+void ssc_avrcp_set_volume_trace(void (*trace)(uint16_t, const char *, uint8_t));
 void ssc_a2dp_set_legacy_probe(uint16_t cid);
 void ssc_a2dp_discover_incoming_now(uint16_t cid);
 void ssc_hci_set_acl_accept_ready(int (*ready)(void));
@@ -527,6 +529,25 @@ unsigned long __stdcall BtStackTransport::btstack_thread_proc(void *param) {
     avrcp_register_packet_handler(&packet_handler_trampoline);
     avrcp_controller_init();
     avrcp_controller_register_packet_handler(&packet_handler_trampoline);
+    ssc_avrcp_set_volume_rearm([](uint16_t cid) -> int {
+        auto *self = instance_;
+        if (!self || cid != self->avrcp_cid_.load() || !self->streaming_.load() ||
+            !self->requested_vvt_profile_ || self->selected_codec_ != AudioCodec::LDAC) return 1;
+        self->volume_rearm_at_ = GetTickCount64() + 150;
+        return 0;
+    });
+    ssc_avrcp_set_volume_trace([](uint16_t cid, const char *event, uint8_t value) {
+        auto *self = instance_;
+        if (!self || self->avrcp_cid_.load() != cid) return;
+        self->log_negotiation("AVRCP controller wire: CID=%u event=%s value=0x%02X\n", cid, event, value);
+        if (strcmp(event, "register-tx-status") == 0 && value == ERROR_CODE_SUCCESS) {
+            self->volume_register_deadline_ = GetTickCount64() + 2000;
+            self->volume_register_on_wire_ = true;
+        } else if (strcmp(event, "register-rx-interim") == 0 ||
+                   (strcmp(event, "capability-volume-changed") == 0 && !value)) {
+            self->volume_register_deadline_ = 0;
+        }
+    });
     avrcp_target_init();
     avrcp_target_register_packet_handler(&packet_handler_trampoline);
 
@@ -616,9 +637,13 @@ void BtStackTransport::register_codec_endpoints() {
 
     ssc_avdtp_set_config_observer([](uint16_t cid, const uint8_t *packet, uint16_t length) {
         auto *self = instance_;
-        if (!self || cid != self->a2dp_cid_.load() || !diagnostic::tracing() || !length) return;
+        if (!self || cid != self->a2dp_cid_.load() || !length) return;
         const auto label = packet[0] >> 4;
-        if (((packet[0] >> 2) & 3) <= 1) self->configuration_sent_at_[label] = GetTickCount64();
+        if (((packet[0] >> 2) & 3) <= 1) {
+            self->configuration_sent_at_[label] = GetTickCount64();
+            self->log_negotiation("AVDTP exchange TX SetConfiguration CID=%u transaction=%u\n", cid, label);
+        }
+        if (!diagnostic::tracing()) return;
         for (unsigned offset = 0; offset < length; offset += 32) {
             char bytes[32 * 3 + 1]{};
             for (unsigned i = 0; i < std::min<unsigned>(32, length - offset); ++i)
@@ -629,12 +654,16 @@ void BtStackTransport::register_codec_endpoints() {
     ssc_avdtp_set_response_observer([](uint16_t cid, uint8_t signal, uint8_t transaction, uint8_t type,
                                        const uint8_t *packet, uint16_t length) {
         auto *self = instance_;
-        if (!self || cid != self->a2dp_cid_.load() || !diagnostic::tracing() || transaction > 15 || type > 3) return;
+        if (!self || cid != self->a2dp_cid_.load() || transaction > 15 || type > 3) return;
         constexpr const char *types[]{"command", "general-reject", "accept", "reject"};
         const auto sent = signal == AVDTP_SI_SET_CONFIGURATION ? self->configuration_sent_at_[transaction] : 0;
-        self->log_negotiation("AVDTP response CID=%u signal=0x%02X transaction=%u type=%s bytes=%u request_elapsed_ms=%lld\n",
+        if (type == 2 && signal == AVDTP_SI_SET_CONFIGURATION) self->last_avdtp_success_.store("SetConfiguration accepted");
+        if (type == 2 && signal == AVDTP_SI_OPEN) self->last_avdtp_success_.store("Open accepted");
+        if (type == 2 && signal == AVDTP_SI_START) self->last_avdtp_success_.store("Start accepted");
+        self->log_negotiation("AVDTP exchange RX CID=%u signal=0x%02X transaction=%u type=%s bytes=%u request_elapsed_ms=%lld\n",
                               cid, signal, transaction, types[type], length,
                               sent ? static_cast<long long>(GetTickCount64() - sent) : -1LL);
+        if (!diagnostic::tracing()) return;
         for (unsigned offset = 0; offset < length; offset += 32) {
             char data[32 * 3 + 1]{};
             for (unsigned i = 0; i < std::min<unsigned>(32, length - offset); ++i)
@@ -1170,6 +1199,7 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
         outgoing_pending_ = true;
         automatic_page_ = automatic;
         requested_vvt_profile_ = authenticate_first;
+        last_avdtp_success_.store("none");
         connection_tick_ = GetTickCount64();
         adaptive_reprobe_ = adaptive_reprobe;
         prefer_local_signaling_ = prefer_local_signaling;
@@ -1226,8 +1256,8 @@ bool BtStackTransport::connect_a2dp(const uint8_t remote_addr[6], bool authentic
             preflight_failure_.store(stage == SecurityStage::WaitSecurity ? "GAP authentication/encryption timeout" : "HCI ACL timeout");
             signaling_failure_.store(ERROR_CODE_CONNECTION_TIMEOUT);
         }
-        log_negotiation("Connection timed out or cancelled: security-first=%d phase=%u elapsed=%llu ms\n",
-                        authenticate_first, static_cast<unsigned>(stage),
+        log_negotiation("Connection timed out or cancelled: security-first=%d phase=%u last_success=%s elapsed=%llu ms\n",
+                        authenticate_first, static_cast<unsigned>(stage), last_avdtp_success_.load(),
                         static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
         disconnect();
         return false;
@@ -1684,8 +1714,8 @@ bool BtStackTransport::configure_codec(AudioCodec codec, uint32_t sample_rate, u
     if (!wait_for_event(stream_event_, STREAM_TIMEOUT_MS)) {
         auto pending = CodecResult::Pending;
         codec_result_.compare_exchange_strong(pending, CodecResult::TimedOut);
-        log_negotiation("BTstack: Stream configuration wait ended: CID=%u outcome=%u timeout=%u ms\n",
-                        cid, static_cast<unsigned>(codec_result()), STREAM_TIMEOUT_MS);
+        log_negotiation("BTstack: Stream configuration wait ended: CID=%u outcome=%u timeout=%u ms last_success=%s\n",
+                        cid, static_cast<unsigned>(codec_result()), STREAM_TIMEOUT_MS, last_avdtp_success_.load());
         return false;
     }
 
@@ -1711,8 +1741,10 @@ bool BtStackTransport::disconnect(uint16_t expected_cid) {
     req.config_a2dp_cid = cid;
     req.reg.callback = [](void *ctx) {
         auto *r = static_cast<RunLoopRequest *>(ctx);
-        if (instance_->a2dp_cid_.load() == r->config_a2dp_cid)
+        if (instance_->a2dp_cid_.load() == r->config_a2dp_cid) {
+            instance_->local_disconnect_cid_.store(r->config_a2dp_cid);
             a2dp_source_disconnect(r->config_a2dp_cid);
+        }
         SetEvent(r->done_event);
     };
     req.reg.context = &req;
@@ -1904,8 +1936,8 @@ void BtStackTransport::reset_media_playout() {
     media_queue_count_.store(0);
     media_queue_head_ = media_queue_tail_ = 0;
     media_last_enqueue_us_ = 0;
-    last_ll_send_us_ = 0;
-    ll_last_packet_samples_ = 0;
+    last_paced_send_us_ = 0;
+    last_paced_samples_ = 0;
     last_session_acl_completion_us_ = 0;
     acl_stall_ = {};
     stalled_acl_.store(HCI_CON_HANDLE_INVALID);
@@ -2003,8 +2035,10 @@ void BtStackTransport::request_media_when_due() {
     }
     const auto now = media_now_us();
     auto due = media_clock_.due(timestamp, sample_rate_, enqueued, now, target_media_buffer(), new_segment);
-    if (selected_codec_ == AudioCodec::AptxLl && last_ll_send_us_)
-        due = std::max(due, last_ll_send_us_ + audio_timing::ll_min_spacing_us(ll_last_packet_samples_, sample_rate_));
+    if (selected_codec_ == AudioCodec::AptxLl && last_paced_send_us_)
+        due = std::max(due, last_paced_send_us_ + audio_timing::ll_min_spacing_us(last_paced_samples_, sample_rate_));
+    else if (selected_codec_ == AudioCodec::LDAC && requested_vvt_profile_)
+        due = audio_timing::vvt_ldac_deadline(due, last_paced_send_us_, last_paced_samples_, sample_rate_);
     playout_stalls_.store(media_clock_.stalls());
     applied_playout_ms_.store(media_clock_.applied_buffer(), std::memory_order_relaxed);
     if (due > now) {
@@ -2749,6 +2783,8 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                 remote_name_retry_at_ = 0;
             }
             configuration_sent_at_.fill(0);
+            last_avdtp_success_.store("signaling");
+            local_disconnect_cid_.store(0);
             receiver_initiated_.store(!local_initiator);
             session_acl_handle_.store(a2dp_subevent_signaling_connection_established_get_con_handle(packet));
             link_mode_ = 0;
@@ -2911,6 +2947,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         static_cast<unsigned long long>(caps.media_codec_seps));
         log_negotiation("aptX Adaptive discovery: advertised=%d compatible_SEPs=%zu occupied=%d local_encoder=%d incomplete=%d\n",
                         caps.adaptive_advertised, caps.adaptive_seps.size(), caps.adaptive_busy, adaptive_seid_ != 0, caps.discovery_incomplete);
+        last_avdtp_success_.store("capability discovery");
         /* All SEP capabilities have been discovered */
         fprintf(stderr, "BTstack: Capability discovery complete (SBC=%d, AAC=%d, SSC=%d)\n",
                 remote_caps_.sbc, remote_caps_.aac, remote_caps_.ssc);
@@ -3017,6 +3054,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
         } else {
             if (a2dp_subevent_stream_established_get_local_seid(packet) != local_seid_ ||
                 a2dp_subevent_stream_established_get_remote_seid(packet) != remote_seid_) break;
+            last_avdtp_success_.store("media channel open");
             /* Cache media MTU on the BTstack thread (safe to call here) */
             int max = a2dp_max_media_payload_size(a2dp_cid_, local_seid_);
             media_mtu_ = (max > 0) ? (uint16_t)max : 0;
@@ -3038,6 +3076,7 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                                                      a2dp_subevent_stream_started_get_a2dp_cid(packet), a2dp_subevent_stream_started_get_local_seid(packet))) break;
         if (streaming_.exchange(true)) break;
         reset_media_playout();
+        last_avdtp_success_.store("Start accepted");
         log_negotiation("AVDTP START accepted: elapsed=%llu ms\n",
                         static_cast<unsigned long long>(GetTickCount64() - connection_tick_.load()));
         if (link_mode_ == 2 && (selected_codec_ == AudioCodec::LDAC || selected_codec_ == AudioCodec::AptxLl))
@@ -3119,9 +3158,10 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
                         diag_tx_err++;
                     } else {
                         if (!raw) ++media_sequence_;
-                        if (selected_codec_ == AudioCodec::AptxLl) {
-                            last_ll_send_us_ = media_now_us();
-                            ll_last_packet_samples_ = pkt.samples;
+                        if (selected_codec_ == AudioCodec::AptxLl ||
+                            (selected_codec_ == AudioCodec::LDAC && requested_vvt_profile_)) {
+                            last_paced_send_us_ = media_now_us();
+                            last_paced_samples_ = pkt.samples;
                         }
                         aac_partial_unit_ = selected_codec_ == AudioCodec::AAC && !pkt.marker;
                         drop_head = true;
@@ -3227,7 +3267,11 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
             close_buds();
             headset_control_.store(0);
         }
-        log_negotiation("AVDTP signaling released: tick=%llu\n", static_cast<unsigned long long>(GetTickCount64()));
+        const auto released_cid = a2dp_subevent_signaling_connection_released_get_a2dp_cid(packet);
+        const auto locally_requested = local_disconnect_cid_.exchange(0) == released_cid;
+        log_negotiation("AVDTP signaling released: CID=%u origin=%s last_success=%s HCI_reason=0x%02X\n",
+                        released_cid, locally_requested ? "local-request" : "unattributed",
+                        last_avdtp_success_.load(), disconnect_reason_.load());
         streaming_.store(false);
         media_queue_count_.store(0);
         if (avrcp_cid_) {
@@ -3266,8 +3310,18 @@ void BtStackTransport::handle_a2dp_event(uint8_t *packet, uint16_t size) {
     }
 }
 
+void BtStackTransport::request_volume_notification(uint16_t cid, const char *reason) {
+    volume_register_on_wire_ = false;
+    volume_register_deadline_ = GetTickCount64() + 2000;
+    const auto result = avrcp_controller_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
+    if (result != ERROR_CODE_SUCCESS) volume_register_deadline_ = 0;
+    log_negotiation("AVRCP volume register: CID=%u source=%s dispatch_status=0x%02X\n", cid, reason, result);
+    // Leave a rejected dispatch visible in diagnostics. Do not start polling
+    // a peer that stopped answering notifications.
+}
+
 void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
-    (void)size;
+    if (size < 3) return;
     uint8_t subevent = packet[2];
 
     switch (subevent) {
@@ -3291,8 +3345,9 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         pending_volume_steps_ = 0;
         volume_command_until_ = 0;
         remote_volume_.store(255);
-        const auto result = avrcp_controller_enable_notification(cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
-        log_negotiation("AVRCP volume register: CID=%u status=0x%02X\n", cid, result);
+        last_peer_volume_request_ = 255;
+        volume_rearm_at_ = 0;
+        request_volume_notification(cid, "initial subscription");
         break;
     }
 
@@ -3301,29 +3356,40 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         fprintf(stderr, "BTstack: AVRCP disconnected (cid=0x%04x)\n",
                 avrcp_subevent_connection_released_get_avrcp_cid(packet));
         avrcp_cid_ = 0;
+        volume_register_deadline_ = 0;
+        volume_rearm_at_ = 0;
         remote_volume_.store(255);
         break;
 
     case AVRCP_SUBEVENT_NOTIFICATION_STATE:
         if (size >= 8 && avrcp_subevent_notification_state_get_avrcp_cid(packet) == avrcp_cid_.load() &&
-            avrcp_subevent_notification_state_get_event_id(packet) == AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED)
+            avrcp_subevent_notification_state_get_event_id(packet) == AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED) {
+            volume_register_deadline_ = 0;
             log_negotiation("AVRCP volume register response: status=0x%02X enabled=%u\n",
                             avrcp_subevent_notification_state_get_status(packet),
                             avrcp_subevent_notification_state_get_enabled(packet));
+        }
         break;
 
     case AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED: {
         if (size < 7 || !avrcp_cid_ || avrcp_subevent_notification_volume_changed_get_avrcp_cid(packet) != avrcp_cid_) break;
         const auto code = avrcp_subevent_notification_volume_changed_get_command_type(packet);
         const auto volume = avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
-        log_negotiation("AVRCP volume notification: response=0x%02X previous=%u raw=%u\n",
-                        code, remote_volume_.load(), volume);
-        // The target-role callback also emits this event for an incoming
-        // command. Only controller-role replies describe the headset volume.
-        if ((code == AVRCP_CTYPE_RESPONSE_INTERIM || code == AVRCP_CTYPE_RESPONSE_CHANGED_STABLE) && volume <= 127) {
-            if (remote_volume_.exchange(volume) != volume && volume_changed_cb_) volume_changed_cb_(volume);
+        if (code == AVRCP_CTYPE_NOTIFY && volume <= 127) {
+            log_negotiation("AVRCP RX peer SetAbsoluteVolume: old_request=%u requested=%u reply=handled-by-target local_gain=unchanged\n",
+                            last_peer_volume_request_, volume);
+            last_peer_volume_request_ = volume;
+            volume_report_sequence_.fetch_add(1, std::memory_order_relaxed);
+        } else if ((code == AVRCP_CTYPE_RESPONSE_INTERIM || code == AVRCP_CTYPE_RESPONSE_CHANGED_STABLE) && volume <= 127) {
+            volume_register_deadline_ = 0;
+            const auto previous = remote_volume_.exchange(volume);
+            log_negotiation("AVRCP RX device volume report: type=0x%02X previous=%u current=%u local_gain=unchanged\n",
+                            code, previous, volume);
+            if (previous != volume) {
+                volume_report_sequence_.fetch_add(1, std::memory_order_relaxed);
+                if (volume_changed_cb_) volume_changed_cb_(volume);
+            }
         }
-        // BTstack automatically re-registers after CHANGED.
         break;
     }
 
@@ -3332,15 +3398,31 @@ void BtStackTransport::handle_avrcp_event(uint8_t *packet, uint16_t size) {
         const auto code = avrcp_subevent_set_absolute_volume_response_get_command_type(packet);
         const auto volume = avrcp_subevent_set_absolute_volume_response_get_absolute_volume(packet);
         volume_command_until_ = 0;
-        log_negotiation("AVRCP volume absolute response: response=0x%02X raw=%u\n", code, volume);
+        log_negotiation("AVRCP volume absolute response: response=0x%02X previous=%u raw=%u\n",
+                        code, remote_volume_.load(), volume);
         if (code == AVRCP_CTYPE_RESPONSE_ACCEPTED && volume <= 127) {
-            if (remote_volume_.exchange(volume) != volume && volume_changed_cb_) volume_changed_cb_(volume);
+            const auto previous = remote_volume_.exchange(volume);
+            if (previous != volume) {
+                volume_report_sequence_.fetch_add(1, std::memory_order_relaxed);
+                if (volume_changed_cb_) volume_changed_cb_(volume);
+            }
         } else if (code == AVRCP_CTYPE_RESPONSE_NOT_IMPLEMENTED || code == AVRCP_CTYPE_RESPONSE_REJECTED) {
             absolute_volume_rejected_.store(true);
         }
         break;
     }
 
+    case AVRCP_SUBEVENT_OPERATION: {
+        if (size < 8 || avrcp_subevent_operation_get_avrcp_cid(packet) != avrcp_cid_.load()) break;
+        const auto operation = avrcp_subevent_operation_get_operation_id(packet);
+        if (operation == AVRCP_OPERATION_ID_VOLUME_UP || operation == AVRCP_OPERATION_ID_VOLUME_DOWN) {
+            log_negotiation("AVRCP RX peer volume key: op=0x%02X pressed=%u local_gain=unchanged\n",
+                            operation, avrcp_subevent_operation_get_button_pressed(packet));
+            if (avrcp_subevent_operation_get_button_pressed(packet))
+                volume_report_sequence_.fetch_add(1, std::memory_order_relaxed);
+        }
+        break;
+    }
     case AVRCP_SUBEVENT_OPERATION_COMPLETE: {
         if (avrcp_subevent_operation_complete_get_avrcp_cid(packet) != avrcp_cid_.load()) break;
         const auto operation = avrcp_subevent_operation_complete_get_operation_id(packet);
@@ -3399,8 +3481,9 @@ void BtStackTransport::drive_volume_steps(uint64_t now) {
     }
     if (volume_command_until_) return;
     // Prefer audio on a busy link. AVRCP and A2DP share this ACL.
-    if (streaming_.load() && media_queue_count_.load() &&
-        hci_number_free_acl_slots_for_handle(session_acl_handle_.load()) <= 1) return;
+    const auto handle = session_acl_handle_.load();
+    const int credits = handle == HCI_CON_HANDLE_INVALID ? 0 : hci_number_free_acl_slots_for_handle(handle);
+    if (!audio_timing::media_allows_volume_control(streaming_.load(), media_queue_count_.load() != 0, credits)) return;
 
     const auto cid = avrcp_cid_.load();
     const auto current = remote_volume_.load();
@@ -3468,6 +3551,8 @@ void BtStackTransport::log_negotiation_at(const char *function, const char *form
     const std::string_view message(line + prefix);
     const bool key_event = message.find("AVRCP") == 0 || message.find("ACL credit") == 0 ||
                            message.find("ACL returned") == 0 || message.find("ACL stall") == 0 ||
+                           message.find("Windows endpoint volume") == 0 || message.find("Volume PCM peak") == 0 ||
+                           message.find("AVDTP exchange") == 0 || message.find("AVDTP signaling released") == 0 ||
                            message.find("AVDTP reject") == 0 || message.find("AVDTP command ended") == 0 ||
                            message.find("Remote Name") == 0 || message.find("BTstack: Stream configuration wait ended") == 0 ||
                            message.find("HCI hardware error") == 0;
@@ -3625,7 +3710,21 @@ void BtStackTransport::buds_tick(btstack_timer_source *timer) {
         self.volume_command_until_ = 0;
         self.log_negotiation("AVRCP volume command timed out CID=%u\n", self.avrcp_cid_.load());
     }
-    self.drive_volume_steps(GetTickCount64());
+    const auto now = GetTickCount64();
+    if (self.avrcp_cid_ && self.volume_register_deadline_ && now >= self.volume_register_deadline_) {
+        self.volume_register_deadline_ = 0;
+        self.log_negotiation("AVRCP volume register timeout: CID=%u stage=%s\n", self.avrcp_cid_.load(),
+                             self.volume_register_on_wire_ ? "register sent, no response" : "no register TX observed");
+    }
+    self.drive_volume_steps(now);
+    if (self.avrcp_cid_ && self.volume_rearm_at_ && now >= self.volume_rearm_at_ && !self.volume_command_until_) {
+        const auto handle = self.session_acl_handle_.load();
+        const int credits = handle == HCI_CON_HANDLE_INVALID ? 0 : hci_number_free_acl_slots_for_handle(handle);
+        if (audio_timing::media_allows_volume_control(self.streaming_.load(), self.media_queue_count_.load() != 0, credits)) {
+            self.volume_rearm_at_ = 0;
+            self.request_volume_notification(self.avrcp_cid_.load(), "media-paced rearm");
+        }
+    }
     self.sample_media_link();
     const auto media_wait = GetTickCount64() - self.media_can_send_requested_at_;
     if (self.streaming_.load() && self.media_queue_count_.load() && self.media_can_send_pending_ &&
