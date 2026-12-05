@@ -71,6 +71,7 @@
   "error.codec_configure": "Failed to configure codec stream",
   "error.encoder_init": "Failed to initialize encoder",
   "error.stream_start": "Failed to start A2DP stream",
+  "error.speaker_mute": "Could not mute the Windows output endpoint; capture was not started.",
   "error.audio_capture_start": "Failed to start audio capture",
   "error.reconnect_failed": "Failed to reconnect",
   "error.btstack_init": "Failed to initialize BTstack. Check WinUSB adapter.",

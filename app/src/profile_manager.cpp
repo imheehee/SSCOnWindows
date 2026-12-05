@@ -26,20 +26,20 @@ void ProfileManager::load() {
 
         for (auto &item : j["profiles"]) {
             ConnectionProfile p;
-            p.name           = item.value("name", "");
+            p.name = item.value("name", "");
             p.device_address = item.value("device_address", "");
-            p.device_name    = item.value("device_name", "");
-            p.codec          = item.value("codec", "ssc");
-            p.quality        = item.value("quality", "hq");
-            p.bitrate_kbps   = item.value("bitrate_kbps", 0u);
-            p.sample_rate    = item.value("sample_rate", 0u);
-            p.bit_depth      = item.value("bit_depth", 0u);
-            p.capture_mode     = item.value("capture_mode", std::string("loopback"));
-            p.audio_device_id  = item.value("audio_device_id", std::string());
+            p.device_name = item.value("device_name", "");
+            p.codec = item.value("codec", "ssc");
+            p.quality = item.value("quality", "hq");
+            p.bitrate_kbps = item.value("bitrate_kbps", 0u);
+            p.sample_rate = item.value("sample_rate", 0u);
+            p.bit_depth = item.value("bit_depth", 0u);
+            p.capture_mode = item.value("capture_mode", std::string("loopback"));
+            p.audio_device_id = item.value("audio_device_id", std::string());
             p.audio_device_name = item.value("audio_device_name", std::string());
             p.auto_switch_device = item.value("auto_switch_device", true);
-            p.link_key         = item.value("link_key", std::string());
-            p.link_key_type    = item.value("link_key_type", 0);
+            p.link_key = item.value("link_key", std::string());
+            p.link_key_type = item.value("link_key_type", 0);
             if (!p.name.empty() && !p.device_address.empty()) {
                 profiles_.push_back(std::move(p));
             }
@@ -52,22 +52,20 @@ void ProfileManager::load() {
 void ProfileManager::save() const {
     json arr = json::array();
     for (auto &p : profiles_) {
-        arr.push_back({
-            {"name",           p.name},
-            {"device_address", p.device_address},
-            {"device_name",    p.device_name},
-            {"codec",          p.codec},
-            {"quality",        p.quality},
-            {"bitrate_kbps",   p.bitrate_kbps},
-            {"sample_rate",    p.sample_rate},
-            {"bit_depth",      p.bit_depth},
-            {"capture_mode",     p.capture_mode},
-            {"audio_device_id",  p.audio_device_id},
-            {"audio_device_name", p.audio_device_name},
-            {"auto_switch_device", p.auto_switch_device},
-            {"link_key",         p.link_key},
-            {"link_key_type",    p.link_key_type}
-        });
+        arr.push_back({{"name", p.name},
+                       {"device_address", p.device_address},
+                       {"device_name", p.device_name},
+                       {"codec", p.codec},
+                       {"quality", p.quality},
+                       {"bitrate_kbps", p.bitrate_kbps},
+                       {"sample_rate", p.sample_rate},
+                       {"bit_depth", p.bit_depth},
+                       {"capture_mode", p.capture_mode},
+                       {"audio_device_id", p.audio_device_id},
+                       {"audio_device_name", p.audio_device_name},
+                       {"auto_switch_device", p.auto_switch_device},
+                       {"link_key", p.link_key},
+                       {"link_key_type", p.link_key_type}});
     }
 
     json j;
@@ -114,14 +112,47 @@ int ProfileManager::find_by_name(const std::string &name) const {
 int ProfileManager::codec_to_index(const std::string &codec) {
     if (codec == "aac") return 1;
     if (codec == "sbc") return 2;
-    return 0; /* ssc default; legacy values (auto/ldac/...) fall back to SSC */
+    if (codec == "ldac") return 3;
+    if (codec == "auto") return 4;
+    if (codec == "sbc_xq") return 5;
+    if (codec == "aptx") return 6;
+    if (codec == "aptx_hd") return 7;
+    if (codec == "aptx_ll") return 8;
+    if (codec == "ssc_hifi") return 9;
+    if (codec == "ssc_uhq") return 10;
+    if (codec == "aptx_adaptive") return 11;
+    if (codec == "lhdc_v5") return 13;
+    return 0; /* SSC default for legacy or unknown values */
 }
 
 std::string ProfileManager::index_to_codec(int index) {
     switch (index) {
-    case 1: return "aac";
-    case 2: return "sbc";
-    default: return "ssc";
+    case 1:
+        return "aac";
+    case 2:
+        return "sbc";
+    case 3:
+        return "ldac";
+    case 4:
+        return "auto";
+    case 5:
+        return "sbc_xq";
+    case 6:
+        return "aptx";
+    case 7:
+        return "aptx_hd";
+    case 8:
+        return "aptx_ll";
+    case 9:
+        return "ssc_hifi";
+    case 10:
+        return "ssc_uhq";
+    case 11:
+        return "aptx_adaptive";
+    case 13:
+        return "lhdc_v5";
+    default:
+        return "ssc";
     }
 }
 
@@ -129,14 +160,20 @@ int ProfileManager::quality_to_index(const std::string &quality) {
     if (quality == "hq") return 0;
     if (quality == "sq") return 1;
     if (quality == "mq") return 2;
+    if (quality == "auto") return 3;
     return 0;
 }
 
 std::string ProfileManager::index_to_quality(int index) {
     switch (index) {
-    case 1: return "sq";
-    case 2: return "mq";
-    default: return "hq";
+    case 1:
+        return "sq";
+    case 2:
+        return "mq";
+    case 3:
+        return "auto";
+    default:
+        return "hq";
     }
 }
 
@@ -149,10 +186,14 @@ int ProfileManager::bit_depth_to_index(uint32_t bit_depth) {
 
 uint32_t ProfileManager::index_to_bit_depth(int index) {
     switch (index) {
-    case 1: return 16;
-    case 2: return 24;
-    case 3: return 32;
-    default: return 0; /* auto */
+    case 1:
+        return 16;
+    case 2:
+        return 24;
+    case 3:
+        return 32;
+    default:
+        return 0; /* auto */
     }
 }
 
@@ -163,7 +204,9 @@ int ProfileManager::capture_mode_to_index(const std::string &mode) {
 
 std::string ProfileManager::index_to_capture_mode(int index) {
     switch (index) {
-    case 1: return "virtual";
-    default: return "loopback";
+    case 1:
+        return "virtual";
+    default:
+        return "loopback";
     }
 }

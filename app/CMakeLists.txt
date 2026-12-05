@@ -27,7 +27,7 @@ set(wxBUILD_COMPATIBILITY "3.0" CACHE STRING "" FORCE)
 FetchContent_MakeAvailable(wxWidgets)
 
 # --- Embed language files at configure time (needed by core localization) ---
-file(GLOB LANG_FILES "${CMAKE_CURRENT_SOURCE_DIR}/lang/*.json")
+file(GLOB LANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lang/*.json")
 set(EMBEDDED_LANG_ENTRIES "")
 foreach(LANG_FILE ${LANG_FILES})
     get_filename_component(LANG_CODE ${LANG_FILE} NAME_WE)
@@ -46,14 +46,26 @@ configure_file(
 # ==========================================================================
 add_library(a2dpwb_core STATIC
     src/a2dp_service.cpp
+    src/diagnostics.cpp
+    src/a2dp_source_sdp.c
     src/btstack_transport.cpp
     src/wasapi_capture.cpp
+    src/speaker_mute.cpp
     src/resampler.cpp
     src/a2dp_sbc_encoder.cpp
     src/aac_encoder.cpp
     src/ssc_encoder.cpp
+    src/ldac_encoder.cpp
+    src/aptx_encoder.cpp
+    src/lhdc_encoder.cpp
+    $<TARGET_OBJECTS:lhdcv5_objects>
+    $<TARGET_OBJECTS:ldac_objects>
     src/ssc_daemon_backend.cpp
+    src/ssc_runtime.cpp
     src/bt_device.cpp
+    src/a760_diagnostics.cpp
+    src/a760_firmware.cpp
+    src/a760_payload.cpp
     src/bt_adapter_enum.cpp
     src/audio_device_enum.cpp
     src/btstack_link_key_db_file.c
@@ -66,6 +78,7 @@ add_library(a2dpwb_core STATIC
     src/localization.cpp
 )
 
+target_include_directories(a2dpwb_core PRIVATE ${CMAKE_SOURCE_DIR}/extern/libldac/inc ${CMAKE_SOURCE_DIR}/extern/liblhdcv5/include)
 target_include_directories(a2dpwb_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/extern/json/include
@@ -79,6 +92,8 @@ if(TARGET fdk-aac)
         ${CMAKE_SOURCE_DIR}/extern/fdk-aac/libSYS/include
     )
 endif()
+
+target_link_libraries(a2dpwb_core PUBLIC freeaptx)
 
 # Third-party static libraries
 if(TARGET btstack)
@@ -96,6 +111,9 @@ target_link_libraries(a2dpwb_core PUBLIC
     ole32          # COM (CoInitializeEx, CoCreateInstance)
     uuid           # COM interface UUIDs (__uuidof)
     avrt           # Multimedia scheduling (AvSetMmThreadCharacteristics)
+    bcrypt         # pinned firmware SHA-256
+    crypt32        # DPAPI-protected Bluetooth bonds
+    winhttp        # HTTPS firmware download
     bthprops       # Bluetooth device enumeration (BluetoothFindFirstDevice)
     ws2_32         # Winsock (Bluetooth address types)
     propsys        # Property store (PKEY_Device_FriendlyName)
@@ -104,6 +122,16 @@ target_link_libraries(a2dpwb_core PUBLIC
     shcore         # SetProcessDpiAwareness
     winmm          # timeBeginPeriod/timeEndPeriod (timer resolution)
 )
+
+set(SSC_SOURCE_REVISION "$ENV{SSC_SOURCE_REVISION}")
+if(NOT SSC_SOURCE_REVISION MATCHES "^[a-f0-9]+$")
+    execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                    OUTPUT_VARIABLE SSC_SOURCE_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT SSC_SOURCE_REVISION MATCHES "^[a-f0-9]+$")
+    set(SSC_SOURCE_REVISION "unknown")
+endif()
+target_compile_definitions(a2dpwb_core PRIVATE SSC_SOURCE_REVISION="${SSC_SOURCE_REVISION}")
 
 # Compile definitions
 target_compile_definitions(a2dpwb_core PUBLIC

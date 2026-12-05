@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.15)
+project(freeaptx LANGUAGES C)
+add_library(freeaptx SHARED freeaptx.c)
+target_include_directories(freeaptx PUBLIC .)
+set_target_properties(freeaptx PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

@@ -8,19 +8,19 @@
  */
 
 #include "wasapi_capture.h"
+#include "audio_timing.h"
 #include <cstdio>
+#include <memory>
 #include <cstring>
 #include <avrt.h>
 #include <timeapi.h>
 #include <functiondiscoverykeys_devpkey.h>
-#include <endpointvolume.h>
 
 /* WASAPI CLSID/IID - defined here to avoid linking issues */
 static const CLSID CLSID_MMDeviceEnumerator_ = __uuidof(MMDeviceEnumerator);
 static const IID IID_IMMDeviceEnumerator_ = __uuidof(IMMDeviceEnumerator);
 static const IID IID_IAudioClient_ = __uuidof(IAudioClient);
 static const IID IID_IAudioCaptureClient_ = __uuidof(IAudioCaptureClient);
-static const IID IID_IAudioEndpointVolume_ = __uuidof(IAudioEndpointVolume);
 
 WasapiCapture::WasapiCapture() {
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -30,50 +30,48 @@ WasapiCapture::WasapiCapture() {
 WasapiCapture::~WasapiCapture() {
     stop();
 
-    if (capture_client_) { capture_client_->Release(); capture_client_ = nullptr; }
-    if (audio_client_) { audio_client_->Release(); audio_client_ = nullptr; }
-    if (device_) { device_->Release(); device_ = nullptr; }
-    if (enumerator_) { enumerator_->Release(); enumerator_ = nullptr; }
-    if (buffer_event_) { CloseHandle(buffer_event_); buffer_event_ = nullptr; }
-    if (stop_event_) { CloseHandle(stop_event_); stop_event_ = nullptr; }
+    if (capture_client_) {
+        capture_client_->Release();
+        capture_client_ = nullptr;
+    }
+    if (audio_client_) {
+        audio_client_->Release();
+        audio_client_ = nullptr;
+    }
+    if (endpoint_volume_) endpoint_volume_->Release();
+    if (device_) {
+        device_->Release();
+        device_ = nullptr;
+    }
+    if (enumerator_) {
+        enumerator_->Release();
+        enumerator_ = nullptr;
+    }
+    if (buffer_event_) {
+        CloseHandle(buffer_event_);
+        buffer_event_ = nullptr;
+    }
+    if (stop_event_) {
+        CloseHandle(stop_event_);
+        stop_event_ = nullptr;
+    }
 }
 
-bool WasapiCapture::mute_output(bool mute) {
-    if (!enumerator_) return false;
-
-    /* Get the current default render endpoint (speakers / headphone jack).
-     * Note: loopback capture grabs data pre-volume-mix, so muting the
-     * speaker output via IAudioEndpointVolume does NOT silence the loopback
-     * stream — the headphones keep playing. */
-    IMMDevice *render_dev = nullptr;
-    HRESULT hr = enumerator_->GetDefaultAudioEndpoint(eRender, eConsole, &render_dev);
-    if (FAILED(hr) || !render_dev) {
-        fprintf(stderr, "WasapiCapture: mute_output: no default render endpoint (hr=0x%08lx)\n", hr);
-        return false;
-    }
-
-    IAudioEndpointVolume *vol = nullptr;
-    hr = render_dev->Activate(IID_IAudioEndpointVolume_, CLSCTX_ALL, nullptr,
-                              reinterpret_cast<void **>(&vol));
-    if (FAILED(hr) || !vol) {
-        fprintf(stderr, "WasapiCapture: mute_output: IAudioEndpointVolume activate failed (hr=0x%08lx)\n", hr);
-        render_dev->Release();
-        return false;
-    }
-
-    BOOL bMute = mute ? TRUE : FALSE;
-    hr = vol->SetMute(bMute, nullptr);
-    if (SUCCEEDED(hr))
-        fprintf(stderr, "WasapiCapture: output %s\n", mute ? "MUTED" : "UNMUTED");
-    else
-        fprintf(stderr, "WasapiCapture: SetMute failed (hr=0x%08lx)\n", hr);
-
-    vol->Release();
-    render_dev->Release();
-    return SUCCEEDED(hr);
+std::wstring WasapiCapture::endpoint_id() const {
+    wchar_t *id = nullptr;
+    if (!device_ || FAILED(device_->GetId(&id)) || !id) return {};
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(id, CoTaskMemFree);
+    return owned.get();
 }
 
-bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_id) {
+int WasapiCapture::endpoint_volume_permille() const {
+    float scalar = 0;
+    if (!endpoint_volume_ || FAILED(endpoint_volume_->GetMasterVolumeLevelScalar(&scalar)) ||
+        !(scalar >= 0 && scalar <= 1)) return -1;
+    return static_cast<int>(scalar * 1000.f + 0.5f);
+}
+
+bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_id, bool exact_sample_rate) {
     HRESULT hr;
 
     /* Initialize COM on this thread if not already done */
@@ -86,8 +84,7 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     /* Create device enumerator */
     hr = CoCreateInstance(
         CLSID_MMDeviceEnumerator_, nullptr, CLSCTX_ALL,
-        IID_IMMDeviceEnumerator_, reinterpret_cast<void **>(&enumerator_)
-    );
+        IID_IMMDeviceEnumerator_, reinterpret_cast<void **>(&enumerator_));
     if (FAILED(hr)) {
         fprintf(stderr, "WasapiCapture: Failed to create device enumerator: 0x%08lx\n", hr);
         return false;
@@ -125,8 +122,7 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     /* Activate IAudioClient */
     hr = device_->Activate(
         IID_IAudioClient_, CLSCTX_ALL, nullptr,
-        reinterpret_cast<void **>(&audio_client_)
-    );
+        reinterpret_cast<void **>(&audio_client_));
     if (FAILED(hr)) {
         fprintf(stderr, "WasapiCapture: Failed to activate audio client: 0x%08lx\n", hr);
         return false;
@@ -140,96 +136,91 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
         return false;
     }
 
+    mix_sample_rate_ = mix_format->nSamplesPerSec;
     channels_ = mix_format->nChannels;
 
-    /* Use container size (wBitsPerSample) for buffer calculations and callback.
-     * The audio callback dispatches on 32 (float) vs 16 (int) — using valid bits
-     * instead of container bits would cause 24-in-32 formats to be dropped. */
-    bits_per_sample_ = mix_format->wBitsPerSample;
-    if (mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-        WAVEFORMATEXTENSIBLE *ext = reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mix_format);
-        uint32_t valid_bits = ext->Samples.wValidBitsPerSample;
+    capture_container_bits_ = mix_format->wBitsPerSample;
+    const bool extensible = mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+                            mix_format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    // Inspect the subtype, not just the container width. PCM32 and float32
+    // have different representations even though both occupy four bytes.
+    const GUID pcm_guid{1, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+    const GUID float_guid{3, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+    const auto *extensible_format = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(mix_format);
+    integer_pcm_ = mix_format->wFormatTag == WAVE_FORMAT_PCM ||
+                   (extensible && extensible_format->SubFormat == pcm_guid);
+    const bool ieee_float = mix_format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                            (extensible && extensible_format->SubFormat == float_guid);
+    if (!(ieee_float && capture_container_bits_ == 32) &&
+        !(integer_pcm_ && (capture_container_bits_ == 16 || capture_container_bits_ == 24 || capture_container_bits_ == 32))) {
+        CoTaskMemFree(mix_format);
+        fprintf(stderr, "WasapiCapture: Unsupported PCM subtype or container\n");
+        return false;
+    }
+    bits_per_sample_ = capture_container_bits_ == 24 ? 32 : capture_container_bits_;
+    mix_valid_bits_ = capture_container_bits_;
+    if (extensible) {
+        const auto valid_bits = extensible_format->Samples.wValidBitsPerSample;
+        if (valid_bits > 0 && valid_bits <= capture_container_bits_) mix_valid_bits_ = valid_bits;
         if (valid_bits != 0 && valid_bits != bits_per_sample_) {
             fprintf(stderr, "WasapiCapture: Note: valid bits (%u) != container bits (%u)\n",
                     valid_bits, bits_per_sample_);
         }
     }
 
-    /* Try preferred sample rate if specified and different from system default */
     WAVEFORMATEX *init_format = mix_format;
-    WAVEFORMATEX custom_format = {};
-    bool use_custom = false;
-
-    if (preferred_sample_rate > 0 && preferred_sample_rate != mix_format->nSamplesPerSec) {
-        /* Build a custom format based on mix_format but with the preferred rate */
-        custom_format = *mix_format;
-        custom_format.nSamplesPerSec = preferred_sample_rate;
-        custom_format.nAvgBytesPerSec = preferred_sample_rate * mix_format->nBlockAlign;
-
-        WAVEFORMATEX *closest = nullptr;
-        hr = audio_client_->IsFormatSupported(
-            AUDCLNT_SHAREMODE_SHARED, &custom_format, &closest);
-        if (hr == S_OK) {
-            init_format = &custom_format;
-            use_custom = true;
-            fprintf(stderr, "WasapiCapture: Using preferred sample rate: %u Hz\n",
-                    preferred_sample_rate);
+    DWORD stream_flags = AUDCLNT_STREAMFLAGS_LOOPBACK;
+    WAVEFORMATEXTENSIBLE custom_format{};
+    if (preferred_sample_rate > 0 && preferred_sample_rate != mix_format->nSamplesPerSec &&
+        mix_format->cbSize <= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
+        // Preserve the extensible PCM/float subtype and channel mask.
+        memcpy(&custom_format, mix_format, sizeof(WAVEFORMATEX) + mix_format->cbSize);
+        auto &format = custom_format.Format;
+        format.nSamplesPerSec = preferred_sample_rate;
+        format.nAvgBytesPerSec = preferred_sample_rate * format.nBlockAlign;
+        if (exact_sample_rate) {
+            init_format = &format;
+            stream_flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         } else {
-            fprintf(stderr, "WasapiCapture: Preferred rate %u Hz not supported, using system default\n",
-                    preferred_sample_rate);
+            WAVEFORMATEX *closest = nullptr;
+            hr = audio_client_->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, &format, &closest);
+            if (hr == S_OK) init_format = &format;
             if (closest) CoTaskMemFree(closest);
         }
     }
+    if (exact_sample_rate && init_format->nSamplesPerSec != preferred_sample_rate) {
+        fprintf(stderr, "WasapiCapture: Cannot prepare required %u Hz capture format\n", preferred_sample_rate);
+        CoTaskMemFree(mix_format);
+        return false;
+    }
 
     sample_rate_ = init_format->nSamplesPerSec;
+    fprintf(stderr, "WasapiCapture: mix=%u Hz capture=%u Hz ratio=%.8f type=%s\n", mix_sample_rate_,
+            sample_rate_, double(sample_rate_) / mix_sample_rate_, integer_pcm_ ? "PCM" : "float");
 
     fprintf(stderr, "WasapiCapture: Format: %u Hz, %u ch, %u bit (container: %u bit) tag=0x%04x\n",
-           sample_rate_, channels_, bits_per_sample_, init_format->wBitsPerSample,
-           mix_format->wFormatTag);
-    if (mix_format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-        WAVEFORMATEXTENSIBLE *ext = reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mix_format);
+            sample_rate_, channels_, bits_per_sample_, init_format->wBitsPerSample,
+            mix_format->wFormatTag);
+    if (extensible) {
+        const auto *ext = extensible_format;
         fprintf(stderr, "WasapiCapture: Extensible subtype=%08x-... valid_bits=%u\n",
                 ext->SubFormat.Data1, ext->Samples.wValidBitsPerSample);
     }
 
-    /* Larger buffer for polling mode (event-driven keeps 10ms default) */
-    REFERENCE_TIME buf_duration = static_cast<REFERENCE_TIME>(
-        (event_mode_ ? BUFFER_DURATION_MS : 40)) * 10000;
-
-    hr = audio_client_->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
-        buf_duration,
-        0,                  /* periodicity (0 = default for shared mode) */
-        init_format,
-        nullptr             /* session GUID */
-    );
-
-    if (FAILED(hr)) {
-        /* Fallback: try event-driven loopback */
-        fprintf(stderr, "WasapiCapture: Polling init failed (0x%08lx), trying event-driven\n", hr);
-        hr = audio_client_->Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            buf_duration,
-            0,
-            init_format,
-            nullptr
-        );
-        if (SUCCEEDED(hr)) {
-            /* Set the event handle for event-driven mode */
-            HRESULT eh = audio_client_->SetEventHandle(buffer_event_);
-            if (SUCCEEDED(eh)) {
-                event_mode_ = true;
-                fprintf(stderr, "WasapiCapture: Using event-driven capture\n");
-            } else {
-                fprintf(stderr, "WasapiCapture: SetEventHandle failed: 0x%08lx\n", eh);
-            }
-        }
+    // Windows 11 supports shared loopback event notification. Poll only for
+    // endpoints that reject event-driven initialization.
+    event_mode_ = false;
+    hr = audio_client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                   stream_flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, init_format, nullptr);
+    if (SUCCEEDED(hr)) {
+        hr = audio_client_->SetEventHandle(buffer_event_);
+        event_mode_ = SUCCEEDED(hr);
     } else {
-        event_mode_ = false;
-        fprintf(stderr, "WasapiCapture: Using polling capture\n");
+        hr = audio_client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                       stream_flags, 400000, 0, init_format, nullptr);
     }
+    fprintf(stderr, "WasapiCapture: %s capture, init=0x%08lx\n",
+            event_mode_ ? "event-driven" : "polling", hr);
 
     CoTaskMemFree(mix_format);
 
@@ -241,13 +232,14 @@ bool WasapiCapture::init(uint32_t preferred_sample_rate, const wchar_t *device_i
     /* Get capture client */
     hr = audio_client_->GetService(
         IID_IAudioCaptureClient_,
-        reinterpret_cast<void **>(&capture_client_)
-    );
+        reinterpret_cast<void **>(&capture_client_));
     if (FAILED(hr)) {
         fprintf(stderr, "WasapiCapture: Failed to get capture client: 0x%08lx\n", hr);
         return false;
     }
 
+    device_->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
+                      reinterpret_cast<void **>(&endpoint_volume_));
     fprintf(stderr, "WasapiCapture: Initialized successfully\n");
     return true;
 }
@@ -276,8 +268,7 @@ bool WasapiCapture::start(AudioCallback callback) {
 
     /* Create capture thread */
     thread_handle_ = CreateThread(
-        nullptr, 0, capture_thread_proc, this, 0, nullptr
-    );
+        nullptr, 0, capture_thread_proc, this, 0, nullptr);
     if (!thread_handle_) {
         fprintf(stderr, "WasapiCapture: Failed to create capture thread\n");
         audio_client_->Stop();
@@ -308,6 +299,10 @@ void WasapiCapture::stop() {
     fprintf(stderr, "WasapiCapture: Capture stopped\n");
 }
 
+bool WasapiCapture::reset() {
+    return audio_client_ && !running_.load() && SUCCEEDED(audio_client_->Reset());
+}
+
 DWORD WINAPI WasapiCapture::capture_thread_proc(LPVOID param) {
     /* Initialize COM for this thread */
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -330,7 +325,7 @@ void WasapiCapture::capture_loop() {
     timeBeginPeriod(1);
 
     /* Wait on buffer_event (event-driven) + stop_event, or poll as fallback */
-    HANDLE wait_handles[2] = { stop_event_, buffer_event_ };
+    HANDLE wait_handles[2] = {stop_event_, buffer_event_};
     int handle_count = event_mode_ ? 2 : 1;
 
     while (running_.load()) {
@@ -363,14 +358,14 @@ void WasapiCapture::capture_loop() {
 
             hr = capture_client_->GetBuffer(
                 &data, &num_frames, &flags,
-                &device_position, &qpc_position
-            );
+                &device_position, &qpc_position);
             if (FAILED(hr)) {
                 fprintf(stderr, "WasapiCapture: GetBuffer failed: 0x%08lx\n", hr);
                 break;
             }
 
             if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) {
+                discontinuities_.fetch_add(1, std::memory_order_relaxed);
                 static uint32_t disc_count = 0;
                 static DWORD disc_tick = 0;
                 disc_count++;
@@ -398,7 +393,8 @@ void WasapiCapture::capture_loop() {
                     dev_hz = (double)(device_position - last_device_pos) * 1000.0 / dur_ms;
                 }
                 double silent_pct = dbg_total_frames
-                    ? (100.0 * (double)dbg_silent_frames / (double)dbg_total_frames) : 0.0;
+                                        ? (100.0 * (double)dbg_silent_frames / (double)dbg_total_frames)
+                                        : 0.0;
                 fprintf(stderr, "WasapiCapture: CLK dev=%llu qpc=%llu dev_hz=%.0f silent=%.1f%% frames=%llu\n",
                         (unsigned long long)device_position, (unsigned long long)qpc_position,
                         dev_hz, silent_pct, (unsigned long long)dbg_total_frames);
@@ -418,6 +414,14 @@ void WasapiCapture::capture_loop() {
                     static thread_local std::vector<uint8_t> silence;
                     if (silence.size() < bytes) silence.resize(bytes, 0);
                     callback_(silence.data(), num_frames,
+                              channels_, sample_rate_, bits_per_sample_);
+                } else if (integer_pcm_ && capture_container_bits_ > 16) {
+                    static thread_local std::vector<float> converted;
+                    converted.resize(static_cast<size_t>(num_frames) * channels_);
+                    const auto bytes = capture_container_bits_ / 8;
+                    for (size_t i = 0; i < converted.size(); ++i)
+                        converted[i] = audio_timing::pcm_integer_to_float(data + i * bytes, bytes);
+                    callback_(reinterpret_cast<const uint8_t *>(converted.data()), num_frames,
                               channels_, sample_rate_, bits_per_sample_);
                 } else {
                     callback_(data, num_frames,

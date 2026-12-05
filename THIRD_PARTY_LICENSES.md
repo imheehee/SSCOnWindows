@@ -210,3 +210,45 @@ License**. See [`LICENSE`](LICENSE) for the full text.
 | Samsung SSC blob | Proprietary | **Check** | Not MIT; redistribution may be restricted |
 | Qiling | GPL-2.0 | Separate process | Not linked; do not bundle unless complying with GPL |
 | Windows App SDK / Windows SDK | Proprietary | Yes (system library) | Platform dependency |
+
+### Optional Windows native SSC experiment
+
+The optional `ssc_native_experimental.dll` is built from
+[WillyBilly06/samsung-ssc-encoder](https://github.com/WillyBilly06/samsung-ssc-encoder/tree/94f1896f1b80830554b0cc8deec47ab04130e19f)
+under BSD-3-Clause. The distributor includes the full upstream license at
+`licenses/samsung-ssc-encoder.txt`. The upstream reference decoder is used
+for conformance testing only.
+
+### Galaxy Buds control protocol reference
+
+[GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient/tree/da9da2783f865b97c560e78c5153bc0228c72674)
+(GPL-3.0) was consulted for the publicly documented SM-R190 Bluetooth
+message identifiers and wire formats. This project implements its own
+serialization, parsing and BTstack transport, and does not bundle or link
+GalaxyBudsClient code or binaries.
+
+
+## Sony AOSP libldac
+
+The native LDAC encoder links Sony Corporation's Apache-2.0 libldac sources
+from Debian's unmodified upstream snapshot
+`2.0.2.3+git20200429+ed310a0` (tarball SHA-256
+`c74b49b80878beee77bfc6a7e24d718e7bee6a6ce68dbf863566ebd969fdc2d0`).
+See `extern/libldac/LICENSE` and `extern/libldac/NOTICE`, also distributed
+in `licenses/libldac`. The MSVC build adds a compiler compatibility header.
+
+## libfreeaptx
+
+aptX-family encoding uses libfreeaptx 476e2d56b0374c643c50bc37ab5cfee3012e2144
+as a separate, replaceable DLL under LGPL-2.1-or-later. Its corresponding C
+source, headers, license and CMake build file are included under
+`licenses/libfreeaptx`. Build with CMake in an x64 Visual Studio environment to
+replace `freeaptx.dll` with an ABI-compatible build. Reverse engineering for
+debugging modifications to this library is permitted under the LGPL.
+
+### aptX Adaptive experimental encoder
+
+The Windows DLL uses the MIT-licensed `aptx-native` crate from
+[aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux/tree/f21ecec771c5b415b959c67e93aa5ed9f91ab7c7).
+The payload includes the upstream MIT license and legal notes under
+`licenses/aptx-adaptive`.

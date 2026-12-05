@@ -12,10 +12,12 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <atomic>
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 
 /* Callback invoked when PCM audio data is available.
  * data: interleaved PCM samples (format depends on system output)
@@ -39,28 +41,55 @@ public:
      * buffer_ms: capture buffer duration in milliseconds (1-40, default 10) */
     static const uint32_t BUFFER_DURATION_MS = 10;
 
-    bool init(uint32_t preferred_sample_rate = 0, const wchar_t *device_id = nullptr);
+    bool init(uint32_t preferred_sample_rate = 0, const wchar_t *device_id = nullptr,
+              bool exact_sample_rate = false);
 
     /* Start capturing audio. Callback is invoked from capture thread. */
     bool start(AudioCallback callback);
 
     /* Stop capturing */
     void stop();
+    bool reset();
+    uint64_t discontinuities() const {
+        return discontinuities_.load();
+    }
 
     /* Get capture format info */
-    uint32_t get_sample_rate() const { return sample_rate_; }
-    uint32_t get_channels() const { return channels_; }
-    uint32_t get_bits_per_sample() const { return bits_per_sample_; }
+    uint32_t get_mix_container_bits() const {
+        return capture_container_bits_;
+    }
+    uint32_t get_mix_valid_bits() const {
+        return mix_valid_bits_;
+    }
+    bool mix_is_integer_pcm() const {
+        return integer_pcm_;
+    }
+    uint32_t get_mix_sample_rate() const {
+        return mix_sample_rate_;
+    }
+    uint32_t get_sample_rate() const {
+        return sample_rate_;
+    }
+    uint32_t get_channels() const {
+        return channels_;
+    }
+    uint32_t get_bits_per_sample() const {
+        return bits_per_sample_;
+    }
 
-    /* Mute/unmute the default render endpoint (speakers).
-     * Used by the "auto-mute output" feature so loopback still captures
-     * the audio for the headphones while the speaker goes silent. */
-    bool mute_output(bool mute);
+    /* Identity of the actual loopback render endpoint. */
+    std::wstring endpoint_id() const;
+    int endpoint_volume_permille() const;
 
 private:
     static DWORD WINAPI capture_thread_proc(LPVOID param);
     void capture_loop();
+    std::atomic<uint64_t> discontinuities_{0};
 
+    uint32_t mix_sample_rate_ = 0;
+    uint32_t capture_container_bits_ = 0;
+    uint32_t mix_valid_bits_ = 0;
+    bool integer_pcm_ = false;
     uint32_t sample_rate_ = 0;
     uint32_t channels_ = 0;
     uint32_t bits_per_sample_ = 0;
@@ -71,14 +100,14 @@ private:
     IMMDevice *device_ = nullptr;
     IAudioClient *audio_client_ = nullptr;
     IAudioCaptureClient *capture_client_ = nullptr;
+    IAudioEndpointVolume *endpoint_volume_ = nullptr;
 
     /* Capture thread */
     HANDLE thread_handle_ = nullptr;
     HANDLE stop_event_ = nullptr;
-    HANDLE buffer_event_ = nullptr;  /* signaled by WASAPI when data is ready */
+    HANDLE buffer_event_ = nullptr; /* signaled by WASAPI when data is ready */
     bool event_mode_ = false;
     AudioCallback callback_;
-
 };
 
 #endif /* WASAPI_CAPTURE_H */

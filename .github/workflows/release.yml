@@ -3,15 +3,23 @@ name: release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
+
+env:
+  SSC_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
-  release:
-    name: Build + publish release artifacts
-    runs-on: windows-2022
+  build:
+    name: Build Windows x64 ZIP and installer
+    runs-on: windows-2025-vs2026
+    outputs:
+      eq_verified: ${{ steps.eq_gui.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,38 +32,351 @@ jobs:
 
       - name: Configure CMake
         shell: pwsh
-        run: cmake -S . -B build_msvc -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+        run: cmake -S . -B build_msvc -G "Visual Studio 18 2026" -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+
+      - name: Build a2dpwb_core
+        shell: pwsh
+        run: cmake --build build_msvc --config Release --target a2dpwb_core -j 2
+
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Build WinUI 3 GUI
+        shell: pwsh
+        run: |
+          msbuild "winui3\A2DPWBWinUI.vcxproj" -restore -p:Configuration=Release -p:Platform=x64 -m:2
 
       - name: Build CLI (SSCOnWindows-0.2.0.exe; includes wxWidgets FetchContent)
         shell: pwsh
         run: cmake --build build_msvc --config Release --target A2DPWB -j 2
 
-      - uses: microsoft/setup-msbuild@v2
-
-      - name: Build WinUI 3 GUI
+      - name: Build native SSC experiment and run reference conformance
         shell: pwsh
         run: |
-          msbuild "winui3\A2DPWBWinUI.vcxproj" -p:Configuration=Release -p:Platform=x64 -p:PlatformToolset=v143 -m:2
+          cmake -S experiments/ssc-native -B build_ssc_native -G "Visual Studio 18 2026" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build_ssc_native --config Release -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build_ssc_native -C Release --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build_ssc_native --config Release --prefix dist/native-ssc
+
+      - name: Build and test native aptX Adaptive x64 DLL
+        shell: pwsh
+        working-directory: experiments/aptx-adaptive
+        run: |
+          python prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python check_dll.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage release payload (no proprietary blob / firmware)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $dist = 'dist\SSCOnWindows-0.2.0'
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item 'build_msvc\app\Release\SSCOnWindows-0.2.0.exe' $dist -Force
-          Copy-Item 'winui3\bin\x64\Release\*' $dist -Recurse -Force
-          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md $dist -Force
-          Compress-Archive -Path "$dist\*" -DestinationPath "dist\SSCOnWindows-0.2.0.zip" -Force
-          Get-FileHash "dist\SSCOnWindows-0.2.0.zip" -Algorithm SHA256 |
+          New-Item -ItemType Directory -Force -Path "$dist\wx", "$dist\winui", "$dist\docs\ko", "$dist\tools" | Out-Null
+          Copy-Item 'build_msvc\app\Release\SSCOnWindows-0.2.0.exe' "$dist\wx"
+          Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\wx"
+          Copy-Item 'build_msvc\Release\freeaptx.dll' "$dist\winui"
+          Copy-Item 'winui3\bin\x64\Release\*' "$dist\winui" -Recurse
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ redistributable location unavailable.' }
+          $redistVersion = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt" -Raw).Trim()
+          $crt = @(Get-ChildItem "$vs\VC\Redist\MSVC\$redistVersion\x64\Microsoft.VC*.CRT\*.dll" -File)
+          if (!$crt.Count) { throw 'Visual C++ x64 app-local CRT DLLs are missing.' }
+          foreach ($dir in "$dist\wx", "$dist\winui") {
+            $crt | Copy-Item -Destination $dir -Force
+          }
+          foreach ($file in 'SSCOnWindows.exe', 'Microsoft.UI.Xaml.dll', 'SSCOnWindows.pri', 'App.xbf', 'MainWindow.xbf') {
+            if (!(Test-Path "$dist\winui\$file" -PathType Leaf)) { throw "Missing WinUI payload: $file" }
+          }
+          $makepri = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.26100.0\x64\makepri.exe"
+          $priDump = Join-Path $env:RUNNER_TEMP 'ssc-pri.xml'
+          & $makepri Dump -IndexFile "$dist\winui\SSCOnWindows.pri" -OutputFile $priDump -Verbose -Overwrite
+          if ($LASTEXITCODE -ne 0 -or
+              !(Select-String -Path $priDump -SimpleMatch 'A760DiagnosticsButton' -Quiet) -or
+              !(Select-String -Path $priDump -SimpleMatch 'ko-KR' -Quiet)) {
+            throw 'The WinUI PRI is missing the app resources or Korean language qualifier.'
+          }
+          Get-ChildItem "$dist\winui" -Recurse -File -Include *.pdb,*.lib,*.exp |
+            Remove-Item -Force
+          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES.md, DEVELOPMENT_TASKS.md $dist
+          Copy-Item docs/setup.md, docs/compatibility.md "$dist\docs"
+          Copy-Item docs/ko/setup.md, docs/ko/install-windows.md, docs/ko/buds-eq.md, docs/ko/ldac.md "$dist\docs\ko"
+          Copy-Item dist/native-ssc/ssc_native_experimental.dll "$dist\winui"
+          Copy-Item dist/native-ssc/licenses "$dist" -Recurse
+          $lhdcNotices = New-Item -ItemType Directory -Force "$dist\licenses\liblhdcv5"
+          Copy-Item extern/liblhdcv5/LICENSE, extern/liblhdcv5/NOTICE "$lhdcNotices"
+          $adaptive = 'experiments/aptx-adaptive/target/x86_64-pc-windows-msvc/release/ssc_aptx_adaptive.dll'
+          Copy-Item $adaptive "$dist\winui"
+          Copy-Item $adaptive "$dist\wx"
+          $adaptiveNotices = New-Item -ItemType Directory -Force "$dist\licenses\aptx-adaptive"
+          Copy-Item experiments/aptx-adaptive/upstream/LICENSE, experiments/aptx-adaptive/upstream/LEGAL.md $adaptiveNotices
+          $aptxSource = New-Item -ItemType Directory -Force "$dist\licenses\libfreeaptx"
+          Copy-Item extern/libfreeaptx/* $aptxSource
+          New-Item -ItemType Directory -Force "$dist\licenses\libldac" | Out-Null
+          Copy-Item extern/libldac/LICENSE, extern/libldac/NOTICE "$dist\licenses\libldac"
+          New-Item -ItemType Directory -Force -Path "$dist\tools\ssc_payload\build_blob", "$dist\tools\ssc_daemon" | Out-Null
+          Copy-Item tools/ssc_setup.ps1, tools/ssc_tone.py "$dist\tools"
+          foreach ($file in 'sscblobd.c', 'ssc_blob_helper', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so') {
+            Copy-Item "tools\ssc_payload\build_blob\$file" "$dist\tools\ssc_payload\build_blob"
+          }
+          Copy-Item tools/ssc_daemon/sscblobd.py, tools/ssc_daemon/qiling_patches.py "$dist\tools\ssc_daemon"
+          if (Get-ChildItem $dist -Recurse -File -Filter 'libScalable_Encoder.so') { throw 'Samsung encoder must not be included.' }
+          Copy-Item tools/a760_firmware.py "$dist\tools"
+          Compress-Archive -Path "$dist\*" -DestinationPath "dist\SSCOnWindows-win-x64.zip" -Force
+          Get-FileHash "dist\SSCOnWindows-win-x64.zip" -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
-            Set-Content "dist\SSCOnWindows-0.2.0.zip.sha256" -Encoding ascii
+            Set-Content "dist\SSCOnWindows-win-x64.zip.sha256" -Encoding ascii
 
-      - name: Create GitHub Release (draft)
+      - name: Package Portable WinUI and test its native SSC core
         shell: pwsh
         run: |
-          gh release create "${{ github.ref_name }}" "dist\SSCOnWindows-0.2.0.zip" "dist\SSCOnWindows-0.2.0.zip.sha256" ``
-            --repo "${{ github.repository }}" --draft `
-            --title "SSC On Windows ${{ github.ref_name }}" `
-            --notes "Binaries only. The proprietary Samsung SSC blob is NOT distributed; see README / THIRD_PARTY_LICENSES.md."
+          $dist = 'dist\SSCOnWindows-0.2.0'
+          $portable = 'dist\portable'
+          New-Item -ItemType Directory -Path $portable -Force | Out-Null
+          Copy-Item "$dist\winui\*" $portable -Recurse
+          Copy-Item "$dist\licenses", "$dist\docs", "$dist\tools" $portable -Recurse
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, DEVELOPMENT_TASKS.md, docs/ko/portable.md $portable
+          Set-Content -Path "$portable\Portable.mode" -Value "SSCOnWindows Portable" -Encoding ascii
+          $zip = 'dist\SSCOnWindows-Portable-x64.zip'
+          Compress-Archive -Path "$portable\*" -DestinationPath $zip -Force
+          $extract = Join-Path $env:RUNNER_TEMP 'SSC Portable check'
+          Expand-Archive $zip $extract -Force
+          $env:SSC_WSL_DISTRO = 'SSCOnWindows-Nonexistent-Test-Distro'
+          # Use an empty roaming directory to detect accidental installed-mode writes.
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC isolated roaming'
+          New-Item -ItemType Directory -Path $env:APPDATA -Force | Out-Null
+          # Exercise the same Windows core and native DLL in the extracted directory,
+          # without depending on a graphical desktop for the CI process.
+          $probe = Join-Path $extract 'portable-smoke.exe'
+          Copy-Item "$dist\wx\SSCOnWindows-0.2.0.exe" $probe
+          $log = Join-Path $env:RUNNER_TEMP 'ssc-portable-check.txt'
+          $errorLog = Join-Path $env:RUNNER_TEMP 'ssc-portable-check-error.txt'
+          $process = Start-Process $probe -ArgumentList '--portable-check' -WorkingDirectory $extract -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
+          if (!$process.WaitForExit(45000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Portable core test timed out'
+          }
+          Get-Content $log, $errorLog
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $log -SimpleMatch 'PORTABLE_NATIVE_OK' -Quiet)) {
+            throw "Portable native self-test failed (exit $($process.ExitCode))"
+          }
+          $settings = Get-Content "$extract\Data\settings.json" -Raw | ConvertFrom-Json
+          if (!$settings.ssc_experimental_native -or !$settings.a760_auto_init -or
+              (Test-Path "$env:APPDATA\A2DPWB")) { throw 'Portable mode defaults or data isolation failed' }
+
+      - name: Smoke test extracted x64 bundle
+        shell: pwsh
+        run: |
+          $extract = Join-Path $env:RUNNER_TEMP 'ssc-extracted'
+          Expand-Archive 'dist\SSCOnWindows-win-x64.zip' $extract -Force
+          $exe = Join-Path $extract 'wx\SSCOnWindows-0.2.0.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'ssc-cli-help.txt'
+          $process = Start-Process $exe -ArgumentList '--cli', '-h' -PassThru -RedirectStandardOutput $log
+          if (!$process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Packaged CLI smoke test timed out.'
+          }
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $log -Pattern 'Usage:' -Quiet)) {
+            throw "Packaged CLI did not produce usage output. Exit code: $($process.ExitCode)"
+          }
+
+      - name: Smoke test A760 diagnostic without USB hardware
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'ssc-extracted\wx\SSCOnWindows-0.2.0.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'ssc-a760.txt'
+          $process = Start-Process $exe -ArgumentList '--diagnose-a760' -PassThru -RedirectStandardOutput $log
+          if (!$process.WaitForExit(10000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'A760 diagnostic timed out.'
+          }
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $log -Pattern '^USB 0BDA:A760 is not present\.' -Quiet)) {
+            throw "Unexpected A760 diagnostic result. Exit code: $($process.ExitCode)"
+          }
+
+      - name: Build and test Inno Setup package
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $installer
+            if ((Get-FileHash $installer).Hash -ne 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b') {
+              throw 'Inno Setup installer SHA-256 mismatch'
+            }
+            $process = Start-Process $installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -Wait -PassThru
+            if ($process.ExitCode -ne 0 -or !(Test-Path $iscc)) { throw 'Inno Setup installation failed' }
+          }
+          & $iscc "/DStageDir=$PWD\dist\SSCOnWindows-0.2.0" "/O$PWD\dist" installer/SSCOnWindows.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
+          ./installer/smoke.ps1 dist/SSCOnWindows-Setup-x64.exe
+          Get-FileHash dist/SSCOnWindows-Setup-x64.exe, dist/SSCOnWindows-win-x64.zip, dist/SSCOnWindows-Portable-x64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Record real Windows speaker mute notifications
+        shell: pwsh
+        run: |
+          cmake --build build_msvc --config Release --target speaker_mute_windows_test -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = & build_msvc/tests/Release/speaker_mute_windows_test.exe
+          $result = $LASTEXITCODE
+          $output | Tee-Object dist/SPEAKER-MUTE-VERIFICATION.txt
+          if ($result -ne 0 -and $result -ne 77) { exit $result }
+          exit 0
+
+      - name: Reproduce the original EQ crash and collect Windows evidence
+        shell: pwsh
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'ssc-eq-baseline'
+          gh run download 46346831637 --repo "$env:GITHUB_REPOSITORY" --name SSCOnWindows-win-x64 --dir $baseline
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the 0804d5b baseline' }
+          $app = Join-Path $baseline 'portable'
+          Expand-Archive "$baseline/SSCOnWindows-Portable-x64.zip" $app -Force
+          ./tools/repro-eq-crash.ps1 $app (Join-Path $PWD 'dist/eq-evidence')
+
+      - name: Exercise the packaged WinUI main layout and settings
+        shell: powershell
+        id: main_layout
+        continue-on-error: true
+        run: ./tools/test-main-layout.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check')
+
+      - name: Exercise the packaged WinUI EQ window
+        shell: powershell
+        id: eq_gui
+        continue-on-error: true
+        run: |
+          ./tools/test-eq-window.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check') (Join-Path $PWD 'dist/eq-evidence')
+
+      - name: Exercise the EQ window from the Setup installation
+        shell: powershell
+        id: eq_installed
+        continue-on-error: true
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'SSC GUI installed'
+          $setup = Resolve-Path dist/SSCOnWindows-Setup-x64.exe
+          $originalAppData = $env:APPDATA
+          try {
+            $process = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`" /TASKS=startmenu,desktopicon /LANG=english" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
+            $expectedTarget = Join-Path $install 'winui\SSCOnWindows.exe'
+            $shell = New-Object -ComObject WScript.Shell
+            $start = Join-Path ([Environment]::GetFolderPath('Programs')) 'SSCOnWindows\SSCOnWindows.lnk'
+            $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'SSCOnWindows.lnk'
+            foreach ($shortcut in $start, $desktop) {
+              if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne $expectedTarget) {
+                throw "Setup shortcut did not point to the WinUI executable: $shortcut"
+              }
+            }
+            Write-Host 'Start menu and desktop shortcuts point to the executable with the embedded icon'
+            $env:APPDATA = Join-Path $env:RUNNER_TEMP 'SSC installed profile'
+            New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+            $installedExe = Get-FileHash (Join-Path $install 'winui/SSCOnWindows.exe')
+            $portableExe = Get-FileHash (Join-Path $env:RUNNER_TEMP 'SSC Portable check/SSCOnWindows.exe')
+            if ($installedExe.Hash -ne $portableExe.Hash) { throw 'Installed and Portable WinUI executables differ' }
+            ./tools/test-eq-window.ps1 (Join-Path $install 'winui') (Join-Path $PWD 'dist/eq-installed') -Installed -Cycles 3
+          } finally {
+            $env:APPDATA = $originalAppData
+            $uninstall = Join-Path $install 'unins000.exe'
+            if (Test-Path $uninstall) {
+              Start-Process $uninstall -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+            }
+          }
+
+      - name: Record GUI verification outcome in the Test ZIP artifact
+        shell: pwsh
+        run: |
+          "Source commit: $(git rev-parse HEAD)" | Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+          "Portable main layout and settings: ${{ steps.main_layout.outcome }}" | Add-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+          "Portable EQ GUI: ${{ steps.eq_gui.outcome }}; Setup EQ GUI: ${{ steps.eq_installed.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
+            Add-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('dist/eq-evidence/*', 'dist/eq-installed/*') != ''
+        with:
+          name: SSCOnWindows-EQ-diagnostics
+          path: |
+            dist/eq-evidence/*.txt
+            dist/eq-evidence/*.log
+            dist/eq-installed/*.txt
+            dist/eq-installed/*.log
+
+      - name: Capture the actual WinUI EQ window
+        if: steps.eq_gui.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $portable = Join-Path $env:RUNNER_TEMP 'SSC Portable check'
+          ./tools/capture-eq.ps1 $portable (Join-Path $PWD 'dist/SSCOnWindows-EQ.png')
+          $names = @('BudsPro', 'Buds4Pro', 'AirPodsPro2', 'AirPodsPro3', 'Generic', 'Disconnected')
+          for ($i = 0; $i -lt $names.Length; $i++) {
+            ./tools/capture-eq.ps1 $portable (Join-Path $PWD "dist/SSCOnWindows-EQ-Preview-$($names[$i]).png") ($i + 1)
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('dist/SSCOnWindows-EQ.png') != ''
+        with:
+          name: SSCOnWindows-EQ-screenshot
+          path: dist/SSCOnWindows-EQ*.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSCOnWindows-icon
+          path: app/resources/app.ico
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSCOnWindows-verification
+          path: |
+            dist/SHA256SUMS.txt
+            dist/EQ-VERIFICATION.txt
+            dist/SPEAKER-MUTE-VERIFICATION.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSCOnWindows-win-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            dist/SSCOnWindows-Setup-x64.exe
+            dist/SHA256SUMS.txt
+            dist/EQ-VERIFICATION.txt
+            dist/SPEAKER-MUTE-VERIFICATION.txt
+            dist/SSCOnWindows-EQ.png
+          if-no-files-found: error
+
+  release:
+    name: Create draft release
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.eq_verified == 'success'
+    needs: build
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SSCOnWindows-win-x64
+          path: dist
+      - name: Create GitHub Release (draft)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$env:RELEASE_TAG" "dist/SSCOnWindows-win-x64.zip" "dist/SSCOnWindows-Portable-x64.zip" "dist/SSCOnWindows-Setup-x64.exe" "dist/SHA256SUMS.txt" `
+            --repo "$env:GITHUB_REPOSITORY" --draft `
+            --title "SSC On Windows $env:RELEASE_TAG" `
+            --notes "Windows x64 binaries and runtime dependencies. See docs/compatibility.md for firmware and driver setup."
