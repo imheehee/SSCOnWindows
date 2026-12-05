@@ -248,6 +248,12 @@ jobs:
           Expand-Archive "$baseline/SSCOnWindows-Portable-x64.zip" $app -Force
           ./tools/repro-eq-crash.ps1 $app (Join-Path $PWD 'dist/eq-evidence')
 
+      - name: Exercise the packaged WinUI main layout and settings
+        shell: powershell
+        id: main_layout
+        continue-on-error: true
+        run: ./tools/test-main-layout.ps1 (Join-Path $env:RUNNER_TEMP 'SSC Portable check')
+
       - name: Exercise the packaged WinUI EQ window
         shell: powershell
         id: eq_gui
@@ -284,6 +290,7 @@ jobs:
         shell: pwsh
         run: |
           "Source commit: $(git rev-parse HEAD)" | Set-Content dist/EQ-VERIFICATION.txt -Encoding ascii
+          "Portable main layout and settings: ${{ steps.main_layout.outcome }}" | Add-Content dist/EQ-VERIFICATION.txt -Encoding ascii
           "Portable EQ GUI: ${{ steps.eq_gui.outcome }}; Setup EQ GUI: ${{ steps.eq_installed.outcome }}. Physical Bluetooth and DPI matrix require separate verification." |
             Add-Content dist/EQ-VERIFICATION.txt -Encoding ascii
 

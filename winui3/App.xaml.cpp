@@ -4,6 +4,7 @@
 #include "MainWindow.xaml.h"
 #include <microsoft.ui.xaml.window.h>
 #include <shellapi.h>
+#include <algorithm>
 #include <fstream>
 #include <cstdlib>
 #include <stdexcept>
@@ -85,14 +86,18 @@ namespace winrt::A2DPWBWinUI::implementation
         auto main = make_self<MainWindow>();
         window = main.as<Microsoft::UI::Xaml::Window>();
 
-        // Reasonable default size so the right-hand panels aren't clipped
-        try {
-            auto appWindow = window.AppWindow();
-            appWindow.Resize({ 1100, 760 });
-        } catch (...) {}
-
         HWND hwnd = nullptr;
         if (auto native = window.try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+
+        try {
+            auto appWindow = window.AppWindow();
+            const auto area = Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(appWindow.Id(),
+                Microsoft::UI::Windowing::DisplayAreaFallback::Primary).WorkArea();
+            const auto dpi = hwnd ? GetDpiForWindow(hwnd) : 96;
+            appWindow.Resize({std::min(MulDiv(1120, dpi, 96), area.Width),
+                              std::min(MulDiv(820, dpi, 96), area.Height)});
+        } catch (...) {}
+
         main->ShowAtLaunch(hwnd, startInTray, resumeSetup);
         if (showEqualizer) {
             if (const auto path = _wgetenv(L"SSCONWINDOWS_EQ_CAPTURE")) main->SetEqualizerCapturePath(path);

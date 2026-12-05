@@ -40,7 +40,7 @@
     <value>설정 및 도움말</value>
   </data>
   <data name="SetupButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>첫 페어링 절차와 문제 해결 도움말을 엽니다.</value>
+    <value>프로그램 설정 및 도움말 열기</value>
   </data>
   <data name="StatusGlyph.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>앱 상태</value>
@@ -229,7 +229,7 @@
     <value>선택적인 화면 전환 애니메이션을 줄입니다.</value>
   </data>
   <data name="Troubleshooting.Header" xml:space="preserve">
-    <value>문제 해결</value>
+    <value>문제 해결 및 도움말</value>
   </data>
   <data name="DriverStateText.Text" xml:space="preserve">
     <value>장치 감지 중…</value>
@@ -323,5 +323,41 @@
   </data>
   <data name="ApplyAudioSettings.Content" xml:space="preserve">
     <value>적용하고 다시 연결</value>
+  </data>
+  <data name="AudioSettingsTitle.Text" xml:space="preserve">
+    <value>오디오 설정</value>
+  </data>
+  <data name="GeneralSettings.Header" xml:space="preserve">
+    <value>일반 설정</value>
+  </data>
+  <data name="BluetoothSettings.Header" xml:space="preserve">
+    <value>Bluetooth 및 A760 관리</value>
+  </data>
+  <data name="DiagnosticsSettings.Header" xml:space="preserve">
+    <value>진단 및 로그</value>
+  </data>
+  <data name="SetupGuideButton.Content" xml:space="preserve">
+    <value>설치 및 하드웨어 안내</value>
+  </data>
+  <data name="SettingsDiagnosticZip.Content" xml:space="preserve">
+    <value>진단 ZIP 저장</value>
+  </data>
+  <data name="CopyActivityLog.Content" xml:space="preserve">
+    <value>복사</value>
+  </data>
+  <data name="SaveActivityLog.Content" xml:space="preserve">
+    <value>저장</value>
+  </data>
+  <data name="ClearActivityLog.Content" xml:space="preserve">
+    <value>지우기</value>
+  </data>
+  <data name="CopyActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>진단 로그 복사</value>
+  </data>
+  <data name="SaveActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>진단 ZIP 저장</value>
+  </data>
+  <data name="ClearActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>활동 로그 지우기</value>
   </data>
 </root>

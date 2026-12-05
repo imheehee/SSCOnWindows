@@ -40,7 +40,7 @@
     <value>Setup &amp; Help</value>
   </data>
   <data name="SetupButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>First-time pairing steps and troubleshooting FAQ</value>
+    <value>Open program settings and help</value>
   </data>
   <data name="StatusGlyph.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Application state</value>
@@ -229,7 +229,7 @@
     <value>Skips optional animation. The app has no decorative animation, so this changes little today; it keeps future transitions from moving content.</value>
   </data>
   <data name="Troubleshooting.Header" xml:space="preserve">
-    <value>Troubleshooting</value>
+    <value>Troubleshooting and help</value>
   </data>
   <data name="DriverStateText.Text" xml:space="preserve">
     <value>Detecting...</value>
@@ -323,5 +323,41 @@
   </data>
   <data name="ApplyAudioSettings.Content" xml:space="preserve">
     <value>Apply and reconnect</value>
+  </data>
+  <data name="AudioSettingsTitle.Text" xml:space="preserve">
+    <value>Audio settings</value>
+  </data>
+  <data name="GeneralSettings.Header" xml:space="preserve">
+    <value>General settings</value>
+  </data>
+  <data name="BluetoothSettings.Header" xml:space="preserve">
+    <value>Bluetooth and A760</value>
+  </data>
+  <data name="DiagnosticsSettings.Header" xml:space="preserve">
+    <value>Diagnostics and logs</value>
+  </data>
+  <data name="SetupGuideButton.Content" xml:space="preserve">
+    <value>Setup guide</value>
+  </data>
+  <data name="SettingsDiagnosticZip.Content" xml:space="preserve">
+    <value>Save diagnostic ZIP</value>
+  </data>
+  <data name="CopyActivityLog.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="SaveActivityLog.Content" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="ClearActivityLog.Content" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="CopyActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Copy diagnostic log</value>
+  </data>
+  <data name="SaveActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Save diagnostic ZIP</value>
+  </data>
+  <data name="ClearActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Clear activity log</value>
   </data>
 </root>

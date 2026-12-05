@@ -600,7 +600,6 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
-        EqLogsButton().Content(box_value(UiText(L"EQ logs", L"EQ 로그")));
         EqualizerButton().Content(box_value(UiText(L"Audio EQ", L"오디오 EQ")));
         ApplyDeviceEqualizer(settings_.last_device_mac);
         SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
@@ -850,7 +849,6 @@ namespace winrt::A2DPWBWinUI::implementation
             DiagnosticLevelCombo().Items().Append(box_value(label));
         DiagnosticLevelCombo().SelectedIndex(settings_.diagnostic_level);
         diagnostic::set_level(static_cast<diagnostic::Level>(settings_.diagnostic_level));
-        SaveDiagnosticZipButton().Content(box_value(UiText(L"Save diagnostic ZIP", L"진단 ZIP 저장")));
         OpenDiagnosticFolderButton().Content(box_value(UiText(L"Open log folder", L"로그 폴더 열기")));
 
         AppendLog(LogTag::Data, "Settings loaded. Chip PID: 0x" + [&]() {
@@ -1076,6 +1074,7 @@ namespace winrt::A2DPWBWinUI::implementation
         static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
         if (message == WM_CLOSE) {
             if (!self.trayExit_ && self.settings_.minimize_to_tray && self.HideToTray()) return 0;
+            if (self.settingsWindow_) self.settingsWindow_.Close();
             if (self.equalizerWindow_) self.equalizerWindow_.Close();
             self.trayExit_ = true;
             if (self.service_) self.service_->stop_streaming_and_wait();
@@ -1504,17 +1503,34 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnPageSizeChanged(IInspectable const&, SizeChangedEventArgs const& args)
     {
-        if (!DevicesPanel() || !SettingsPanel() || !DevicesColumn() || !StatusDevicePanel()) return;
-        const bool narrow = args.NewSize().Width < 760;
-        DevicesColumn().Width(narrow ? GridLength{0, GridUnitType::Auto}
-                                      : GridLength{300, GridUnitType::Pixel});
-        Grid::SetColumnSpan(DevicesPanel(), narrow ? 2 : 1);
-        Grid::SetColumn(SettingsPanel(), narrow ? 0 : 1);
-        Grid::SetColumnSpan(SettingsPanel(), narrow ? 2 : 1);
-        Grid::SetRow(SettingsPanel(), narrow ? 1 : 0);
-        Grid::SetColumn(StatusDevicePanel(), narrow ? 1 : 2);
-        Grid::SetRow(StatusDevicePanel(), narrow ? 1 : 0);
-        StatusDevicePanel().HorizontalAlignment(narrow ? HorizontalAlignment::Left : HorizontalAlignment::Right);
+        if (!AudioScroll() || !StatusDevicePanel()) return;
+        const auto width = args.NewSize().Width;
+        const bool threeColumns = width >= 940;
+        const bool singleColumn = width < 640;
+        const GridLength zero{0, GridUnitType::Pixel};
+        const GridLength star{1, GridUnitType::Star};
+        const GridLength doubleStar{2, GridUnitType::Star};
+
+        DevicesColumn().Width(threeColumns ? GridLength{226, GridUnitType::Pixel} : star);
+        CenterColumn().Width(threeColumns ? star : zero);
+        AudioColumn().Width(singleColumn ? zero : GridLength{threeColumns ? 320.0 : 290.0, GridUnitType::Pixel});
+        MainColumns().ColumnSpacing(threeColumns ? 12 : 0);
+        MainFirstRow().Height(star);
+        MainSecondRow().Height(threeColumns ? zero : doubleStar);
+        MainThirdRow().Height(singleColumn ? doubleStar : zero);
+
+        Grid::SetColumn(CenterScroll(), threeColumns ? 1 : 0);
+        Grid::SetRow(CenterScroll(), threeColumns ? 0 : 1);
+        Grid::SetColumn(AudioScroll(), singleColumn ? 0 : 2);
+        Grid::SetRow(AudioScroll(), singleColumn ? 2 : 0);
+        Grid::SetRowSpan(AudioScroll(), !threeColumns && !singleColumn ? 2 : 1);
+        CenterScroll().Margin({0, threeColumns ? 0.0 : 8.0, 0, 0});
+        AudioScroll().Margin({!threeColumns && !singleColumn ? 12.0 : 0.0, singleColumn ? 8.0 : 0.0, 0, 0});
+
+        const bool stackStatus = width < 760;
+        Grid::SetColumn(StatusDevicePanel(), stackStatus ? 1 : 2);
+        Grid::SetRow(StatusDevicePanel(), stackStatus ? 1 : 0);
+        StatusDevicePanel().HorizontalAlignment(stackStatus ? HorizontalAlignment::Left : HorizontalAlignment::Right);
     }
 
     uint32_t MainWindow::SelectedSampleRate() const
@@ -1692,6 +1708,7 @@ namespace winrt::A2DPWBWinUI::implementation
              * solid theme background, which is exactly what the plan requires
              * where Mica cannot be used. */
             this->SystemBackdrop(nullptr);
+            if (settingsWindow_) settingsWindow_.SystemBackdrop(nullptr);
             if (auto t = BackdropStateText()) {
                 if (hc) {
                     t.Text(L"High contrast is on, so the window uses a solid background.");
@@ -1704,6 +1721,7 @@ namespace winrt::A2DPWBWinUI::implementation
 
         try {
             this->SystemBackdrop(Microsoft::UI::Xaml::Media::MicaBackdrop());
+            if (settingsWindow_) settingsWindow_.SystemBackdrop(Microsoft::UI::Xaml::Media::MicaBackdrop());
             if (auto t = BackdropStateText()) {
                 t.Text(L"Translucent background active.");
             }
@@ -1711,6 +1729,7 @@ namespace winrt::A2DPWBWinUI::implementation
             /* Older Windows build without Mica: fall back to the solid theme
              * background and say so instead of failing silently. */
             this->SystemBackdrop(nullptr);
+            if (settingsWindow_) settingsWindow_.SystemBackdrop(nullptr);
             if (auto t = BackdropStateText()) {
                 t.Text(L"This Windows version does not support the translucent background; using a solid background.");
             }
@@ -1951,7 +1970,21 @@ namespace winrt::A2DPWBWinUI::implementation
             return Markup::XamlReader::Load(markup).as<Border>();
         };
         auto back = themedBorder(LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"/>)");
-        back.Child(scroll);
+        Grid eqRoot;
+        RowDefinition actionsRow, eqBodyRow;
+        actionsRow.Height({0, GridUnitType::Auto});
+        eqRoot.RowDefinitions().Append(actionsRow);
+        eqRoot.RowDefinitions().Append(eqBodyRow);
+        Button eqLogs;
+        Automation::AutomationProperties::SetAutomationId(eqLogs, L"EqLogsButton");
+        eqLogs.Content(box_value(UiText(L"EQ logs", L"EQ 로그")));
+        eqLogs.HorizontalAlignment(HorizontalAlignment::Right);
+        eqLogs.Margin({16, 10, 16, 0});
+        eqLogs.Click({this, &MainWindow::OnEqLogsClick});
+        eqRoot.Children().Append(eqLogs);
+        Grid::SetRow(scroll, 1);
+        eqRoot.Children().Append(scroll);
+        back.Child(eqRoot);
         eq_diagnostics::log("EQ resource root created");
         StackPanel sidebar, device, body, quickPresets;
         sidebar.Spacing(8);
@@ -2760,8 +2793,43 @@ namespace winrt::A2DPWBWinUI::implementation
 
     void MainWindow::OnSetupClick(IInspectable const&, RoutedEventArgs const&)
     {
+        if (settingsWindow_) {
+            settingsWindow_.Activate();
+            return;
+        }
+
+        Window panel;
+        panel.Title(UiText(L"Setup & Help", L"설정 및 도움말"));
+        const auto area = Microsoft::UI::Windowing::DisplayArea::GetFromWindowId(AppWindow().Id(),
+            Microsoft::UI::Windowing::DisplayAreaFallback::Primary).WorkArea();
+        const auto dpi = trayHwnd_ ? GetDpiForWindow(trayHwnd_) : 96;
+        const int width = std::min(MulDiv(660, dpi, 96), area.Width);
+        const int height = std::min(MulDiv(720, dpi, 96), area.Height);
+        panel.AppWindow().MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2,
+            width, height});
+        panel.Closed([weak = get_weak()](auto const&, auto const&) {
+            if (auto self = weak.get()) {
+                self->settingsWindow_.Content(nullptr);
+                self->SettingsHome().Children().Append(self->SettingsSurface());
+                self->settingsWindow_ = nullptr;
+            }
+        });
+        SettingsHome().Children().RemoveAt(0);
+        panel.Content(SettingsSurface());
+        settingsWindow_ = panel;
+        ApplyBackdrop();
+        panel.Activate();
+    }
+
+    void MainWindow::OnSetupGuideClick(IInspectable const&, RoutedEventArgs const&)
+    {
         if (is_portable()) ShowSetupGuide();
         else ShowFirstRun();
+    }
+
+    XamlRoot MainWindow::SettingsDialogRoot()
+    {
+        return settingsWindow_ ? SettingsSurface().XamlRoot() : Content().XamlRoot();
     }
 
     winrt::fire_and_forget MainWindow::ShowFirstRun()
@@ -2812,7 +2880,7 @@ namespace winrt::A2DPWBWinUI::implementation
             dialog.PrimaryButtonText(UiText(L"Run selected step", L"선택 단계 실행"));
             dialog.SecondaryButtonText(UiText(L"Open guide", L"안내서 열기"));
             dialog.CloseButtonText(UiText(L"Later", L"나중에"));
-            dialog.XamlRoot(Content().XamlRoot());
+            dialog.XamlRoot(SettingsDialogRoot());
             const auto choice = co_await dialog.ShowAsync();
             if (choice == ContentDialogResult::Secondary) { ShowSetupGuide(); co_return; }
             if (choice != ContentDialogResult::Primary) co_return;
@@ -2848,7 +2916,7 @@ namespace winrt::A2DPWBWinUI::implementation
                                                   L"관리자 승인과 재부팅이 필요할 수 있습니다. 설치 후 Ubuntu를 한 번 실행하여 Linux 사용자를 만드세요.")));
                 approval.PrimaryButtonText(UiText(L"Install", L"설치"));
                 approval.CloseButtonText(UiText(L"Cancel", L"취소"));
-                approval.XamlRoot(Content().XamlRoot());
+                approval.XamlRoot(SettingsDialogRoot());
                 if (co_await approval.ShowAsync() != ContentDialogResult::Primary) break;
                 wchar_t executable[32768]{};
                 const auto length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
@@ -2912,7 +2980,7 @@ namespace winrt::A2DPWBWinUI::implementation
         if (IsKorean()) {
             stack.Children().Append(heading(L"설치 및 페어링"));
             stack.Children().Append(para(L"Secure Boot를 켠 상태에서 지원 동글용 서명된 WinUSB 드라이버를 사용하세요. "
-                                         L"A760은 문제 해결 메뉴에서 감지와 HCI 진단을 할 수 있습니다."));
+                                         L"A760 감지 및 HCI 진단은 ‘Bluetooth 및 A760 관리’에서 확인할 수 있습니다."));
             stack.Children().Append(para(L"헤드셋을 페어링 모드로 전환한 뒤 ‘장치 검색’을 누르세요. "
                                          L"목록에서 헤드셋과 코덱을 선택하고 ‘연결’을 누르세요."));
             stack.Children().Append(heading(L"Windows Bluetooth 복원"));
@@ -2932,13 +3000,12 @@ namespace winrt::A2DPWBWinUI::implementation
             stack.Children().Append(para(L"2) Put the Buds3 FE into pairing mode (hold both earbuds until the LED blinks)."));
             stack.Children().Append(para(L"3) Click 'Scan Devices' (about 8 s), then select your buds in the list."));
             stack.Children().Append(para(L"4) Pick a codec (SSC recommended for Buds3 FE; AAC/SBC fall back if unsupported) and click 'Connect'."));
-            stack.Children().Append(para(L"5) Optional: tick 'Auto-connect last device on start' to resume streaming at launch."));
+            stack.Children().Append(para(L"5) Optional: choose an auto-connect mode under General settings."));
 
             stack.Children().Append(heading(L"Troubleshooting / FAQ"));
             stack.Children().Append(para(L"Q: No sound?  A: Verify the dongle state shows 'WinUSB (Streaming mode)' and a source "
                                          L"is playing. Windows output volume does not change the captured mix."));
-            stack.Children().Append(para(L"Q: Reconnect fails?  A: 'Reconnect Last' reuses the saved link key. If the buds were "
-                                         L"reset, delete %APPDATA%\\A2DPWB\\profiles.json so a fresh pair happens."));
+            stack.Children().Append(para(L"Q: Reconnect fails?  A: In Bluetooth and A760, 'Reconnect Last' reuses the saved link key."));
             stack.Children().Append(para(L"Q: SSC bitrate?  A: 48 kHz High 229 / Standard 192 / Mobile 128 kbps; "
                                          L"'96k UHQ' upsamples to 96 kHz (250 / 442 / 584 kbps). Note: UHQ needs "
                                          L"the device to advertise the SSC UHQ capability bit - if it does not "
@@ -2950,7 +3017,7 @@ namespace winrt::A2DPWBWinUI::implementation
         scroll.Content(stack);
         dialog.Content(scroll);
         dialog.PrimaryButtonText(UiText(L"Close", L"닫기"));
-        dialog.XamlRoot(this->Content().XamlRoot());
+        dialog.XamlRoot(SettingsDialogRoot());
         dialog.ShowAsync();
     }
 
@@ -2975,7 +3042,7 @@ namespace winrt::A2DPWBWinUI::implementation
         instructions.TextWrapping(TextWrapping::Wrap);
         dialog.Content(instructions);
         dialog.CloseButtonText(UiText(L"Close", L"닫기"));
-        dialog.XamlRoot(this->Content().XamlRoot());
+        dialog.XamlRoot(SettingsDialogRoot());
         dialog.ShowAsync();
     }
 
@@ -3800,7 +3867,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
-    winrt::fire_and_forget MainWindow::OnSaveDiagnosticLog(IInspectable const&, RoutedEventArgs const&)
+    winrt::fire_and_forget MainWindow::OnSaveDiagnosticLog(IInspectable const& sender, RoutedEventArgs const&)
     {
         auto lifetime = get_strong();
         try {
@@ -3819,7 +3886,8 @@ namespace winrt::A2DPWBWinUI::implementation
             named.IsChecked(false);
             panel.Children().Append(named);
             ContentDialog options;
-            options.XamlRoot(Content().XamlRoot());
+            const auto source = sender.try_as<FrameworkElement>();
+            options.XamlRoot(source ? source.XamlRoot() : Content().XamlRoot());
             options.Title(box_value(UiText(L"Diagnostic ZIP", L"진단 ZIP")));
             options.Content(panel);
             options.PrimaryButtonText(UiText(L"Choose file", L"저장 위치 선택"));
@@ -4083,7 +4151,7 @@ namespace winrt::A2DPWBWinUI::implementation
             approval.PrimaryButtonText(UiText(L"Approve RAM load", L"RAM 로드 승인"));
             approval.CloseButtonText(UiText(L"Cancel", L"취소"));
             approval.DefaultButton(ContentDialogButton::Close);
-            approval.XamlRoot(Content().XamlRoot());
+            approval.XamlRoot(SettingsDialogRoot());
             ContentDialogResult result = ContentDialogResult::None;
             try {
                 result = co_await approval.ShowAsync();

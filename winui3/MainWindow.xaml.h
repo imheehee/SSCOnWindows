@@ -106,6 +106,8 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget ShowFirstRun();
         bool firstRunShowing_ = false;
         void ShowSetupGuide();
+        void OnSetupGuideClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        Microsoft::UI::Xaml::XamlRoot SettingsDialogRoot();
         void ShowDriverInstructions(bool enable_winusb);
 
         winrt::fire_and_forget RunSscCheck(bool selfTest);
@@ -154,6 +156,7 @@ namespace winrt::A2DPWBWinUI::implementation
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
         std::wstring equalizerCapturePath_;
         std::function<void()> refreshDeviceControls_;
+        Microsoft::UI::Xaml::Window settingsWindow_{nullptr};
         Microsoft::UI::Xaml::Window equalizerWindow_{nullptr};
         HWND trayHwnd_ = nullptr;
         bool trayRegistered_ = false;
