@@ -51,6 +51,7 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget OnEqualizerClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void ApplyDeviceEqualizer(const std::string& address);
         void OnSetupClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnSetupGuideClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnEnableStreamingClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnRestoreBtClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAudioBufferPresetChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
@@ -106,7 +107,6 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget ShowFirstRun();
         bool firstRunShowing_ = false;
         void ShowSetupGuide();
-        void OnSetupGuideClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         Microsoft::UI::Xaml::XamlRoot SettingsDialogRoot();
         void ShowDriverInstructions(bool enable_winusb);
 
