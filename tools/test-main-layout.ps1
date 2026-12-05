@@ -54,7 +54,7 @@ try {
     $main = Wait-Window 'SSC On Windows'
     $codec = Require-Control $main 'CodecCombo'
     $devices = Require-Control $main 'DeviceListView'
-    foreach ($id in 'ScanButton','ConnectButton','EqualizerButton','SetupButton','ClearButton') {
+    foreach ($id in 'ScanButton','ConnectButton','EqualizerButton','SetupButton') {
         $null = Require-Control $main $id
     }
     foreach ($id in 'MacAddressBox','ReconnectLastButton','AdaptiveReprobeButton','EqLogsButton','CloseToTrayCheck') {
@@ -93,11 +93,18 @@ try {
     $settings = Wait-Window 'Setup & Help'
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($mica.Current.ToggleState.ToString() -ne 'On') { throw 'Mica setting was lost on reopening settings' }
-    if (!(Get-Content $config -Raw | ConvertFrom-Json).mica_enabled) { throw 'Mica setting was not saved' }
+    $saved = (Get-Content $config -Raw) -replace '(?m)^(\s*)""\s*:', '$1"default_device":' | ConvertFrom-Json
+    if (!$saved.mica_enabled) { throw 'Mica setting was not saved' }
     $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Window 'Setup & Help' $false
 
     $log = Require-Control $main 'LogToggleButton'
+    $scrollItem = [Windows.Automation.ScrollItemPattern]::Pattern
+    $pattern = $null
+    if ($log.TryGetCurrentPattern($scrollItem, [ref]$pattern)) { $pattern.ScrollIntoView() }
+    foreach ($id in 'CopyActivityLog','SaveDiagnosticZipButton','ClearButton') {
+        $null = Require-Control $main $id
+    }
     $logLabel = $log.Current.Name
     Invoke-Button $main 'LogToggleButton'
     Start-Sleep -Milliseconds 300

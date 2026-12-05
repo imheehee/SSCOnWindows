@@ -116,7 +116,7 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock x:Uid="ConnectedDevice" Text="Saved and discovered devices" Style="{StaticResource SectionLabelTextStyle}" />
+                        <TextBlock x:Uid="ConnectedDevice" Text="Saved and discovered devices" TextWrapping="Wrap" Style="{StaticResource SectionLabelTextStyle}" />
 
                         <ListView x:Uid="DeviceListView" x:Name="DeviceListView" AutomationProperties.AutomationId="DeviceListView" Grid.Row="1" MinHeight="96" MaxHeight="280"
                                   SelectionChanged="OnDeviceSelectionChanged"
@@ -259,9 +259,9 @@
                                 </ScrollViewer>
                             </Border>
                             <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="92" ItemHeight="38">
-                                <Button x:Uid="CopyActivityLog" Content="Copy" Click="OnCopyDiagnosticLog" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
-                                <Button x:Uid="SaveActivityLog" x:Name="SaveDiagnosticZipButton" Content="Save" Click="OnSaveDiagnosticLog" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
-                                <Button x:Uid="ClearActivityLog" x:Name="ClearButton" AutomationProperties.AutomationId="ClearButton" Content="Clear" Style="{StaticResource AppButtonStyle}" Click="OnClearLogClick" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
+                                <Button x:Uid="CopyActivityLog" AutomationProperties.AutomationId="CopyActivityLog" Content="Copy" Click="OnCopyDiagnosticLog" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
+                                <Button x:Uid="SaveActivityLog" x:Name="SaveDiagnosticZipButton" AutomationProperties.AutomationId="SaveDiagnosticZipButton" Content="Save" Click="OnSaveDiagnosticLog" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
+                                <Button x:Uid="ClearActivityLog" x:Name="ClearButton" AutomationProperties.AutomationId="ClearButton" Content="Clear" Click="OnClearLogClick" Margin="0,0,6,4" HorizontalAlignment="Stretch" />
                             </VariableSizedWrapGrid>
                         </StackPanel>
                     </Border>
@@ -375,7 +375,7 @@
 
                         <StackPanel Spacing="4">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBlock x:Uid="Volume" Text="Volume" Width="80" VerticalAlignment="Center" />
+                                <TextBlock x:Uid="Volume" Text="Volume" VerticalAlignment="Center" />
                                 <TextBlock x:Name="VolumeValueText" Text="100%"
                                            VerticalAlignment="Center" FontWeight="SemiBold"
                                            Typography.NumeralAlignment="Tabular" />
