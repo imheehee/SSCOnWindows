@@ -110,14 +110,21 @@ try {
         $rows[$index].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $expected = @('SSC', 'AAC')[$index]
         for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            if ($codecChoice.GetSelection()[0].Current.Name -eq $expected) { break }
+            if (($codecChoice.Current.GetSelection() | Select-Object -First 1).Current.Name -eq $expected) { break }
             Start-Sleep -Milliseconds 100
         }
-        if ($codecChoice.GetSelection()[0].Current.Name -ne $expected) {
+        if (($codecChoice.Current.GetSelection() | Select-Object -First 1).Current.Name -ne $expected) {
             throw "Selecting registered device $index did not load its saved codec $expected"
         }
     }
-    Write-Host 'Device list top alignment and saved SSC/AAC profile switching passed'
+    $mainWindow = $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+    foreach ($state in [Windows.Automation.WindowVisualState]::Maximized, [Windows.Automation.WindowVisualState]::Normal) {
+        $mainWindow.SetWindowVisualState($state)
+        Start-Sleep -Milliseconds 500
+        $gap = $rows[0].Current.BoundingRectangle.Top - $title.Current.BoundingRectangle.Bottom
+        if ($gap -lt 0 -or $gap -gt (32 * $dpi / 96)) { throw "Device list top alignment changed after $state" }
+    }
+    Write-Host 'Device list top alignment on maximize/restore and saved SSC/AAC profile switching passed'
 
     $resize.Resize(590 * $dpi / 96, 740 * $dpi / 96)
     Start-Sleep -Milliseconds 500
