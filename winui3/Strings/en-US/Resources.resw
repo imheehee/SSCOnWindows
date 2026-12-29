@@ -214,7 +214,7 @@
     <value>Appearance</value>
   </data>
   <data name="AppearanceHint.Text" xml:space="preserve">
-    <value>Appearance follows the Windows theme. These options only change how the window looks, never how audio is captured or sent.</value>
+    <value>Choose Auto in the main window to follow the Windows theme.</value>
   </data>
   <data name="MicaCheck.Content" xml:space="preserve">
     <value>Translucent background (Mica)</value>
@@ -359,5 +359,17 @@
   </data>
   <data name="ClearActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>Clear activity log</value>
+  </data>
+  <data name="ThemeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Theme</value>
+  </data>
+  <data name="ThemeAuto.Content" xml:space="preserve">
+    <value>Auto</value>
+  </data>
+  <data name="ThemeLight.Content" xml:space="preserve">
+    <value>Light</value>
+  </data>
+  <data name="ThemeDark.Content" xml:space="preserve">
+    <value>Dark</value>
   </data>
 </root>

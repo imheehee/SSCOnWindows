@@ -58,6 +58,7 @@ public:
      * reduce_motion: skip optional motion. The app has no decorative animation
      *   today, so this only guards future additions and is a hard opt-out from
      *   any transition we might add. */
+    std::string winui_theme = "system";
     bool mica_enabled = true;
     bool reduce_motion = false;
 

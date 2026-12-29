@@ -27,11 +27,24 @@
         <!-- ===================== Header ===================== -->
         <StackPanel Grid.Row="0" Spacing="8">
 
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="SSC On Windows" />
-                <TextBlock x:Name="VersionCreditText" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6"
-                           Text="v0.2.0 &#183; by Salvetum" />
-            </StackPanel>
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="SSC On Windows" TextWrapping="Wrap" />
+                    <TextBlock x:Name="VersionCreditText" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6"
+                               Text="v0.2.0 &#183; by Salvetum" TextWrapping="Wrap" />
+                </StackPanel>
+                <ComboBox x:Name="ThemeCombo" x:Uid="ThemeCombo" Grid.Column="1"
+                          AutomationProperties.Name="Theme" AutomationProperties.AutomationId="ThemeCombo"
+                          VerticalAlignment="Center" SelectedIndex="0" SelectionChanged="OnThemeChanged">
+                    <ComboBoxItem x:Uid="ThemeAuto" Content="Auto" />
+                    <ComboBoxItem x:Uid="ThemeLight" Content="Light" />
+                    <ComboBoxItem x:Uid="ThemeDark" Content="Dark" />
+                </ComboBox>
+            </Grid>
 
             <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="136" ItemHeight="44">
                 <Button x:Uid="ScanButton" x:Name="ScanButton" AutomationProperties.AutomationId="ScanButton" Content="Scan Devices" Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}" Click="OnScanClick" HorizontalAlignment="Stretch" Margin="0,0,6,4"
@@ -420,7 +433,7 @@
                     <Expander x:Uid="Appearance" AutomationProperties.AutomationId="Appearance" Header="Appearance" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="8">
                             <TextBlock x:Uid="AppearanceHint" TextWrapping="Wrap" Style="{StaticResource CaptionGrayTextStyle}"
-                                       Text="Appearance follows the Windows theme. These options only change how the window looks, never how audio is captured or sent." />
+                                       Text="Choose Auto in the main window to follow the Windows theme." />
                             <CheckBox x:Uid="MicaCheck" x:Name="MicaCheck" AutomationProperties.AutomationId="MicaCheck"
                                       Content="Translucent background (Mica)"
                                       ToolTipService.ToolTip="Windows 11 material behind the window. Turn off for a solid background, or on a machine where transparency effects are disabled."

@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <array>
 #include "diagnostics.h"
 #include "airpods_protocol.h"
 #include "connection_session.h"
@@ -222,6 +223,18 @@ namespace
      * see ThemeDictionaries under C++/WinRT, so the palette is stored as explicit
      * Light/Dark pairs and the right one is picked here. */
     bool g_dark_theme = false;
+
+    struct ThemeOption {
+        const char* setting;
+        ElementTheme theme;
+    };
+
+    // Matches the order of the items in ThemeCombo.
+    constexpr std::array<ThemeOption, 3> kThemeOptions{{
+        { "system", ElementTheme::Default },
+        { "light", ElementTheme::Light },
+        { "dark", ElementTheme::Dark },
+    }};
 
     /* PLAN_UX_DESIGN Faz 3: user opt-out from optional motion. The app has no
      * decorative animation today; this guards whatever is added next. */
@@ -601,6 +614,15 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        for (int32_t i = 0; i < static_cast<int32_t>(kThemeOptions.size()); ++i) {
+            const auto& option = kThemeOptions[i];
+            if (settings_.winui_theme == option.setting) {
+                ThemeCombo().SelectedIndex(i);
+                PageScroller().RequestedTheme(option.theme);
+                SettingsSurface().RequestedTheme(option.theme);
+                break;
+            }
+        }
         EqualizerButton().Content(box_value(UiText(L"Audio EQ", L"오디오 EQ")));
         ApplyDeviceEqualizer(settings_.last_device_mac);
         SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
@@ -1728,6 +1750,22 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.save();
     }
 
+    void MainWindow::OnThemeChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (!uiReady_) return;
+        const auto index = ThemeCombo().SelectedIndex();
+        if (index < 0 || index >= static_cast<int32_t>(kThemeOptions.size())) return;
+
+        const auto& option = kThemeOptions[index];
+        PageScroller().RequestedTheme(option.theme);
+        SettingsSurface().RequestedTheme(option.theme);
+        if (equalizerWindow_) {
+            equalizerWindow_.Content().as<FrameworkElement>().RequestedTheme(option.theme);
+        }
+        settings_.winui_theme = option.setting;
+        settings_.save();
+    }
+
     void MainWindow::ApplyBackdrop()
     {
         if (!uiReady_ && !this->Content()) return;
@@ -2769,6 +2807,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const int height = std::min(MulDiv(760, dpi, 96), area.Height);
         bounds.MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height});
         eq_diagnostics::log("EQ controls constructed");
+        back.RequestedTheme(PageScroller().RequestedTheme());
         panel.Content(back);
         equalizerWindow_ = panel;
         try {

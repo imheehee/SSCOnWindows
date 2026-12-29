@@ -54,6 +54,8 @@ void AppSettings::load() {
     }
 
     /* Appearance */
+    if (auto it = j.find("winui_theme"); it != j.end() && it->is_string())
+        winui_theme = it->get<std::string>();
     mica_enabled = j.value("mica_enabled", mica_enabled);
     reduce_motion = j.value("reduce_motion", reduce_motion);
 
@@ -125,6 +127,7 @@ void AppSettings::save() const {
 
     /* Appearance */
     j["diagnostic_level"] = diagnostic_level;
+    j["winui_theme"] = winui_theme;
     j["mica_enabled"] = mica_enabled;
     j["reduce_motion"] = reduce_motion;
 

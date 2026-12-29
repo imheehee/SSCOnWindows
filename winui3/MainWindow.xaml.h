@@ -44,6 +44,7 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget OnAdaptiveReprobeClick(IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAutoConnectChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnAppearanceChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnThemeChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void ApplyBackdrop();
         void OnReconnectLastClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void SetEqualizerCapturePath(std::wstring path) { equalizerCapturePath_ = std::move(path); }
