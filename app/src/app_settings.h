@@ -20,6 +20,7 @@ public:
     bool auto_mute_output = true;
     uint32_t playback_volume_percent = 100;
     std::map<std::string, int> device_volume_boost;
+    std::map<std::string, uint32_t> device_playback_volume;
     int audio_buffer_preset = -1; // infer preset from legacy settings
     uint32_t audio_buffer_ms = 40;
     // Values: enabled, preamp, then ten band gains.

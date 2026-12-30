@@ -152,6 +152,8 @@ namespace winrt::A2DPWBWinUI::implementation
         winrt::fire_and_forget PrepareBluetoothStandby();
         void TryAutoConnect();
         void RefreshDeviceAutoConnect();
+        void RefreshConnectionActions();
+        void RestorePlaybackVolume(const std::string& address);
         void PrepareDevicePlayback(const std::string& address);
         void UpdateDeviceCompatibility();
         static LRESULT CALLBACK TrayWindowProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -164,6 +166,9 @@ namespace winrt::A2DPWBWinUI::implementation
         bool trayHidden_ = false;
         bool trayExit_ = false;
         uint32_t muteRestore_ = 100;
+        uint32_t playbackVolume_ = 100;
+        std::string playbackVolumeAddress_;
+        uint64_t appliedProfileUntil_ = 0;
         auto_connect::Policy autoConnect_;
         bool autoAdapterReady_ = false;
         bool updatingAutoConnect_ = false;

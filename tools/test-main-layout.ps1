@@ -92,12 +92,15 @@ try {
     Write-Host 'WinUI window has both embedded icon sizes'
     $codec = Require-Control $main 'CodecCombo'
     $devices = Require-Control $main 'DeviceListView'
-    foreach ($id in 'ScanButton','ConnectButton','EqualizerButton','SetupButton') {
+    foreach ($id in 'ScanButton','ConnectButton','ReconnectLastButton','EqualizerButton','SetupButton') {
         $null = Require-Control $main $id
     }
-    foreach ($id in 'MacAddressBox','ReconnectLastButton','AdaptiveReprobeButton','EqLogsButton','CloseToTrayCheck') {
+    foreach ($id in 'MacAddressBox','ThemeCombo','AdaptiveReprobeButton','EqLogsButton','CloseToTrayCheck') {
         if (Find-Control $main $id) { throw "Control '$id' is still in the main window" }
     }
+
+    $primary = Require-Control $main 'ConnectButton'
+    if ($primary.Current.Name -ne 'Scan Devices') { throw 'Primary action should start in scan mode' }
 
     $dpi = [LayoutDpi]::GetDpiForWindow($main.Current.NativeWindowHandle)
     if (!$dpi) { throw 'Could not read the main window DPI' }
@@ -125,6 +128,7 @@ try {
             throw "Selecting registered device $index did not load its saved codec $expected"
         }
     }
+    if ($primary.Current.Name -ne 'Connect') { throw 'Primary action should offer to connect after selecting a device' }
     $mainWindow = $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
     foreach ($state in [Windows.Automation.WindowVisualState]::Maximized, [Windows.Automation.WindowVisualState]::Normal) {
         $mainWindow.SetWindowVisualState($state)
@@ -151,6 +155,7 @@ try {
     }
     $appearance = (Require-Control $settings 'Appearance').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $appearance.Expand()
+    $null = Require-Control $settings 'ThemeCombo'
     $mica = (Require-Control $settings 'MicaCheck').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     Click-Control $settings 'MicaCheck'
     for ($attempt = 0; $attempt -lt 40 -and $mica.Current.ToggleState.ToString() -ne 'On'; $attempt++) {

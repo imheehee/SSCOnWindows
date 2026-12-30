@@ -214,7 +214,7 @@
     <value>Appearance</value>
   </data>
   <data name="AppearanceHint.Text" xml:space="preserve">
-    <value>Choose Auto in the main window to follow the Windows theme.</value>
+    <value>Choose Auto to follow the Windows theme.</value>
   </data>
   <data name="MicaCheck.Content" xml:space="preserve">
     <value>Translucent background (Mica)</value>
@@ -372,4 +372,6 @@
   <data name="ThemeDark.Content" xml:space="preserve">
     <value>Dark</value>
   </data>
+  <data name="ThemeCombo.Header" xml:space="preserve"><value>Theme</value></data>
+  <data name="DetailedStatistics.Header" xml:space="preserve"><value>Detailed statistics</value></data>
 </root>
