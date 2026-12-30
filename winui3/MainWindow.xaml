@@ -129,8 +129,9 @@
                                   ToolTipService.ToolTip="Pick a device, then press Connect" />
 
                         <StackPanel Grid.Row="2" Spacing="8">
-                <Button x:Uid="ScanButton" x:Name="ScanButton" AutomationProperties.AutomationId="ScanButton" Content="Scan Devices" Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}" Click="OnScanClick" HorizontalAlignment="Left"
-                        ToolTipService.ToolTip="Rescan for nearby Bluetooth audio devices (~8 s)" />
+                            <Button x:Uid="ScanButton" x:Name="ScanButton" AutomationProperties.AutomationId="ScanButton"
+                                    Content="Scan Devices" Style="{StaticResource AppButtonStyle}" ContentTemplate="{StaticResource WrappedButtonCaption}"
+                                    Click="OnScanClick" HorizontalAlignment="Left" ToolTipService.ToolTip="Rescan for nearby Bluetooth audio devices (~8 s)" />
 
                             <ComboBox x:Name="DeviceAutoConnectCombo" HorizontalAlignment="Stretch"
                                       SelectionChanged="OnDeviceAutoConnectChanged" />

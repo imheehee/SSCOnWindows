@@ -3635,6 +3635,8 @@ namespace winrt::A2DPWBWinUI::implementation
             if (service_->set_playout_buffer(settings_.audio_buffer_ms)) {
                 workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
             }
+            if (playbackVolumeAddress_ == address && settings_.device_playback_volume.try_emplace(address, playbackVolume_).second)
+                settings_.save();
             SaveDeviceAudio();
             if (adaptiveReprobeActive_) {
                 adaptiveReprobeActive_ = false;
