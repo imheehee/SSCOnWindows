@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <array>
 #include "diagnostics.h"
 #include "airpods_protocol.h"
 #include "connection_session.h"
@@ -222,6 +223,18 @@ namespace
      * see ThemeDictionaries under C++/WinRT, so the palette is stored as explicit
      * Light/Dark pairs and the right one is picked here. */
     bool g_dark_theme = false;
+
+    struct ThemeOption {
+        const char* setting;
+        ElementTheme theme;
+    };
+
+    // Matches the order of the items in ThemeCombo.
+    constexpr std::array<ThemeOption, 3> kThemeOptions{{
+        { "system", ElementTheme::Default },
+        { "light", ElementTheme::Light },
+        { "dark", ElementTheme::Dark },
+    }};
 
     /* PLAN_UX_DESIGN Faz 3: user opt-out from optional motion. The app has no
      * decorative animation today; this guards whatever is added next. */
@@ -601,6 +614,15 @@ namespace winrt::A2DPWBWinUI::implementation
 
         // Load settings and saved devices (mirrors wxWidgets MainFrame init)
         settings_.load();
+        for (int32_t i = 0; i < static_cast<int32_t>(kThemeOptions.size()); ++i) {
+            const auto& option = kThemeOptions[i];
+            if (settings_.winui_theme == option.setting) {
+                ThemeCombo().SelectedIndex(i);
+                PageScroller().RequestedTheme(option.theme);
+                SettingsSurface().RequestedTheme(option.theme);
+                break;
+            }
+        }
         EqualizerButton().Content(box_value(UiText(L"Audio EQ", L"오디오 EQ")));
         ApplyDeviceEqualizer(settings_.last_device_mac);
         SscAutoBitrate().Content(box_value(UiText(L"Automatic bitrate", L"비트레이트 자동")));
@@ -628,7 +650,8 @@ namespace winrt::A2DPWBWinUI::implementation
         const int inferred = buffer == 16 ? 0 : buffer == 40 ? 1 : buffer == 80 ? 2 : 3;
         AudioBufferPreset().SelectedIndex(settings_.audio_buffer_preset == 3 ? 3 : inferred);
         settings_.playback_volume_percent = std::min(settings_.playback_volume_percent, 100u);
-        VolumeSlider().Value(settings_.playback_volume_percent);
+        playbackVolume_ = settings_.playback_volume_percent;
+        VolumeSlider().Value(playbackVolume_);
         VolumeBoostText().Text(UiText(L"Volume Boost · 0 dB (off)", L"추가 음량 증폭 · 0dB (꺼짐)"));
         RemoteVolumeText().Text(UiText(L"Device volume · unknown", L"기기 볼륨 · 미조회"));
         VolumeBoostSlider().ValueChanged([this](auto const&, auto const&) {
@@ -719,6 +742,19 @@ namespace winrt::A2DPWBWinUI::implementation
                 captured->BitrateText().Text(UiText(L"Applied bitrate: ", L"적용 비트 전송률: ") + AToW(std::to_string(info.bitrate_kbps) + " kbps"));
                 const auto hz = [](uint32_t rate) { return rate ? std::to_string(rate) + " Hz" : std::string("—"); };
                 captured->SampleRateText().Text(UiText(L"Negotiated: ", L"협상: ") + AToW(hz(info.negotiated_rate)));
+                std::string summary = info.codec;
+                if (info.negotiated_rate) {
+                    const auto rate = info.negotiated_rate;
+                    summary += " · " + std::to_string(rate / 1000);
+                    if (rate % 1000) {
+                        auto fraction = std::to_string(1000 + rate % 1000).substr(1);
+                        fraction.erase(fraction.find_last_not_of('0') + 1);
+                        summary += "." + fraction;
+                    }
+                    summary += " kHz";
+                }
+                captured->StreamSummaryText().Text(AToW(summary));
+                captured->StreamSummaryText().Visibility(Visibility::Visible);
                 const auto rates = std::string(UiText("Requested / Windows mix / capture / encoder: ", "설정 / Windows 믹스 / 캡처 / 인코더: ")) +
                     (info.requested_rate ? hz(info.requested_rate) : UiText("Auto", "자동")) + " / " + hz(info.mix_rate) + " / " + hz(info.source_sample_rate) + " / " + hz(info.sample_rate);
                 char format[256];
@@ -831,7 +867,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     return;
                 }
                 auto devices = captured->service_->get_devices();
-                captured->ScanButton().IsEnabled(true);
+                captured->RefreshConnectionActions();
                 if (devices.empty()) {
                     captured->AppendLog(LogTag::Warn, "No devices found.");
                 } else {
@@ -874,7 +910,6 @@ namespace winrt::A2DPWBWinUI::implementation
         AdaptiveReprobeButton().Content(box_value(UiText(L"Retry aptX Adaptive discovery", L"aptX Adaptive 호환성 재탐색")));
         for (const auto& [address, priority] : settings_.auto_connect_devices)
             autoConnect_.set_allowed(address, priority >= 0);
-        ReconnectLastButton().IsEnabled(!settings_.last_device_mac.empty());
         UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
 
         /* Appearance (PLAN_UX_DESIGN Faz 3). Set the control values without
@@ -905,6 +940,10 @@ namespace winrt::A2DPWBWinUI::implementation
             freshness_timer_.Tick([this](Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
                                          IInspectable const&) {
                 if (!trayHidden_) UpdateFreshness();
+                if (appliedProfileUntil_ && GetTickCount64() >= appliedProfileUntil_) {
+                    AppliedProfileText().Visibility(Visibility::Collapsed);
+                    appliedProfileUntil_ = 0;
+                }
                 if (trayExit_ || a760Busy_ || sscBusy_ || applyingAudioSettings_) return;
                 const bool busy = service_->bluetooth_busy();
                 if ((a760Active_ || is_portable() || a760ReplugPending_) && GetTickCount64() >= adapterProbeAt_) {
@@ -1056,7 +1095,7 @@ namespace winrt::A2DPWBWinUI::implementation
                     UiText(L"Connect last device", L"마지막 장치 연결"));
         AppendMenuW(menu, MF_STRING | (!isStreaming_ ? MF_GRAYED : 0), 6,
                     UiText(L"Disconnect", L"연결 해제"));
-        AppendMenuW(menu, MF_STRING, 7, (settings_.playback_volume_percent ?
+        AppendMenuW(menu, MF_STRING, 7, (playbackVolume_ ?
                     UiText(L"Mute", L"음소거") : UiText(L"Unmute", L"음소거 해제")));
         AppendMenuW(menu, MF_STRING, 8, UiText(L"Exit", L"완전 종료"));
         POINT point{};
@@ -1068,9 +1107,9 @@ namespace winrt::A2DPWBWinUI::implementation
         PostMessageW(trayHwnd_, WM_NULL, 0, 0);
         switch (command) {
         case 1: RestoreFromTray(); break;
-        case 5: StartStream(settings_.last_device_mac, settings_.last_device_name, "Tray connect"); break;
+        case 5: OnReconnectLastClick(nullptr, nullptr); break;
         case 6: StopStream(); break;
-        case 7: VolumeSlider().Value(settings_.playback_volume_percent ? 0 : muteRestore_); break;
+        case 7: VolumeSlider().Value(playbackVolume_ ? 0 : muteRestore_); break;
         case 8: trayExit_ = true; PostMessageW(trayHwnd_, WM_CLOSE, 0, 0); break;
         }
     }
@@ -1266,29 +1305,53 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.save();
     }
 
+    void MainWindow::RefreshConnectionActions()
+    {
+        if (!uiReady_ || !service_) return;
+        const bool scanning = service_->is_scanning();
+        const bool idle = trayState_ == A2dpService::State::Idle || trayState_ == A2dpService::State::Error;
+        const bool available = !a760Busy_ && !sscBusy_ && !applyingAudioSettings_;
+        auto caption = UiText(L"Scan Devices", L"장치 검색");
+        bool enabled = available;
+        if (releasingSession_) {
+            caption = UiText(L"Disconnecting…", L"연결 해제 중…");
+            enabled = false;
+        } else if (trayState_ == A2dpService::State::Streaming) {
+            const bool switching = hasSelectedDevice_ && selectedDevice_.addr_str != startingProfile_.device_address;
+            caption = switching ? UiText(L"Switch device", L"선택 장치로 전환") : UiText(L"Disconnect", L"연결 끊기");
+        } else if (!idle) {
+            caption = UiText(L"Cancel", L"연결 취소");
+        } else if (hasSelectedDevice_) {
+            caption = UiText(L"Connect", L"연결");
+        } else if (scanning) {
+            caption = UiText(L"Searching…", L"검색 중…");
+            enabled = false;
+        }
+        ConnectButton().Content(box_value(caption));
+        ConnectButton().IsEnabled(enabled);
+        ScanButton().IsEnabled(available && idle && !scanning && !releasingSession_);
+        ReconnectLastButton().IsEnabled(available && idle && !scanning && !releasingSession_ && !settings_.last_device_mac.empty());
+    }
+
     void MainWindow::OnScanClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || service_->is_scanning()) return;
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || service_->bluetooth_busy() || releasingSession_) return;
 
         AppendLog(UiText("Scanning for Bluetooth audio devices (about 8 seconds)…", "Bluetooth 오디오 장치를 검색하고 있습니다. 약 8초 걸립니다."));
-        ScanButton().IsEnabled(false);
         RefreshDeviceList();
-        ConnectButton().IsEnabled(hasSelectedDevice_);
-
         service_->start_scan();
+        RefreshConnectionActions();
         // Scan result handled by scan_complete_callback (wired in constructor)
     }
 
     void MainWindow::OnConnectClick(IInspectable const&, RoutedEventArgs const&)
     {
         if (!service_ || a760Busy_ || sscBusy_) return;
-        if (releasingSession_) {
-            queuedReconnectAddress_ = hasSelectedDevice_ ? selectedDevice_.addr_str : startingProfile_.device_address;
-            queuedReconnectName_ = hasSelectedDevice_ ? selectedDevice_.name : startingProfile_.device_name;
-            ConnectButton().IsEnabled(false);
+        if (releasingSession_ || applyingAudioSettings_) return;
+        if (trayState_ == A2dpService::State::Connecting || trayState_ == A2dpService::State::Reconnecting) {
+            StopStream();
             return;
         }
-        if (applyingAudioSettings_) return;
         if (service_->bluetooth_busy() && !service_->is_scanning()) {
             const bool switching = hasSelectedDevice_ && selectedDevice_.addr_str != startingProfile_.device_address;
             StopStream();
@@ -1299,7 +1362,7 @@ namespace winrt::A2DPWBWinUI::implementation
             return;
         }
         if (!hasSelectedDevice_) {
-            AppendLog(LogTag::Warn, UiText("Select a device first.", "먼저 연결할 장치를 선택하세요."));
+            OnScanClick(nullptr, nullptr);
             return;
         }
         if (service_->is_scanning()) {
@@ -1380,11 +1443,6 @@ namespace winrt::A2DPWBWinUI::implementation
             hasSelectedDevice_ = true;
             if (!isStreaming_ && !busy) LoadDeviceAudio(selectedDevice_.addr_str, true);
             UpdateDeviceCompatibility();
-            ConnectButton().IsEnabled(true);
-            if (isStreaming_ && selectedDevice_.addr_str != startingProfile_.device_address)
-                ConnectButton().Content(box_value(UiText(L"Switch device", L"선택 장치로 전환")));
-            else if (isStreaming_)
-                ConnectButton().Content(box_value(UiText(L"Disconnect", L"연결 끊기")));
             if (!isStreaming_ && !busy && trayState_ == A2dpService::State::Idle)
                 UpdateStatusDevice(selectedDevice_.name, selectedDevice_.addr_str);
             AppendLog(LogTag::Data, "Selected: " + selectedDevice_.name);
@@ -1393,12 +1451,12 @@ namespace winrt::A2DPWBWinUI::implementation
         } else {
             hasSelectedDevice_ = false;
             UpdateDeviceCompatibility();
-            ConnectButton().IsEnabled(false);
             if (!busy && trayState_ == A2dpService::State::Idle)
                 UpdateStatusDevice(settings_.last_device_name, settings_.last_device_mac);
         }
         RefreshDeviceAutoConnect();
         UpdateDeviceCaps();
+        RefreshConnectionActions();
     }
 
     namespace {
@@ -1689,17 +1747,21 @@ namespace winrt::A2DPWBWinUI::implementation
         int pct = static_cast<int>(e.NewValue());
         if (auto text = VolumeValueText())
             text.Text(AToW(std::to_string(pct) + "%"));
-        ApplyPlaybackVolume(static_cast<uint32_t>(pct));
+        if (!loadingDeviceAudio_) ApplyPlaybackVolume(static_cast<uint32_t>(pct));
     }
 
     void MainWindow::ApplyPlaybackVolume(uint32_t percent)
     {
-        if (percent == settings_.playback_volume_percent) return;
+        if (percent == playbackVolume_) return;
         diagnostic::event(diagnostic::Severity::Debug, "ui", "playback_volume",
-                          "source=software previous=" + std::to_string(settings_.playback_volume_percent) +
+                          "source=software previous=" + std::to_string(playbackVolume_) +
                           " next=" + std::to_string(percent));
-        if (!percent && settings_.playback_volume_percent) muteRestore_ = settings_.playback_volume_percent;
-        settings_.playback_volume_percent = percent;
+        if (!percent && playbackVolume_) muteRestore_ = playbackVolume_;
+        playbackVolume_ = percent;
+        if (playbackVolumeAddress_.empty())
+            settings_.playback_volume_percent = percent;
+        else
+            settings_.device_playback_volume[playbackVolumeAddress_] = percent;
         if (service_) service_->set_playback_volume(percent);
         settings_.save();
     }
@@ -1725,6 +1787,22 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.auto_connect_mode = AutoConnectModeCombo().SelectedIndex();
         autoConnect_.reset_attempts(GetTickCount64());
         UpdateIncomingPermission();
+        settings_.save();
+    }
+
+    void MainWindow::OnThemeChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (!uiReady_) return;
+        const auto index = ThemeCombo().SelectedIndex();
+        if (index < 0 || index >= static_cast<int32_t>(kThemeOptions.size())) return;
+
+        const auto& option = kThemeOptions[index];
+        PageScroller().RequestedTheme(option.theme);
+        SettingsSurface().RequestedTheme(option.theme);
+        if (equalizerWindow_) {
+            equalizerWindow_.Content().as<FrameworkElement>().RequestedTheme(option.theme);
+        }
+        settings_.winui_theme = option.setting;
         settings_.save();
     }
 
@@ -1789,12 +1867,26 @@ namespace winrt::A2DPWBWinUI::implementation
         settings_.last_device_name = name;
         UpdateIncomingPermission();
         if (changed) settings_.save();
-        ReconnectLastButton().IsEnabled(true);
+        RefreshConnectionActions();
         UpdateStatusDevice(name, mac);
+    }
+
+    void MainWindow::RestorePlaybackVolume(const std::string& address)
+    {
+        playbackVolumeAddress_ = address;
+        const auto saved = settings_.device_playback_volume.find(address);
+        playbackVolume_ = saved == settings_.device_playback_volume.end()
+            ? settings_.playback_volume_percent : std::min(saved->second, 100u);
+        muteRestore_ = playbackVolume_ ? playbackVolume_ : 100;
+        loadingDeviceAudio_ = true;
+        VolumeSlider().Value(playbackVolume_);
+        loadingDeviceAudio_ = false;
+        service_->set_playback_volume(playbackVolume_);
     }
 
     void MainWindow::PrepareDevicePlayback(const std::string& address)
     {
+        RestorePlaybackVolume(address);
         const auto boost = settings_.device_volume_boost.find(address);
         loadingDeviceAudio_ = true;
         VolumeBoostSlider().Value(boost == settings_.device_volume_boost.end() ? 0 : std::clamp(boost->second, 0, 6));
@@ -1829,6 +1921,11 @@ namespace winrt::A2DPWBWinUI::implementation
     {
         isStreaming_ = streaming;
         if (!streaming) {
+            if (!playbackVolumeAddress_.empty() && !pendingAudioSettings_ && !applyingAudioSettings_ && !restoringAudioSettings_)
+                RestorePlaybackVolume({});
+            StreamSummaryText().Visibility(Visibility::Collapsed);
+            AppliedProfileText().Visibility(Visibility::Collapsed);
+            appliedProfileUntil_ = 0;
             activeLdac_ = false;
             ldacQualityPending_ = false;
             activeRequestRate_ = 0;
@@ -1849,7 +1946,6 @@ namespace winrt::A2DPWBWinUI::implementation
             if (StatsFreshnessText()) UpdateFreshness();
             if (DeviceCapsText()) UpdateDeviceCaps();
         }
-        ConnectButton().Content(winrt::box_value(streaming ? UiText(L"Disconnect", L"연결 끊기") : UiText(L"Connect", L"연결")));
         DirectConnectButton().IsEnabled(!streaming);
         DirectConnectButton().Content(winrt::box_value(UiText(L"Direct Connect", L"주소로 연결")));
     }
@@ -1870,11 +1966,12 @@ namespace winrt::A2DPWBWinUI::implementation
         audioApplyTick_ = 0;
         audioSettingsChangedDuringApply_ = false;
         service_->stop_streaming();
+        RefreshConnectionActions();
     }
 
     bool MainWindow::StartStream(const std::string& mac, const std::string& name, const std::string& logText, bool automatic, bool reprobe)
     {
-        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || isStreaming_) {
+        if (!service_ || applyingAudioSettings_ || a760Busy_ || sscBusy_ || isStreaming_ || mac.empty()) {
             if (isStreaming_) AppendLog(LogTag::Warn, "Disconnect first.");
             return false;
         }
@@ -1914,30 +2011,24 @@ namespace winrt::A2DPWBWinUI::implementation
         AppendLog(logText + " -> " + name + " [" + profile.codec + "]...");
         PrepareDevicePlayback(mac);
         if (!service_->start_streaming(profile)) {
+            RestorePlaybackVolume({});
             AppendLog(LogTag::Warn, UiText("Connection did not start. Check the current operation and try again.",
                                           "연결을 시작하지 못했습니다. 진행 중인 작업을 확인하고 다시 시도하세요."));
             return false;
         }
         startingProfile_ = profile;
+        trayState_ = service_->state();
         UpdateStatusDevice(name, mac);
+        RefreshConnectionActions();
         return true;
     }
 
     void MainWindow::OnReconnectLastClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (!service_) return;
-        if (settings_.last_device_mac.empty()) {
-            AppendLog(LogTag::Warn, "No previous device. Connect once via Scan/Direct Connect first.");
-            return;
-        }
-        if (releasingSession_) {
-            queuedReconnectAddress_ = settings_.last_device_mac;
-            queuedReconnectName_ = settings_.last_device_name;
-            ConnectButton().IsEnabled(false);
-            return;
-        }
-        LoadDeviceAudio(settings_.last_device_mac);
-        StartStream(settings_.last_device_mac, settings_.last_device_name, "Reconnecting");
+        if (!service_ || service_->bluetooth_busy() || releasingSession_ || applyingAudioSettings_ ||
+            a760Busy_ || sscBusy_ || settings_.last_device_mac.empty()) return;
+        LoadDeviceAudio(settings_.last_device_mac, true);
+        StartStream(settings_.last_device_mac, settings_.last_device_name, UiText("Reconnecting", "재연결"));
     }
 
     void MainWindow::ApplyDeviceEqualizer(const std::string& address)
@@ -2769,6 +2860,7 @@ namespace winrt::A2DPWBWinUI::implementation
         const int height = std::min(MulDiv(760, dpi, 96), area.Height);
         bounds.MoveAndResize({area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height});
         eq_diagnostics::log("EQ controls constructed");
+        back.RequestedTheme(PageScroller().RequestedTheme());
         panel.Content(back);
         equalizerWindow_ = panel;
         try {
@@ -3480,8 +3572,6 @@ namespace winrt::A2DPWBWinUI::implementation
             releasingSession_ = false;
             SetStreamingUi(false);
             RefreshDeviceList();
-            ConnectButton().IsEnabled(hasSelectedDevice_);
-            ScanButton().IsEnabled(true);
             if (!queuedReconnectAddress_.empty()) {
                 const auto address = std::exchange(queuedReconnectAddress_, {});
                 const auto name = std::exchange(queuedReconnectName_, {});
@@ -3490,31 +3580,20 @@ namespace winrt::A2DPWBWinUI::implementation
             }
             break;
         case A2dpService::State::Connecting:
-            ScanButton().IsEnabled(false);
-            ConnectButton().Content(box_value(text == "status.disconnecting" ? UiText(L"Reconnect after disconnect", L"해제 후 다시 연결")
-                                                                            : UiText(L"Cancel", L"연결 취소")));
-            ConnectButton().IsEnabled(text != "status.disconnecting" ||
-                (releasingSession_ && queuedReconnectAddress_.empty() && !startingProfile_.device_address.empty()));
+        case A2dpService::State::Reconnecting:
             DirectConnectButton().IsEnabled(false);
             break;
         case A2dpService::State::Streaming:
-            ScanButton().IsEnabled(false);
-            ConnectButton().IsEnabled(true);
             SetStreamingUi(true);
             UpdateDeviceCaps();
             break;
-        case A2dpService::State::Reconnecting:
-            ScanButton().IsEnabled(false);
-            ConnectButton().Content(box_value(UiText(L"Cancel", L"연결 취소")));
-            ConnectButton().IsEnabled(!applyingAudioSettings_);
-            break;
         case A2dpService::State::Error:
+            releasingSession_ = false;
             if (adaptiveReprobeActive_ && !pendingAudioSettings_) adaptiveReprobeActive_ = false;
-            ScanButton().IsEnabled(true);
             SetStreamingUi(false);
-            if (hasSelectedDevice_) ConnectButton().IsEnabled(true);
             break;
         }
+        RefreshConnectionActions();
         if (state == A2dpService::State::Reconnecting) {
             stats_are_fresh_ = false;
             ResetStatistics();
@@ -3545,9 +3624,19 @@ namespace winrt::A2DPWBWinUI::implementation
         if (state == A2dpService::State::Streaming && !startingProfile_.device_address.empty()) {
             RefreshDeviceList(startingProfile_.device_address);
             workingProfile_ = startingProfile_;
+            const auto& address = startingProfile_.device_address;
+            if (!wasStreaming && !pendingAudioSettings_ && !restoringAudioSettings_ &&
+                (settings_.device_audio.contains(address) || settings_.device_equalizers.contains(address) ||
+                 settings_.device_playback_volume.contains(address))) {
+                AppliedProfileText().Text(UiText(L"Saved device settings applied", L"이 기기의 저장된 설정 적용됨"));
+                AppliedProfileText().Visibility(Visibility::Visible);
+                appliedProfileUntil_ = GetTickCount64() + 5000;
+            }
             if (service_->set_playout_buffer(settings_.audio_buffer_ms)) {
                 workingProfile_.audio_buffer_ms = settings_.audio_buffer_ms;
             }
+            if (playbackVolumeAddress_ == address && settings_.device_playback_volume.try_emplace(address, playbackVolume_).second)
+                settings_.save();
             SaveDeviceAudio();
             if (adaptiveReprobeActive_) {
                 adaptiveReprobeActive_ = false;
@@ -3672,6 +3761,7 @@ namespace winrt::A2DPWBWinUI::implementation
         hasSelectedDevice_ = selectedIndex >= 0;
         uiReady_ = previousReady;
         RefreshDeviceAutoConnect();
+        RefreshConnectionActions();
     }
 
     void MainWindow::UpdateStatusDevice(const std::string& name, const std::string& mac)
@@ -3757,6 +3847,7 @@ namespace winrt::A2DPWBWinUI::implementation
             auto lifetime = get_strong();
             if (audioSettingsTimer_) audioSettingsTimer_.Stop();
             applyingAudioSettings_ = true;
+            RefreshConnectionActions();
             service_->begin_audio_reconfiguration();
             winrt::apartment_context ui;
             co_await winrt::resume_background();
@@ -3782,6 +3873,7 @@ namespace winrt::A2DPWBWinUI::implementation
             pendingAudioSettings_ || !service_ || settings_.last_device_mac.empty()) co_return;
         auto lifetime = get_strong();
         applyingAudioSettings_ = true;
+        RefreshConnectionActions();
         service_->begin_audio_reconfiguration();
         audioApplyTick_ = GetTickCount64();
         const auto mac = settings_.last_device_mac;
@@ -3821,7 +3913,9 @@ namespace winrt::A2DPWBWinUI::implementation
         applyingAudioSettings_ = false;
         if (trayExit_) co_return;
         startingProfile_ = profile;
+        RestorePlaybackVolume(profile.device_address);
         if (!service_->start_streaming(profile)) {
+            RestorePlaybackVolume({});
             service_->end_audio_reconfiguration();
             restoringAudioSettings_ = false;
             audioApplyTick_ = 0;
@@ -3967,6 +4061,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::SetSscBusy(bool busy)
     {
         sscBusy_ = busy;
+        RefreshConnectionActions();
         SscEngineCombo().IsEnabled(!busy);
         SscInstallButton().IsEnabled(!busy && !settings_.ssc_experimental_native);
         SscDiagnoseButton().IsEnabled(!busy);
@@ -4091,6 +4186,7 @@ namespace winrt::A2DPWBWinUI::implementation
     void MainWindow::SetA760Busy(bool busy)
     {
         a760Busy_ = busy;
+        RefreshConnectionActions();
         A760DiagnosticsButton().IsEnabled(!busy);
         A760DownloadButton().IsEnabled(!busy);
         A760LocalButton().IsEnabled(!busy);
@@ -4204,7 +4300,6 @@ namespace winrt::A2DPWBWinUI::implementation
             prepared = std::move(*a760Firmware_);
             a760Firmware_.reset();
         }
-        ConnectButton().IsEnabled(false);
         A760DiagnosticsResult().Text(UiText(L"Initializing A760 RAM…", L"A760 RAM을 초기화하고 있습니다…"));
         const bool allowStartupPatch = settings_.a760_auto_init;
         winrt::apartment_context ui;
@@ -4229,7 +4324,7 @@ namespace winrt::A2DPWBWinUI::implementation
         ShowA760Result(std::move(report));
         SetA760Busy(false);
         RefreshDeviceList();
-        ConnectButton().IsEnabled(ready && hasSelectedDevice_);
+        RefreshConnectionActions();
         if (ready) {
             autoAdapterReady_ = true;
             autoConnect_.reset_attempts(GetTickCount64());

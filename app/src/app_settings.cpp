@@ -54,6 +54,8 @@ void AppSettings::load() {
     }
 
     /* Appearance */
+    if (auto it = j.find("winui_theme"); it != j.end() && it->is_string())
+        winui_theme = it->get<std::string>();
     mica_enabled = j.value("mica_enabled", mica_enabled);
     reduce_motion = j.value("reduce_motion", reduce_motion);
 
@@ -74,6 +76,11 @@ void AppSettings::load() {
         device_volume_boost = j.value("device_volume_boost", device_volume_boost);
     } catch (const json::exception &) {
         device_audio.clear();
+    }
+    try {
+        device_playback_volume = j.value("device_playback_volume", device_playback_volume);
+    } catch (const json::exception &) {
+        device_playback_volume.clear();
     }
     first_run_done = j.value("first_run_done", first_run_done);
     ssc_experimental_native = j.value("ssc_experimental_native", ssc_experimental_native);
@@ -125,6 +132,7 @@ void AppSettings::save() const {
 
     /* Appearance */
     j["diagnostic_level"] = diagnostic_level;
+    j["winui_theme"] = winui_theme;
     j["mica_enabled"] = mica_enabled;
     j["reduce_motion"] = reduce_motion;
 
@@ -135,6 +143,7 @@ void AppSettings::save() const {
     j["equalizer_presets"] = equalizer_presets;
     j["device_audio"] = device_audio;
     j["device_volume_boost"] = device_volume_boost;
+    j["device_playback_volume"] = device_playback_volume;
     j["first_run_done"] = first_run_done;
     j["ssc_experimental_native"] = ssc_experimental_native;
     j["ssc_native"] = ssc_native;

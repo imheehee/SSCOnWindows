@@ -214,7 +214,7 @@
     <value>모양</value>
   </data>
   <data name="AppearanceHint.Text" xml:space="preserve">
-    <value>Windows 테마를 따릅니다. 이 설정은 창의 모양에만 적용됩니다.</value>
+    <value>자동을 선택하면 Windows 테마를 따릅니다.</value>
   </data>
   <data name="MicaCheck.Content" xml:space="preserve">
     <value>반투명 배경(Mica)</value>
@@ -360,4 +360,18 @@
   <data name="ClearActivityLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>활동 로그 지우기</value>
   </data>
+  <data name="ThemeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>테마</value>
+  </data>
+  <data name="ThemeAuto.Content" xml:space="preserve">
+    <value>자동</value>
+  </data>
+  <data name="ThemeLight.Content" xml:space="preserve">
+    <value>밝게</value>
+  </data>
+  <data name="ThemeDark.Content" xml:space="preserve">
+    <value>어둡게</value>
+  </data>
+  <data name="ThemeCombo.Header" xml:space="preserve"><value>테마</value></data>
+  <data name="DetailedStatistics.Header" xml:space="preserve"><value>상세 통계</value></data>
 </root>
